@@ -199,11 +199,15 @@ func TestBatchRouter_SplitDeadLettersOnlyTheBadRecord(t *testing.T) {
 	cases := []struct {
 		name    string
 		attempt int
+		badErr  error
 		opts    []inbox.BatchOption
 	}{
-		{name: "final attempt", attempt: 3, opts: []inbox.BatchOption{inbox.WithBatchRetry(inbox.WithMaxAttempts(3))}},
-		{name: "permanent error", attempt: 1, opts: []inbox.BatchOption{inbox.WithBatchRetry(
+		{name: "final attempt", attempt: 3, badErr: errors.New("bad row"),
+			opts: []inbox.BatchOption{inbox.WithBatchRetry(inbox.WithMaxAttempts(3))}},
+		{name: "permanent error", attempt: 1, badErr: errors.New("bad row"), opts: []inbox.BatchOption{inbox.WithBatchRetry(
 			inbox.WithPermanentClassifier(func(err error) bool { return err.Error() == "bad row" }))}},
+		{name: "permanent mark that wraps the cause", attempt: 1, badErr: &permanentMark{cause: errors.New("bad row")},
+			opts: []inbox.BatchOption{inbox.WithBatchRetry(inbox.WithPermanentClassifier(isMarked))}},
 	}
 
 	for _, tc := range cases {
@@ -222,7 +226,7 @@ func TestBatchRouter_SplitDeadLettersOnlyTheBadRecord(t *testing.T) {
 			require.NoError(t, err)
 
 			var calls [][]string
-			fail := failOn("bad", errors.New("bad row"))
+			fail := failOn("bad", tc.badErr)
 			require.NoError(t, inbox.Route(r, natstest.NewObservation, func(ctx context.Context, b observationBatch) error {
 				calls = append(calls, eventIDs(b))
 				return fail(ctx, b)

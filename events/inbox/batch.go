@@ -561,7 +561,7 @@ func (r *BatchRouter) retry(ctx context.Context, it *inflight, delay time.Durati
 }
 
 func (r *BatchRouter) permanent(err error) bool {
-	return r.cfg.retry.permanent != nil && r.cfg.retry.permanent(rootCause(err))
+	return anyInChain(err, r.cfg.retry.permanent)
 }
 
 func (r *BatchRouter) final(it *inflight) bool {

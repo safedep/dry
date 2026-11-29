@@ -1,18 +1,19 @@
 {
   "ecosystem": "ECOSYSTEM_HUGGINGFACE",
   "rule_version": 1,
-  "source": "PURL spec type definition types/huggingface-definition.json: the namespace and the name are case sensitive, and the version is a git commit hash that is case insensitive and must be lower case. On 2026-11-29 the hub API returned one revision, sha 559062ad13d311b87b2c455e67dcd5f1c8f65111, for microsoft/deberta-v3-base at 559062ad13d311b87b2c455e67dcd5f1c8f65111, at 559062AD13D311B87B2C455E67DCD5F1C8F65111 and at 559062a. The rule does not expand a short hash. The hub redirects MICROSOFT/deberta-V3-BASE to microsoft/deberta-v3-base, but the rule keeps the name as the PURL spec says.",
+  "source": "On 2026-11-29 the hub API redirected Microsoft/DeBERTa-v3-base and MICROSOFT/deberta-V3-BASE to microsoft/deberta-v3-base, so the hub resolves a repository id in any case to one repository. The PURL spec type definition types/huggingface-definition.json calls the namespace and the name case sensitive, but the rule follows the hub. The spec says the version is a git commit hash that is case insensitive and must be lower case. The hub API returned one revision, sha 559062ad13d311b87b2c455e67dcd5f1c8f65111, for microsoft/deberta-v3-base at 559062ad13d311b87b2c455e67dcd5f1c8f65111, at 559062AD13D311B87B2C455E67DCD5F1C8F65111 and at 559062a. The rule does not expand a short hash. The hub redirects the root model bert-base-uncased to google-bert/bert-base-uncased, and the rule keeps the two ids apart.",
   "versions": [
     { "input": "559062ad13d311b87b2c455e67dcd5f1c8f65111", "canonical": "559062ad13d311b87b2c455e67dcd5f1c8f65111", "parsed": true },
     { "input": "559062AD13D311B87B2C455E67DCD5F1C8F65111", "canonical": "559062ad13d311b87b2c455e67dcd5f1c8f65111", "parsed": true },
     { "input": "559062A", "canonical": "559062a", "parsed": true },
     { "input": "", "canonical": "", "parsed": false },
-    { "input": "559062a\u212a", "canonical": "559062a\u212a", "parsed": false }
+    { "input": "559062aK", "canonical": "559062aK", "parsed": false }
   ],
   "names": [
     { "input": "microsoft/deberta-v3-base", "canonical": "microsoft/deberta-v3-base" },
-    { "input": "Microsoft/DeBERTa-v3-base", "canonical": "Microsoft/DeBERTa-v3-base" },
-    { "input": "bert-base-uncased", "canonical": "bert-base-uncased" }
+    { "input": "Microsoft/DeBERTa-v3-base", "canonical": "microsoft/deberta-v3-base" },
+    { "input": "bert-base-uncased", "canonical": "bert-base-uncased" },
+    { "input": "Microsoft/Kodel", "canonical": "Microsoft/Kodel" }
   ],
   "version_groups": [
     [
@@ -25,11 +26,9 @@
     ["559062ad13d311b87b2c455e67dcd5f1c8f65111", "8ccc9b6f36199bec6961081d44eb72fb3f7353f3"]
   ],
   "name_groups": [
-    ["microsoft/deberta-v3-base"],
-    ["bert-base-uncased"]
+    ["microsoft/deberta-v3-base", "Microsoft/DeBERTa-v3-base", "MICROSOFT/deberta-V3-BASE"]
   ],
   "name_distinct": [
-    ["microsoft/deberta-v3-base", "Microsoft/DeBERTa-v3-base"],
     ["microsoft/deberta-v3-base", "microsoft/deberta-v3-large"],
     ["bert-base-uncased", "google-bert/bert-base-uncased"]
   ]

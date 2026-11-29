@@ -170,13 +170,14 @@ var identityCases = []identityCase{
 	},
 	{"gitlab path folds case", gitlab, "Inkscape/Inkscape", "1.2", "inkscape/inkscape", "1.2", false},
 
-	// Hugging Face: the repository id keeps its case, and the commit hash
-	// folds to lower case.
-	{"huggingface id keeps case", hf, "Org/Model", "abc123", "Org/Model", "abc123", true},
-	{"huggingface hash folds case", hf, "Org/Model", "ABC123", "Org/Model", "abc123", true},
-	{"huggingface root model", hf, "bert-base-uncased", "86B5E09", "bert-base-uncased", "86b5e09", true},
-	{"huggingface non-ascii hash stays raw", hf, "Org/Model", "ABC\u212a", "Org/Model", "ABC\u212a", false},
-	{"huggingface no version", hf, "Org/Model", "", "Org/Model", "", false},
+	// Hugging Face: the hub resolves a repository id in any case, and a commit
+	// hash carries no case, so the rule folds both.
+	{"huggingface id folds case", hf, "Org/Model", "abc", "org/model", "abc", true},
+	{"huggingface hash folds case", hf, "Org/Model", "ABC", "org/model", "abc", true},
+	{"huggingface root model", hf, "BERT-base-uncased", "86B5E09", "bert-base-uncased", "86b5e09", true},
+	{"huggingface non-ascii id stays raw", hf, "Org/\u212aodel", "abc", "Org/\u212aodel", "abc", true},
+	{"huggingface non-ascii hash stays raw", hf, "org/model", "ABC\u212a", "org/model", "ABC\u212a", false},
+	{"huggingface no version", hf, "Org/Model", "", "org/model", "", false},
 
 	// No rule: raw name and raw version, case and all.
 	{
@@ -269,14 +270,14 @@ var identityDistinctCases = []identityDistinctCase{
 		identitySide{github, "actions/checkout", "V4"},
 	},
 	{
-		"huggingface namespace case differs",
-		identitySide{hf, "Org/Model", "abc123"},
-		identitySide{hf, "org/Model", "abc123"},
+		"huggingface name makes another model",
+		identitySide{hf, "Org/Model", "abc"},
+		identitySide{hf, "Org/Other", "abc"},
 	},
 	{
-		"huggingface name case differs",
-		identitySide{hf, "Org/Model", "abc123"},
-		identitySide{hf, "Org/model", "abc123"},
+		"huggingface kelvin sign is not k",
+		identitySide{hf, "Org/\u212aodel", "abc"},
+		identitySide{hf, "Org/Kodel", "abc"},
 	},
 	{
 		"huggingface namespace makes another model",

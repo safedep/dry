@@ -108,14 +108,15 @@ func TestNewPackageVersionFromPurl(t *testing.T) {
 			"?checksum=sha256:0123abcd&repository_url=https:%2F%2Fhub-ci.huggingface.co#onnx/model.onnx")
 		require.NoError(t, err)
 		assert.Equal(t, packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, pv.Ecosystem())
-		assert.Equal(t, "Microsoft/DeBERTa-v3-base", pv.Name())
+		assert.Equal(t, "microsoft/deberta-v3-base", pv.Name())
+		assert.Equal(t, "Microsoft/DeBERTa-v3-base", pv.RawName())
 		assert.Equal(t, "559062ad13d311b87b2c455e67dcd5f1c8f65111", pv.Version())
 		assert.Equal(t, "559062AD13D311B87B2C455E67DCD5F1C8F65111", pv.RawVersion())
 		assert.True(t, pv.VersionParsed())
 
 		urn, err := pv.URN()
 		require.NoError(t, err)
-		assert.Equal(t, "pkg:huggingface/Microsoft/DeBERTa-v3-base@559062ad13d311b87b2c455e67dcd5f1c8f65111", urn)
+		assert.Equal(t, "pkg:huggingface/microsoft/deberta-v3-base@559062ad13d311b87b2c455e67dcd5f1c8f65111", urn)
 	})
 
 	t.Run("malformed purl is an error", func(t *testing.T) {
@@ -419,10 +420,10 @@ func TestNewPackageVersionFromPurlAgreesWithParts(t *testing.T) {
 		},
 		{
 			"huggingface with qualifiers and subpath",
-			"pkg:huggingface/microsoft/deberta-v3-base@559062AD13D311B87B2C455E67DCD5F1C8F65111" +
+			"pkg:huggingface/Microsoft/DeBERTa-v3-base@559062AD13D311B87B2C455E67DCD5F1C8F65111" +
 				"?checksum=sha256:0123abcd&repository_url=https:%2F%2Fhub-ci.huggingface.co#onnx/model.onnx",
 			packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE,
-			"microsoft/deberta-v3-base",
+			"Microsoft/DeBERTa-v3-base",
 			"559062AD13D311B87B2C455E67DCD5F1C8F65111",
 			"microsoft/deberta-v3-base",
 		},
@@ -496,18 +497,9 @@ func TestNewPackageVersionFromPurlCase(t *testing.T) {
 			true,
 		},
 		{"pypi name folds", "pkg:pypi/Flask_RESTful@1.0", "pkg:pypi/flask-restful@1.0", true},
-		{
-			"huggingface name is case-sensitive",
-			"pkg:huggingface/Org/Model@abc123",
-			"pkg:huggingface/org/model@abc123",
-			false,
-		},
-		{
-			"huggingface version folds",
-			"pkg:huggingface/Org/Model@ABC123",
-			"pkg:huggingface/Org/Model@abc123",
-			true,
-		},
+		{"huggingface name folds", "pkg:huggingface/Org/Model@abc", "pkg:huggingface/org/model@abc", true},
+		{"huggingface version folds", "pkg:huggingface/Org/Model@ABC", "pkg:huggingface/Org/Model@abc", true},
+		{"huggingface name and version fold", "pkg:huggingface/Org/Model@ABC", "pkg:huggingface/org/model@abc", true},
 	}
 
 	for _, test := range cases {
@@ -636,7 +628,7 @@ func TestPackageVersionKeyFormat(t *testing.T) {
 		},
 		{
 			NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, "Org/Model", "ABC123"),
-			"ECOSYSTEM_HUGGINGFACE/1/Org%2FModel@abc123",
+			"ECOSYSTEM_HUGGINGFACE/1/org%2Fmodel@abc123",
 		},
 		{NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_PYPI, "", ""), "ECOSYSTEM_PYPI/1/@"},
 		{

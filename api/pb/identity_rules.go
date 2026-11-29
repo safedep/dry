@@ -69,7 +69,7 @@ var identityRules = map[packagev1.Ecosystem]identityRule{
 	packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE: {
 		version:     1,
 		foldName:    asciiLowerIdentityName,
-		foldVersion: asciiLowerIdentityVersion,
+		foldVersion: commitHashIdentityVersion,
 	},
 }
 

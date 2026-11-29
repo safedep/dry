@@ -497,9 +497,10 @@ func TestNewPackageVersionFromPurlCase(t *testing.T) {
 			true,
 		},
 		{"pypi name folds", "pkg:pypi/Flask_RESTful@1.0", "pkg:pypi/flask-restful@1.0", true},
-		{"huggingface name folds", "pkg:huggingface/Org/Model@abc", "pkg:huggingface/org/model@abc", true},
-		{"huggingface version folds", "pkg:huggingface/Org/Model@ABC", "pkg:huggingface/Org/Model@abc", true},
-		{"huggingface name and version fold", "pkg:huggingface/Org/Model@ABC", "pkg:huggingface/org/model@abc", true},
+		{"huggingface name folds", "pkg:huggingface/Org/Model@abc1234", "pkg:huggingface/org/model@abc1234", true},
+		{"huggingface version folds", "pkg:huggingface/Org/Model@ABC1234", "pkg:huggingface/Org/Model@abc1234", true},
+		{"huggingface name and version fold", "pkg:huggingface/Org/Model@ABC1234", "pkg:huggingface/org/model@abc1234", true},
+		{"huggingface branch keeps case", "pkg:huggingface/Org/Model@Main", "pkg:huggingface/Org/Model@main", false},
 	}
 
 	for _, test := range cases {
@@ -627,8 +628,8 @@ func TestPackageVersionKeyFormat(t *testing.T) {
 			"ECOSYSTEM_GO/0/example.com%2FOwner%2FLibrary@v1.0.0",
 		},
 		{
-			NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, "Org/Model", "ABC123"),
-			"ECOSYSTEM_HUGGINGFACE/1/org%2Fmodel@abc123",
+			NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, "Org/Model", "ABC1234"),
+			"ECOSYSTEM_HUGGINGFACE/1/org%2Fmodel@abc1234",
 		},
 		{NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_PYPI, "", ""), "ECOSYSTEM_PYPI/1/@"},
 		{
@@ -711,6 +712,12 @@ func TestPep440Version(t *testing.T) {
 	}
 }
 
+// versionRuleSample is a version that each rule parses, where "1.0.0" is not
+// one. A Hugging Face version is a commit hash.
+var versionRuleSample = map[packagev1.Ecosystem]string{
+	packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE: "559062AD",
+}
+
 func TestIdentityRulesTable(t *testing.T) {
 	// A rule in the table is a published rule: it has a version and a name
 	// fold, and every fold is idempotent, because a second write of one
@@ -726,7 +733,11 @@ func TestIdentityRulesTable(t *testing.T) {
 			if rule.foldVersion == nil {
 				return
 			}
-			canonical, parsed := rule.foldVersion("1.0.0")
+			sample := "1.0.0"
+			if s, ok := versionRuleSample[ecosystem]; ok {
+				sample = s
+			}
+			canonical, parsed := rule.foldVersion(sample)
 			require.True(t, parsed)
 			again, _ := rule.foldVersion(canonical)
 			assert.Equal(t, canonical, again)

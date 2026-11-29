@@ -43,6 +43,10 @@ func TestNameKeyPrefixSelects(t *testing.T) {
 		{name: "go module path boundary", prefix: "pkg:golang/github.com/acme/*", purl: "pkg:golang/github.com/acmex/lib"},
 		{name: "composer vendor", prefix: "pkg:composer/Acme/*", purl: "pkg:composer/acme/lib", selects: true},
 		{name: "github action owner", prefix: "pkg:githubactions/Actions/*", purl: "pkg:githubactions/actions/cache", selects: true},
+		{name: "huggingface namespace", prefix: "pkg:huggingface/microsoft/*", purl: "pkg:huggingface/microsoft/deberta-v3-base@559062a", selects: true},
+		{name: "huggingface is case-sensitive", prefix: "pkg:huggingface/microsoft/*", purl: "pkg:huggingface/Microsoft/deberta-v3-base"},
+		{name: "huggingface namespace boundary", prefix: "pkg:huggingface/microsoft/*", purl: "pkg:huggingface/microsoftx/model"},
+		{name: "huggingface root model is not in a namespace", prefix: "pkg:huggingface/bert/*", purl: "pkg:huggingface/bert-base-uncased"},
 		{name: "upper case type", prefix: "pkg:NPM/@acme/*", purl: "pkg:npm/@acme/lib", selects: true},
 		{name: "encoded slash is not a boundary", prefix: "pkg:npm/@acme%2F.*", purl: "pkg:npm/@acme/lib"},
 	}

@@ -371,6 +371,7 @@ func TestEcosystemToPurlType(t *testing.T) {
 		{"openvsx", packagev1.Ecosystem_ECOSYSTEM_OPENVSX, "openvsx", false},
 		{"chrome extension", packagev1.Ecosystem_ECOSYSTEM_GOOGLE_CHROME_BROWSER_EXTENSION, "chrome-extension", false},
 		{"firefox extension", packagev1.Ecosystem_ECOSYSTEM_FIREFOX_BROWSER_EXTENSION, "firefox-extension", false},
+		{"huggingface is known only to PackageVersion", packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, "", true},
 		{"unspecified errors", packagev1.Ecosystem_ECOSYSTEM_UNSPECIFIED, "", true},
 	}
 

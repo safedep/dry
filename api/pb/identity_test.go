@@ -29,6 +29,7 @@ func TestIdentityRuleVersion(t *testing.T) {
 		{packagev1.Ecosystem_ECOSYSTEM_GO, 0},
 		{packagev1.Ecosystem_ECOSYSTEM_MAVEN, 0},
 		{packagev1.Ecosystem_ECOSYSTEM_NUGET, 1},
+		{packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, 1},
 		{packagev1.Ecosystem_ECOSYSTEM_UNSPECIFIED, 0},
 	}
 
@@ -99,6 +100,22 @@ func TestNewPackageVersionFromPurl(t *testing.T) {
 		urn, err := fromParts.URN()
 		require.NoError(t, err)
 		assert.Equal(t, "pkg:composer/vendor-a/library@1.0.0", urn)
+	})
+
+	t.Run("huggingface drops the qualifiers and the subpath", func(t *testing.T) {
+		pv, err := NewPackageVersionFromPurl("pkg:huggingface/Microsoft/DeBERTa-v3-base" +
+			"@559062AD13D311B87B2C455E67DCD5F1C8F65111" +
+			"?checksum=sha256:0123abcd&repository_url=https:%2F%2Fhub-ci.huggingface.co#onnx/model.onnx")
+		require.NoError(t, err)
+		assert.Equal(t, packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, pv.Ecosystem())
+		assert.Equal(t, "Microsoft/DeBERTa-v3-base", pv.Name())
+		assert.Equal(t, "559062ad13d311b87b2c455e67dcd5f1c8f65111", pv.Version())
+		assert.Equal(t, "559062AD13D311B87B2C455E67DCD5F1C8F65111", pv.RawVersion())
+		assert.True(t, pv.VersionParsed())
+
+		urn, err := pv.URN()
+		require.NoError(t, err)
+		assert.Equal(t, "pkg:huggingface/Microsoft/DeBERTa-v3-base@559062ad13d311b87b2c455e67dcd5f1c8f65111", urn)
 	})
 
 	t.Run("malformed purl is an error", func(t *testing.T) {
@@ -385,6 +402,31 @@ func TestNewPackageVersionFromPurlAgreesWithParts(t *testing.T) {
 			"uBlock0@raymondhill.net",
 		},
 		{
+			"huggingface keeps its namespace",
+			"pkg:huggingface/microsoft/deberta-v3-base@559062ad13d311b87b2c455e67dcd5f1c8f65111",
+			packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE,
+			"microsoft/deberta-v3-base",
+			"559062ad13d311b87b2c455e67dcd5f1c8f65111",
+			"microsoft/deberta-v3-base",
+		},
+		{
+			"huggingface root model has no namespace",
+			"pkg:huggingface/bert-base-uncased@86b5e0934494bd15c9632b12f734a8a67f723594",
+			packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE,
+			"bert-base-uncased",
+			"86b5e0934494bd15c9632b12f734a8a67f723594",
+			"bert-base-uncased",
+		},
+		{
+			"huggingface with qualifiers and subpath",
+			"pkg:huggingface/microsoft/deberta-v3-base@559062AD13D311B87B2C455E67DCD5F1C8F65111" +
+				"?checksum=sha256:0123abcd&repository_url=https:%2F%2Fhub-ci.huggingface.co#onnx/model.onnx",
+			packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE,
+			"microsoft/deberta-v3-base",
+			"559062AD13D311B87B2C455E67DCD5F1C8F65111",
+			"microsoft/deberta-v3-base",
+		},
+		{
 			"no version",
 			"pkg:golang/example.com/Owner/Library",
 			packagev1.Ecosystem_ECOSYSTEM_GO,
@@ -454,6 +496,18 @@ func TestNewPackageVersionFromPurlCase(t *testing.T) {
 			true,
 		},
 		{"pypi name folds", "pkg:pypi/Flask_RESTful@1.0", "pkg:pypi/flask-restful@1.0", true},
+		{
+			"huggingface name is case-sensitive",
+			"pkg:huggingface/Org/Model@abc123",
+			"pkg:huggingface/org/model@abc123",
+			false,
+		},
+		{
+			"huggingface version folds",
+			"pkg:huggingface/Org/Model@ABC123",
+			"pkg:huggingface/Org/Model@abc123",
+			true,
+		},
 	}
 
 	for _, test := range cases {
@@ -579,6 +633,10 @@ func TestPackageVersionKeyFormat(t *testing.T) {
 		{
 			NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_GO, "example.com/Owner/Library", "v1.0.0"),
 			"ECOSYSTEM_GO/0/example.com%2FOwner%2FLibrary@v1.0.0",
+		},
+		{
+			NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE, "Org/Model", "ABC123"),
+			"ECOSYSTEM_HUGGINGFACE/1/Org%2FModel@abc123",
 		},
 		{NewPackageVersionFromParts(packagev1.Ecosystem_ECOSYSTEM_PYPI, "", ""), "ECOSYSTEM_PYPI/1/@"},
 		{
@@ -754,6 +812,7 @@ func TestNewPackageVersionFromPurlRejectsDroppedNamespace(t *testing.T) {
 		"pkg:github/actions/checkout@v4", "pkg:gitlab/inkscape/inkscape@1.2",
 		"pkg:bitbucket/birkenfeld/pygments-main@244fd47",
 		"pkg:githubactions/actions/checkout@v4", "pkg:terraform/registry.terraform.io/hashicorp/aws@5.31.0",
+		"pkg:huggingface/microsoft/deberta-v3-base@559062ad13d311b87b2c455e67dcd5f1c8f65111",
 	} {
 		_, err := NewPackageVersionFromPurl(purl)
 		assert.NoError(t, err, purl)

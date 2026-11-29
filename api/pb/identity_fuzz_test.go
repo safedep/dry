@@ -201,6 +201,8 @@ func FuzzNewPackageVersionFromPurl(f *testing.F) {
 		"pkg:github/SafeDep/Vet@main",
 		"pkg:githubactions/Actions/Checkout@v4",
 		"pkg:actions/actions/checkout@v4",
+		"pkg:huggingface/Microsoft/DeBERTa-v3-base@559062AD?repository_url=https:%2F%2Fhub-ci.huggingface.co#onnx/model.onnx",
+		"pkg:huggingface/bert-base-uncased@86b5e09",
 	} {
 		f.Add(seed)
 	}

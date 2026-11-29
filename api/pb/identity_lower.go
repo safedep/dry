@@ -33,3 +33,15 @@ func nugetIdentityName(name string) string {
 	}
 	return string(b)
 }
+
+// asciiLowerIdentityVersion is the version fold of Hugging Face. The version
+// is a git commit hash. The PURL spec says it is case insensitive and must be
+// lower case, and the hub resolves a hash in any case to one revision. A
+// non-ASCII version stays raw and matches only itself, so a homoglyph never
+// merges with a hash. An empty version is not a parsed version.
+func asciiLowerIdentityVersion(version string) (string, bool) {
+	if version == "" || !isASCII(version) {
+		return version, false
+	}
+	return strings.ToLower(version), true
+}

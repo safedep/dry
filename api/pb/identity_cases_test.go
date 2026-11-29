@@ -35,6 +35,7 @@ var (
 	golang    = packagev1.Ecosystem_ECOSYSTEM_GO
 	maven     = packagev1.Ecosystem_ECOSYSTEM_MAVEN
 	nuget     = packagev1.Ecosystem_ECOSYSTEM_NUGET
+	hf        = packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE
 	unknown   = packagev1.Ecosystem_ECOSYSTEM_UNSPECIFIED
 )
 
@@ -169,6 +170,14 @@ var identityCases = []identityCase{
 	},
 	{"gitlab path folds case", gitlab, "Inkscape/Inkscape", "1.2", "inkscape/inkscape", "1.2", false},
 
+	// Hugging Face: the repository id keeps its case, and the commit hash
+	// folds to lower case.
+	{"huggingface id keeps case", hf, "Org/Model", "abc123", "Org/Model", "abc123", true},
+	{"huggingface hash folds case", hf, "Org/Model", "ABC123", "Org/Model", "abc123", true},
+	{"huggingface root model", hf, "bert-base-uncased", "86B5E09", "bert-base-uncased", "86b5e09", true},
+	{"huggingface non-ascii hash stays raw", hf, "Org/Model", "ABC\u212a", "Org/Model", "ABC\u212a", false},
+	{"huggingface no version", hf, "Org/Model", "", "Org/Model", "", false},
+
 	// No rule: raw name and raw version, case and all.
 	{
 		"go module path keeps case",
@@ -258,6 +267,21 @@ var identityDistinctCases = []identityDistinctCase{
 		"github ref case differs",
 		identitySide{github, "actions/checkout", "v4"},
 		identitySide{github, "actions/checkout", "V4"},
+	},
+	{
+		"huggingface namespace case differs",
+		identitySide{hf, "Org/Model", "abc123"},
+		identitySide{hf, "org/Model", "abc123"},
+	},
+	{
+		"huggingface name case differs",
+		identitySide{hf, "Org/Model", "abc123"},
+		identitySide{hf, "Org/model", "abc123"},
+	},
+	{
+		"huggingface namespace makes another model",
+		identitySide{hf, "bert-base-uncased", "abc123"},
+		identitySide{hf, "google-bert/bert-base-uncased", "abc123"},
 	},
 	{
 		"rubygems case differs until its rule ships",

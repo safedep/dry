@@ -108,7 +108,7 @@ ASCII letters of every id and keeps each other character as it is, so `pkg:nuget
 `Microsoft.Évil`. Two ids that differ only in the case of a non-ASCII letter, as `Évil` and `évil`,
 have two keys, but NuGet resolves them to one package. A Unicode fold would close this gap, but it
 would also merge the KELVIN SIGN with `k`, which NuGet keeps apart. The other ASCII-only folds (PyPI,
-Cargo, Packagist, GitHub, GitLab, Bitbucket, Chrome) keep a non-ASCII name raw. Their registries
+Cargo, Packagist, GitHub, GitLab, Bitbucket, Chrome, Hugging Face) keep a non-ASCII name raw. Their registries
 accept only ASCII names.
 
 ### `vers`

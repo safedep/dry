@@ -34,6 +34,7 @@ var ecosystemNames = map[packagev1.Ecosystem]string{
 	packagev1.Ecosystem_ECOSYSTEM_PUB:                             "pub",
 	packagev1.Ecosystem_ECOSYSTEM_GOOGLE_CHROME_BROWSER_EXTENSION: "chrome-extension",
 	packagev1.Ecosystem_ECOSYSTEM_FIREFOX_BROWSER_EXTENSION:       "firefox-extension",
+	packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE:                     "huggingface",
 }
 
 var ecosystemsByName = func() map[string]packagev1.Ecosystem {

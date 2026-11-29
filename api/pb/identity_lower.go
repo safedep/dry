@@ -3,8 +3,8 @@ package pb
 import "strings"
 
 // asciiLowerIdentityName is the name fold of the registries that ignore the
-// case of a name: GitHub, GitLab, Bitbucket, NuGet, Packagist and the Chrome
-// Web Store. Azure/login and azure/login name one GitHub Action, and
+// case of a name: GitHub, GitLab, Bitbucket, NuGet, Packagist, the Chrome
+// Web Store and the Hugging Face Hub. Azure/login and azure/login name one GitHub Action, and
 // the PURL spec says names of the github and bitbucket types are not
 // case-sensitive. Their names are ASCII, so any other name stays raw and
 // matches only itself. A Unicode fold would merge a homoglyph, such as the
@@ -32,4 +32,31 @@ func nugetIdentityName(name string) string {
 		}
 	}
 	return string(b)
+}
+
+// commitHashIdentityVersion is the version fold of Hugging Face. The PURL
+// spec makes the version a git commit hash that is case insensitive, and the
+// hub resolves a hash in any case to one revision, so the fold lowercases a
+// hash of 7 to 64 hex digits. A revision can also be a branch or a tag, and
+// git keeps their case, so any other version stays raw and matches only
+// itself.
+func commitHashIdentityVersion(version string) (string, bool) {
+	if len(version) < minCommitHash || len(version) > maxCommitHash {
+		return version, false
+	}
+	for i := 0; i < len(version); i++ {
+		if !isHexDigit(version[i]) {
+			return version, false
+		}
+	}
+	return strings.ToLower(version), true
+}
+
+const (
+	minCommitHash = 7
+	maxCommitHash = 64
+)
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }

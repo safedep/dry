@@ -1,6 +1,7 @@
 package pb
 
 import (
+	"strings"
 	"testing"
 
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
@@ -35,6 +36,7 @@ var (
 	golang    = packagev1.Ecosystem_ECOSYSTEM_GO
 	maven     = packagev1.Ecosystem_ECOSYSTEM_MAVEN
 	nuget     = packagev1.Ecosystem_ECOSYSTEM_NUGET
+	hf        = packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE
 	unknown   = packagev1.Ecosystem_ECOSYSTEM_UNSPECIFIED
 )
 
@@ -169,6 +171,19 @@ var identityCases = []identityCase{
 	},
 	{"gitlab path folds case", gitlab, "Inkscape/Inkscape", "1.2", "inkscape/inkscape", "1.2", false},
 
+	// Hugging Face: the hub resolves a repository id in any case, and a commit
+	// hash carries no case, so the rule folds both.
+	{"huggingface id folds case", hf, "Org/Model", "abc1234", "org/model", "abc1234", true},
+	{"huggingface hash folds case", hf, "Org/Model", "ABC1234", "org/model", "abc1234", true},
+	{"huggingface root model", hf, "BERT-base-uncased", "86B5E09", "bert-base-uncased", "86b5e09", true},
+	{"huggingface non-ascii id stays raw", hf, "Org/\u212aodel", "abc1234", "Org/\u212aodel", "abc1234", true},
+	{"huggingface non-ascii hash stays raw", hf, "org/model", "ABC\u212a", "org/model", "ABC\u212a", false},
+	{"huggingface no version", hf, "Org/Model", "", "org/model", "", false},
+	{"huggingface branch keeps case", hf, "Org/Model", "Main", "org/model", "Main", false},
+	{"huggingface non-hex version stays raw", hf, "Org/Model", "NOT-A-HASH", "org/model", "NOT-A-HASH", false},
+	{"huggingface short hash stays raw", hf, "Org/Model", "ABC123", "org/model", "ABC123", false},
+	{"huggingface long hash stays raw", hf, "Org/Model", strings.Repeat("A", 65), "org/model", strings.Repeat("A", 65), false},
+
 	// No rule: raw name and raw version, case and all.
 	{
 		"go module path keeps case",
@@ -258,6 +273,21 @@ var identityDistinctCases = []identityDistinctCase{
 		"github ref case differs",
 		identitySide{github, "actions/checkout", "v4"},
 		identitySide{github, "actions/checkout", "V4"},
+	},
+	{
+		"huggingface name makes another model",
+		identitySide{hf, "Org/Model", "abc1234"},
+		identitySide{hf, "Org/Other", "abc1234"},
+	},
+	{
+		"huggingface kelvin sign is not k",
+		identitySide{hf, "Org/\u212aodel", "abc1234"},
+		identitySide{hf, "Org/Kodel", "abc1234"},
+	},
+	{
+		"huggingface namespace makes another model",
+		identitySide{hf, "bert-base-uncased", "abc1234"},
+		identitySide{hf, "google-bert/bert-base-uncased", "abc1234"},
 	},
 	{
 		"rubygems case differs until its rule ships",

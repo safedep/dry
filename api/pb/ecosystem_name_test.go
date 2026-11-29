@@ -16,7 +16,7 @@ func TestEcosystemNamesArePinned(t *testing.T) {
 		"maven", "npm", "pypi", "rubygems", "nuget", "cargo", "go", "github-actions", "packagist",
 		"terraform", "terraform-module", "terraform-provider", "vscode", "github-repository", "openvsx",
 		"homebrew", "gitlab-repository", "bitbucket-repository", "pub", "chrome-extension",
-		"firefox-extension",
+		"firefox-extension", "huggingface",
 	}, EcosystemNames())
 }
 
@@ -65,6 +65,7 @@ func TestEcosystemFromName(t *testing.T) {
 		{"pub", packagev1.Ecosystem_ECOSYSTEM_PUB},
 		{"chrome-extension", packagev1.Ecosystem_ECOSYSTEM_GOOGLE_CHROME_BROWSER_EXTENSION},
 		{"Firefox-Extension", packagev1.Ecosystem_ECOSYSTEM_FIREFOX_BROWSER_EXTENSION},
+		{"HuggingFace", packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

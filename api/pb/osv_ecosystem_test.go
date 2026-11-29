@@ -49,6 +49,7 @@ func TestEveryEcosystemHasAnOSVDecision(t *testing.T) {
 		packagev1.Ecosystem_ECOSYSTEM_BITBUCKET_REPOSITORY:            true,
 		packagev1.Ecosystem_ECOSYSTEM_GOOGLE_CHROME_BROWSER_EXTENSION: true,
 		packagev1.Ecosystem_ECOSYSTEM_FIREFOX_BROWSER_EXTENSION:       true,
+		packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE:                     true,
 	}
 
 	for value := range packagev1.Ecosystem_name {

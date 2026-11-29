@@ -140,6 +140,8 @@ func TestEveryEcosystemDecidesItsOrder(t *testing.T) {
 		// caller compares them yet.
 		packagev1.Ecosystem_ECOSYSTEM_GOOGLE_CHROME_BROWSER_EXTENSION: true,
 		packagev1.Ecosystem_ECOSYSTEM_FIREFOX_BROWSER_EXTENSION:       true,
+		// A Hugging Face version is a commit hash, which has no order.
+		packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE: true,
 	}
 	for value := range packagev1.Ecosystem_name {
 		ecosystem := packagev1.Ecosystem(value)

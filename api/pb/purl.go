@@ -272,13 +272,15 @@ func isGitHubEcosystem(ecosystem packagev1.Ecosystem) bool {
 
 // identityPurlEcosystem maps a purl type for PackageVersion. It extends the
 // frozen purlMapEcosystem with the types that the frozen helpers do not know:
-// terraform for a provider in a dependency lock file, and pub.
+// terraform for a provider in a dependency lock file, pub, and huggingface.
 func identityPurlEcosystem(purlType string) packagev1.Ecosystem {
 	switch purlType {
 	case "terraform":
 		return packagev1.Ecosystem_ECOSYSTEM_TERRAFORM_PROVIDER
 	case "pub":
 		return packagev1.Ecosystem_ECOSYSTEM_PUB
+	case packageurl.TypeHuggingface:
+		return packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE
 	default:
 		return purlMapEcosystem(purlType)
 	}
@@ -292,6 +294,8 @@ func identityPurlType(ecosystem packagev1.Ecosystem) (string, error) {
 		return "terraform", nil
 	case packagev1.Ecosystem_ECOSYSTEM_PUB:
 		return "pub", nil
+	case packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE:
+		return packageurl.TypeHuggingface, nil
 	default:
 		return EcosystemToPurlType(ecosystem)
 	}
@@ -299,11 +303,13 @@ func identityPurlType(ecosystem packagev1.Ecosystem) (string, error) {
 
 // identityKeepsNamespace reports the ecosystems whose purl namespace
 // purlMapName drops but PackageVersion keeps in the name: the Composer
-// vendor, and the registry host and namespace of a Terraform provider.
-// Without it two vendors' packages of one name would be one identity.
+// vendor, the registry host and namespace of a Terraform provider, and the
+// user or organization of a Hugging Face model. Without it two vendors'
+// packages of one name would be one identity.
 func identityKeepsNamespace(ecosystem packagev1.Ecosystem) bool {
 	return ecosystem == packagev1.Ecosystem_ECOSYSTEM_PACKAGIST ||
-		ecosystem == packagev1.Ecosystem_ECOSYSTEM_TERRAFORM_PROVIDER
+		ecosystem == packagev1.Ecosystem_ECOSYSTEM_TERRAFORM_PROVIDER ||
+		ecosystem == packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE
 }
 
 // purlIdentityName joins the namespace and name for PackageVersion. It keeps

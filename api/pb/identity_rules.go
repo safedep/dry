@@ -60,6 +60,17 @@ var identityRules = map[packagev1.Ecosystem]identityRule{
 	packagev1.Ecosystem_ECOSYSTEM_GITHUB_ACTIONS:       {version: 1, foldName: gitHubActionIdentityName},
 	packagev1.Ecosystem_ECOSYSTEM_BITBUCKET_REPOSITORY: {version: 1, foldName: asciiLowerIdentityName},
 	packagev1.Ecosystem_ECOSYSTEM_GITLAB_REPOSITORY:    {version: 1, foldName: asciiLowerIdentityName},
+
+	// The Hugging Face Hub resolves a repository id in any case to one
+	// repository, so the rule folds the name. The PURL spec calls the name
+	// case sensitive, but a rule that kept the case would let a block entry
+	// miss the same model in another case. The version is a commit hash, which
+	// the spec and the hub treat as case insensitive.
+	packagev1.Ecosystem_ECOSYSTEM_HUGGINGFACE: {
+		version:     1,
+		foldName:    asciiLowerIdentityName,
+		foldVersion: commitHashIdentityVersion,
+	},
 }
 
 var identityRuleNone = identityRule{foldName: func(name string) string { return name }}

@@ -227,8 +227,14 @@ The router trusts the subject to route a record. Publish only through
 
 ### Stream and consumer
 
-`natsjs.EnsureStream` creates a file stream with limits retention. `MaxAge` and
-`MaxBytes` are required. A stream at `MaxBytes` refuses a new record by default
+`natsjs.EnsureStream` creates a file stream with limits retention by default
+(`natsjs.RetentionLimits`). An ack does not remove a record, so the stream can
+serve a replay and more than one consumer. `natsjs.RetentionWorkQueue` removes a
+record when its consumer acks it, so the stream holds only unread records and
+`MaxBytes` caps the backlog. NATS then refuses a second consumer whose filter
+overlaps the subjects of another. NATS also refuses a change of the retention
+policy to or from work queue, so choose it when you create the stream.
+`MaxAge` and `MaxBytes` are required. A stream at `MaxBytes` refuses a new record by default
 (`natsjs.DiscardNew`): `Publish` fails, and the producer keeps the event and
 tries again. `natsjs.DiscardOld` removes the oldest record instead, also when no
 consumer has read it. Use it only for a feed that can lose records. `natsjs.EnsureConsumer`

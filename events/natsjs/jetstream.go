@@ -47,6 +47,20 @@ const (
 	DiscardOld
 )
 
+// RetentionPolicy says whether an ack removes a record.
+type RetentionPolicy int
+
+const (
+	// RetentionLimits keeps a record until MaxAge or MaxBytes removes it. An
+	// ack does not remove it, so the stream can serve a replay and more than
+	// one consumer. It is the default.
+	RetentionLimits RetentionPolicy = iota
+	// RetentionWorkQueue removes a record when its consumer acks it, so the
+	// stream holds only unread records and MaxBytes caps the backlog. NATS
+	// refuses a second consumer whose filter overlaps the subjects of another.
+	RetentionWorkQueue
+)
+
 // StreamConfig is the stream of one feed family. MaxAge and MaxBytes are
 // required: an unbounded file stream fills the disk of the server.
 type StreamConfig struct {
@@ -56,6 +70,8 @@ type StreamConfig struct {
 	MaxBytes int64
 	// Discard is DiscardNew when zero.
 	Discard DiscardPolicy
+	// Retention is RetentionLimits when zero.
+	Retention RetentionPolicy
 	// Replicas is 1 when zero.
 	Replicas int
 	// DuplicateWindow is how long the server remembers a Nats-Msg-Id. It is 2m
@@ -85,6 +101,9 @@ func (c StreamConfig) validate() error {
 	if c.Discard != DiscardNew && c.Discard != DiscardOld {
 		errs = append(errs, fmt.Errorf("unknown discard policy %d", c.Discard))
 	}
+	if c.Retention != RetentionLimits && c.Retention != RetentionWorkQueue {
+		errs = append(errs, fmt.Errorf("unknown retention policy %d", c.Retention))
+	}
 	if c.Replicas < 0 || c.Replicas > maxReplicas {
 		errs = append(errs, fmt.Errorf("replicas must be from 0 to %d", maxReplicas))
 	}
@@ -111,12 +130,16 @@ func (c StreamConfig) native() jetstream.StreamConfig {
 	if c.Discard == DiscardOld {
 		discard = jetstream.DiscardOld
 	}
+	retention := jetstream.LimitsPolicy
+	if c.Retention == RetentionWorkQueue {
+		retention = jetstream.WorkQueuePolicy
+	}
 
 	return jetstream.StreamConfig{
 		Name:              c.Name,
 		Subjects:          c.Subjects,
 		Storage:           jetstream.FileStorage,
-		Retention:         jetstream.LimitsPolicy,
+		Retention:         retention,
 		Discard:           discard,
 		MaxAge:            c.MaxAge,
 		MaxBytes:          c.MaxBytes,
@@ -129,7 +152,7 @@ func (c StreamConfig) native() jetstream.StreamConfig {
 }
 
 // EnsureStream creates the stream when it is missing. The stream uses file
-// storage and limits retention. At MaxBytes it applies cfg.Discard.
+// storage and cfg.Retention. At MaxBytes it applies cfg.Discard.
 //
 // EnsureStream never changes a stream that exists. An older replica would revert
 // a newer config, and a lower MaxAge or MaxBytes discards records. When the
@@ -176,7 +199,8 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, cfg StreamConfig)
 }
 
 // UpdateStream changes an existing stream to cfg. A lower MaxAge or MaxBytes
-// discards records at once.
+// discards records at once. NATS refuses a change of the retention policy to or
+// from RetentionWorkQueue: drain the stream and create it again instead.
 func UpdateStream(ctx context.Context, js jetstream.JetStream, cfg StreamConfig) (jetstream.Stream, error) {
 	if js == nil {
 		return nil, errors.New("natsjs: stream: JetStream is required")

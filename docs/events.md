@@ -431,7 +431,23 @@ own, so a failing feed never redelivers the records of a feed that succeeded.
   passed, the cause is most likely an outage: it redelivers every record without
   a permanent error after the maximum backoff. The consumer lag alert covers the
   outage.
-- A handler can thus run again with single records, and delivery is at least
+- If the handler returns an `*inbox.BatchError`, or an error that wraps it with
+  one `%w` at each step, the router does not run the handler with each record
+  alone. The error names the
+  failed events by event id. The router acks every record that it does not
+  name. It settles each named record by the rules above for a record that
+  fails alone, and it runs the permanent classifier on the cause of each named
+  record. If no record passed, it redelivers every named record without a
+  permanent error after the maximum backoff.
+- An event id names every record of the batch with that id, for example two
+  deliveries of one event in one fetch.
+- The router treats a `BatchError` that names no event, or that names an event
+  id that the batch does not hold, as a plain error. It also treats a join
+  (`errors.Join`, or `fmt.Errorf` with two `%w`) as a plain error, even when the
+  join holds a `BatchError`: another error in the join can cover records that
+  the `BatchError` does not name. A bug in the handler thus cannot ack a failed
+  record. Put every failed event in one `BatchError`.
+- The router can run a handler again with single records, and delivery is at least
   once. A handler must be idempotent.
 - A handler panic is a handler error.
 - The context of a handler call has a deadline (`WithBatchHandlerTimeout`,
@@ -447,6 +463,31 @@ own, so a failing feed never redelivers the records of a feed that succeeded.
   open records come back after `AckWait`.
 - A fetch error makes the router wait (`WithBatchRestartDelay`) and fetch again.
   `Run` returns only when ctx is done.
+
+A handler that checks each event before one insert can name the events that
+it refuses:
+
+```go
+func(ctx context.Context, batch []inbox.BatchEvent[*observation]) error {
+	var failed inbox.BatchError
+	rows := make([]row, 0, len(batch))
+	for _, ev := range batch {
+		if err := checkTeam(ctx, ev.Meta.GetTenant()); err != nil {
+			failed.Add(ev.Meta.GetEventId(), err)
+			continue
+		}
+		rows = append(rows, row{EventID: ev.Meta.GetEventId()})
+	}
+	// An insert error is a plain error, because the router cannot tell
+	// which record failed.
+	if err := insert(ctx, "package_version_observations", rows); err != nil {
+		return err
+	}
+	return failed.Err()
+}
+```
+
+`Err` returns nil when no event failed, so the router acks the batch.
 
 ### One broken feed stops the consumer
 

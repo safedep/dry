@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -1035,4 +1036,217 @@ func TestBatchRouter_ReplayKeepsADeadLetterWithoutARoute(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, inbox.DeadLetterReasonNoRoute, row.Reason)
 	assert.Equal(t, 4, row.Attempts)
+}
+
+func TestBatchRouter_BatchErrorSettlesOnlyTheNamedRecords(t *testing.T) {
+	type rec struct {
+		id      string
+		attempt int
+	}
+	permanent := &permanentMark{cause: errors.New("unknown team")}
+	cases := []struct {
+		name      string
+		recs      []rec
+		named     map[string]error
+		wrap      bool
+		wantAcked []string
+		wantDead  []string
+		wantNacks map[string]time.Duration
+	}{
+		{name: "a named record on its last attempt is dead-lettered",
+			recs:      []rec{{"good", 3}, {"bad", 3}},
+			named:     map[string]error{"bad": errors.New("bad row")},
+			wantAcked: []string{"good"}, wantDead: []string{"bad"}},
+		{name: "a named record with attempts left waits the backoff of its attempt",
+			recs:      []rec{{"good", 1}, {"bad", 2}},
+			named:     map[string]error{"bad": errors.New("bad row")},
+			wantAcked: []string{"good"}, wantNacks: map[string]time.Duration{"bad": 2 * time.Second}},
+		{name: "a permanent named cause is dead-lettered on the first attempt",
+			recs:      []rec{{"good", 1}, {"bad", 1}},
+			named:     map[string]error{"bad": permanent},
+			wantAcked: []string{"good"}, wantDead: []string{"bad"}},
+		{name: "a batch error that the handler wraps",
+			recs:      []rec{{"good", 1}, {"bad", 1}},
+			named:     map[string]error{"bad": permanent},
+			wrap:      true,
+			wantAcked: []string{"good"}, wantDead: []string{"bad"}},
+		{name: "a nil cause still fails its record",
+			recs:      []rec{{"good", 1}, {"bad", 1}},
+			named:     map[string]error{"bad": nil},
+			wantAcked: []string{"good"}, wantNacks: map[string]time.Duration{"bad": time.Second}},
+		{name: "no record passed: only the permanent cause is dead-lettered",
+			recs:      []rec{{"a", 1}, {"b", 3}},
+			named:     map[string]error{"a": permanent, "b": errors.New("down")},
+			wantDead:  []string{"a"},
+			wantNacks: map[string]time.Duration{"b": time.Minute}},
+		{name: "an event id names every record with that id",
+			recs:      []rec{{"dup", 1}, {"good", 1}, {"dup", 1}},
+			named:     map[string]error{"dup": errors.New("bad row")},
+			wantAcked: []string{"good"}, wantNacks: map[string]time.Duration{"dup": time.Second}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			handles := make([]*handle, len(tc.recs))
+			recs := make([]inbox.BatchRecord, len(tc.recs))
+			for i, rc := range tc.recs {
+				handles[i] = &handle{}
+				recs[i] = handles[i].record(natstest.ObservationFeed, observationBytes(t, rc.id), rc.attempt)
+			}
+			src := &fakeBatchSource{cancel: cancel, steps: []fetchStep{{recs: recs}}}
+			dlq := &fakeDLQ{}
+			r, err := inbox.NewBatchRouter(src, dlq,
+				inbox.WithBatchRedeliveryBackoff(time.Second, time.Minute),
+				inbox.WithBatchRetry(inbox.WithMaxAttempts(3), inbox.WithPermanentClassifier(isMarked)))
+			require.NoError(t, err)
+
+			calls := 0
+			require.NoError(t, inbox.Route(r, natstest.NewObservation, func(context.Context, observationBatch) error {
+				calls++
+				var failed inbox.BatchError
+				for id, cause := range tc.named {
+					failed.Add(id, cause)
+				}
+				if tc.wrap {
+					return fmt.Errorf("insert: %w", failed.Err())
+				}
+				return failed.Err()
+			}))
+
+			assert.ErrorIs(t, r.Run(ctx), context.Canceled)
+			assert.Equal(t, 1, calls, "the router runs no record alone")
+
+			var dead []string
+			for _, rec := range dlq.stored {
+				dead = append(dead, rec.EventID)
+				assert.Equal(t, inbox.DeadLetterReasonHandler, rec.Reason)
+			}
+			assert.Equal(t, tc.wantDead, dead)
+			for i, rc := range tc.recs {
+				acks, terms, nacks := handles[i].state()
+				switch {
+				case slices.Contains(tc.wantAcked, rc.id):
+					assert.Equal(t, 1, acks, rc.id)
+					assert.Zero(t, terms, rc.id)
+					assert.Empty(t, nacks, rc.id)
+				case slices.Contains(tc.wantDead, rc.id):
+					assert.Zero(t, acks, rc.id)
+					assert.Equal(t, 1, terms, rc.id)
+					assert.Empty(t, nacks, rc.id)
+				default:
+					assert.Zero(t, acks, rc.id)
+					assert.Zero(t, terms, rc.id)
+					assert.Equal(t, []time.Duration{tc.wantNacks[rc.id]}, nacks, rc.id)
+				}
+			}
+		})
+	}
+}
+
+func TestBatchRouter_BatchErrorThatTheRouterCannotTrustIsAPlainError(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     func() error
+		attempt int
+		// wantCalls is nil when the router redelivers the batch.
+		wantCalls [][]string
+	}{
+		{name: "plain error on the last attempt", err: func() error { return errors.New("bad row") },
+			attempt: 3, wantCalls: [][]string{{"good", "bad"}, {"good"}, {"bad"}}},
+		{name: "unknown event id on the last attempt", err: func() error {
+			var failed inbox.BatchError
+			failed.Add("ghost", errors.New("bad row"))
+			return failed.Err()
+		}, attempt: 3, wantCalls: [][]string{{"good", "bad"}, {"good"}, {"bad"}}},
+		{name: "no event named on the last attempt", err: func() error { return &inbox.BatchError{} },
+			attempt: 3, wantCalls: [][]string{{"good", "bad"}, {"good"}, {"bad"}}},
+		{name: "two batch errors joined, with attempts left", err: func() error {
+			var bad, good inbox.BatchError
+			bad.Add("bad", errors.New("bad row"))
+			good.Add("good", errors.New("bad row"))
+			return errors.Join(bad.Err(), good.Err())
+		}, attempt: 1},
+		{name: "a batch error joined with a plain error, with attempts left", err: func() error {
+			var failed inbox.BatchError
+			failed.Add("bad", errors.New("bad row"))
+			return errors.Join(failed.Err(), errors.New("store down"))
+		}, attempt: 1},
+		{name: "unknown event id with attempts left", err: func() error {
+			var failed inbox.BatchError
+			failed.Add("bad", errors.New("bad row"))
+			failed.Add("ghost", errors.New("bad row"))
+			return failed.Err()
+		}, attempt: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			good, bad := &handle{}, &handle{}
+			src := &fakeBatchSource{cancel: cancel, steps: []fetchStep{{recs: []inbox.BatchRecord{
+				good.record(natstest.ObservationFeed, observationBytes(t, "good"), tc.attempt),
+				bad.record(natstest.ObservationFeed, observationBytes(t, "bad"), tc.attempt),
+			}}}}
+			dlq := &fakeDLQ{}
+			r, err := inbox.NewBatchRouter(src, dlq,
+				inbox.WithBatchRedeliveryBackoff(time.Second, time.Minute),
+				inbox.WithBatchRetry(inbox.WithMaxAttempts(3)))
+			require.NoError(t, err)
+
+			var calls [][]string
+			require.NoError(t, inbox.Route(r, natstest.NewObservation, func(_ context.Context, b observationBatch) error {
+				ids := eventIDs(b)
+				calls = append(calls, ids)
+				if len(ids) > 1 {
+					return tc.err()
+				}
+				if ids[0] == "bad" {
+					return errors.New("bad row")
+				}
+				return nil
+			}))
+
+			assert.ErrorIs(t, r.Run(ctx), context.Canceled)
+			if tc.wantCalls == nil {
+				assert.Len(t, calls, 1)
+				assert.Empty(t, dlq.stored)
+				for _, h := range []*handle{good, bad} {
+					acks, terms, nacks := h.state()
+					assert.Zero(t, acks, "the router acks no record of a batch error that it cannot trust")
+					assert.Zero(t, terms)
+					assert.Equal(t, []time.Duration{time.Second}, nacks)
+				}
+				return
+			}
+
+			assert.Equal(t, tc.wantCalls, calls)
+			acks, terms, _ := good.state()
+			assert.Equal(t, 1, acks)
+			assert.Zero(t, terms)
+			acks, terms, _ = bad.state()
+			assert.Zero(t, acks)
+			assert.Equal(t, 1, terms)
+			require.Len(t, dlq.stored, 1)
+			assert.Equal(t, "bad", dlq.stored[0].EventID)
+		})
+	}
+}
+
+func TestBatchError(t *testing.T) {
+	var empty inbox.BatchError
+	assert.NoError(t, empty.Err(), "a batch error that names no event acks the batch")
+
+	first, second := errors.New("first"), errors.New("second")
+	var failed inbox.BatchError
+	failed.Add("a", first)
+	failed.Add("a", second)
+	err := failed.Err()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, first)
+	assert.ErrorIs(t, err, second, "a second Add for one event keeps both causes")
 }

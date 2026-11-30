@@ -22,18 +22,18 @@ func TestWithResponseSchema(t *testing.T) {
 		{
 			name: "valid schema",
 			schema: &openapi3.Schema{
-				Type: "object",
+				Type: &openapi3.Types{openapi3.TypeObject},
 				Properties: openapi3.Schemas{
 					"name": &openapi3.SchemaRef{
-						Value: &openapi3.Schema{Type: "string"},
+						Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}},
 					},
 				},
 			},
 			expectedSchema: &openapi3.Schema{
-				Type: "object",
+				Type: &openapi3.Types{openapi3.TypeObject},
 				Properties: openapi3.Schemas{
 					"name": &openapi3.SchemaRef{
-						Value: &openapi3.Schema{Type: "string"},
+						Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}},
 					},
 				},
 			},
@@ -77,7 +77,7 @@ func TestCreateLLMProviderFromEnv(t *testing.T) {
 				"AISERVICES_GOOGLE_VERTEX_AI_PROJECT":  "test-project",
 				"AISERVICES_GOOGLE_VERTEX_AI_LOCATION": "us-central1",
 			},
-			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: "object"})},
+			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: &openapi3.Types{openapi3.TypeObject}})},
 			expectError: false,
 		},
 		{
@@ -150,7 +150,7 @@ func TestCreateLLMProviderFromEnv(t *testing.T) {
 				"AISERVICES_LLM_PROVIDER":      "anthropic",
 				"AISERVICES_ANTHROPIC_API_KEY": "test-api-key",
 			},
-			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: "object"})},
+			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: &openapi3.Types{openapi3.TypeObject}})},
 			expectError: false,
 		},
 		// Unknown / empty provider — both fall back to Vertex AI; error comes from missing Vertex AI env vars.
@@ -224,9 +224,9 @@ func TestCreateVertexAIProvider(t *testing.T) {
 			location: "us-central1",
 			opts: []LLMProviderBuilderOption{
 				WithResponseSchema(&openapi3.Schema{
-					Type: "object",
+					Type: &openapi3.Types{openapi3.TypeObject},
 					Properties: openapi3.Schemas{
-						"result": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: "string"}},
+						"result": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}}},
 					},
 				}),
 			},
@@ -325,7 +325,7 @@ func TestCreateAnthropicProvider(t *testing.T) {
 			envVars: map[string]string{
 				"AISERVICES_ANTHROPIC_API_KEY": "test-key",
 			},
-			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: "object"})},
+			opts:        []LLMProviderBuilderOption{WithResponseSchema(&openapi3.Schema{Type: &openapi3.Types{openapi3.TypeObject}})},
 			expectError: false,
 		},
 		// Optional tuning env vars
@@ -411,17 +411,17 @@ func TestBuilderOptionsFromOpts(t *testing.T) {
 			name: "with response schema",
 			opts: []LLMProviderBuilderOption{
 				WithResponseSchema(&openapi3.Schema{
-					Type: "object",
+					Type: &openapi3.Types{openapi3.TypeObject},
 					Properties: openapi3.Schemas{
-						"name": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: "string"}},
+						"name": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}}},
 					},
 				}),
 			},
 			expected: &llmProviderBuilderOptions{
 				responseSchema: &openapi3.Schema{
-					Type: "object",
+					Type: &openapi3.Types{openapi3.TypeObject},
 					Properties: openapi3.Schemas{
-						"name": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: "string"}},
+						"name": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}}},
 					},
 				},
 			},
@@ -429,10 +429,10 @@ func TestBuilderOptionsFromOpts(t *testing.T) {
 		{
 			name: "multiple options last one wins",
 			opts: []LLMProviderBuilderOption{
-				WithResponseSchema(&openapi3.Schema{Type: "string"}),
-				WithResponseSchema(&openapi3.Schema{Type: "object"}),
+				WithResponseSchema(&openapi3.Schema{Type: &openapi3.Types{openapi3.TypeString}}),
+				WithResponseSchema(&openapi3.Schema{Type: &openapi3.Types{openapi3.TypeObject}}),
 			},
-			expected: &llmProviderBuilderOptions{responseSchema: &openapi3.Schema{Type: "object"}},
+			expected: &llmProviderBuilderOptions{responseSchema: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeObject}}},
 		},
 		{
 			name: "thinking enabled",

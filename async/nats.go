@@ -3,7 +3,9 @@ package async
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +68,8 @@ func NewNatsMessagingService(config NatsMessagingConfig) (MessagingService, erro
 		return nil, fmt.Errorf("StreamMaxDeliveries cannot exceed %d", natsJetStreamMaxDeliveriesHardLimit)
 	}
 
-	log.Infof("Connecting to NATS server at %s", config.NatsURL)
+	servers := redactNatsURL(config.NatsURL)
+	log.Infof("Connecting to NATS server at %s", servers)
 
 	conn, err := nats.Connect(config.NatsURL,
 		nats.RetryOnFailedConnect(true),
@@ -87,12 +90,48 @@ func NewNatsMessagingService(config NatsMessagingConfig) (MessagingService, erro
 		return nil, err
 	}
 
-	log.Infof("Connected to NATS server at %s. RTT: %v", config.NatsURL, rtt)
+	log.Infof("Connected to NATS server at %s. RTT: %v", servers, rtt)
 
 	return &natsMessaging{
 		config: config,
 		conn:   conn,
 	}, nil
+}
+
+// redactNatsURL returns the comma-separated server list of a NATS URL without
+// the user info of each server, so that a log line holds no credential.
+func redactNatsURL(urls string) string {
+	var servers []string
+	for _, s := range strings.Split(urls, ",") {
+		s = strings.TrimSuffix(strings.TrimSpace(s), "/")
+		if s != "" {
+			servers = append(servers, redactNatsServer(s))
+		}
+	}
+	return strings.Join(servers, ",")
+}
+
+// redactNatsServer keeps only the scheme and the host of server. A server that
+// has a path, a query or a fragment becomes "<redacted>". A "/", "?" or "#" in a
+// password splits the URL before the "@", and a part of the password then
+// shows in the host or the path.
+func redactNatsServer(server string) string {
+	const redacted = "<redacted>"
+
+	// nats.Connect adds the scheme to a server without one, as in
+	// "user:pass@host:4222". Without it, url.Parse reads "user" as the scheme.
+	hasScheme := strings.Contains(server, "://")
+	if !hasScheme {
+		server = "nats://" + server
+	}
+	u, err := url.Parse(server)
+	if err != nil || u.Host == "" || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return redacted
+	}
+	if !hasScheme {
+		return u.Host
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func NewNatsRequestResponseService(config NatsMessagingConfig) (AsyncRequestResponseService, error) {

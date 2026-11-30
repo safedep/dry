@@ -431,8 +431,9 @@ own, so a failing feed never redelivers the records of a feed that succeeded.
   passed, the cause is most likely an outage: it redelivers every record without
   a permanent error after the maximum backoff. The consumer lag alert covers the
   outage.
-- If the handler returns an `*inbox.BatchError`, or an error that wraps it, the
-  router does not run the handler with each record alone. The error names the
+- If the handler returns an `*inbox.BatchError`, or an error that wraps it with
+  one `%w` at each step, the router does not run the handler with each record
+  alone. The error names the
   failed events by event id. The router acks every record that it does not
   name. It settles each named record by the rules above for a record that
   fails alone, and it runs the permanent classifier on the cause of each named
@@ -441,8 +442,11 @@ own, so a failing feed never redelivers the records of a feed that succeeded.
 - An event id names every record of the batch with that id, for example two
   deliveries of one event in one fetch.
 - The router treats a `BatchError` that names no event, or that names an event
-  id that the batch does not hold, as a plain error. A bug in the handler thus
-  cannot ack a failed record.
+  id that the batch does not hold, as a plain error. It also treats a join
+  (`errors.Join`, or `fmt.Errorf` with two `%w`) as a plain error, even when the
+  join holds a `BatchError`: another error in the join can cover records that
+  the `BatchError` does not name. A bug in the handler thus cannot ack a failed
+  record. Put every failed event in one `BatchError`.
 - The router can run a handler again with single records, and delivery is at least
   once. A handler must be idempotent.
 - A handler panic is a handler error.

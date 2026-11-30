@@ -88,9 +88,12 @@ var errNoCause = errors.New("no cause")
 // settles each named event as it settles an event that fails alone.
 //
 // An event id names every record of the batch with that id. The router reads
-// the error with errors.As. It treats a BatchError that names no event, or that
-// names an event id that the batch does not hold, as a plain error, so a bug in
-// the handler cannot ack a failed record.
+// the BatchError only when the handler returns it, or wraps it with one cause at
+// each step (fmt.Errorf with one %w). A join (errors.Join, or fmt.Errorf with
+// two %w) can hold another BatchError or a plain error that covers more records,
+// so the router treats it as a plain error. It also treats a BatchError that
+// names no event, or an event id that the batch does not hold, as a plain error.
+// So a bug in the handler cannot ack a failed record.
 //
 // The zero value names no event. Name each failed event with Add, and return
 // Err.
@@ -160,6 +163,24 @@ func (e *BatchError) eventIDs() []string {
 
 // check returns why the router cannot trust e for a batch with the event ids
 // held, or nil.
+// soleBatchError returns the BatchError that err wraps when each step of the
+// chain wraps one error. A join above the BatchError can name more failures in
+// another error, and errors.As would find only the first, so the router would
+// ack records that failed.
+func soleBatchError(err error) (*BatchError, bool) {
+	for err != nil {
+		if be, ok := err.(*BatchError); ok {
+			return be, true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return nil, false
+		}
+		err = u.Unwrap()
+	}
+	return nil, false
+}
+
 func (e *BatchError) check(held []string) error {
 	if e == nil || len(e.failed) == 0 {
 		return errors.New("the batch error names no event")
@@ -497,7 +518,7 @@ func handleGroup[T proto.Message](ctx context.Context, r *BatchRouter, feed stri
 	}
 
 	err := callHandler(ctx, r.cfg.handlerTimeout, handler, batch)
-	var batchErr *BatchError
+	batchErr, single := soleBatchError(err)
 	switch {
 	case err == nil:
 		for _, it := range live {
@@ -507,7 +528,7 @@ func handleGroup[T proto.Message](ctx context.Context, r *BatchRouter, feed stri
 	case ctx.Err() != nil:
 		// Shutdown. A nack spends a delivery, so the records wait for AckWait.
 		return
-	case errors.As(err, &batchErr):
+	case single:
 		cerr := batchErr.check(ids)
 		if cerr == nil {
 			log.Warnf("inbox: batch of %d %s record(s) failed: %v", len(live), feed, err)

@@ -1163,6 +1163,17 @@ func TestBatchRouter_BatchErrorThatTheRouterCannotTrustIsAPlainError(t *testing.
 		}, attempt: 3, wantCalls: [][]string{{"good", "bad"}, {"good"}, {"bad"}}},
 		{name: "no event named on the last attempt", err: func() error { return &inbox.BatchError{} },
 			attempt: 3, wantCalls: [][]string{{"good", "bad"}, {"good"}, {"bad"}}},
+		{name: "two batch errors joined, with attempts left", err: func() error {
+			var bad, good inbox.BatchError
+			bad.Add("bad", errors.New("bad row"))
+			good.Add("good", errors.New("bad row"))
+			return errors.Join(bad.Err(), good.Err())
+		}, attempt: 1},
+		{name: "a batch error joined with a plain error, with attempts left", err: func() error {
+			var failed inbox.BatchError
+			failed.Add("bad", errors.New("bad row"))
+			return errors.Join(failed.Err(), errors.New("store down"))
+		}, attempt: 1},
 		{name: "unknown event id with attempts left", err: func() error {
 			var failed inbox.BatchError
 			failed.Add("bad", errors.New("bad row"))

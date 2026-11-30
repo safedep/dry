@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,9 +70,107 @@ type BatchEvent[T proto.Message] struct {
 }
 
 // BatchHandler processes the events of one feed from one fetch. A nil error acks
-// every event. The router can run it again with each event alone, and delivery
+// every event. A *BatchError names the events that failed, and the router acks
+// the others. The router can run it again with each event alone, and delivery
 // is at least once, so it must be idempotent.
 type BatchHandler[T proto.Message] func(ctx context.Context, batch []BatchEvent[T]) error
+
+// batchErrorListed is the number of failed events that BatchError.Error lists.
+// A batch of 500 events must not give a log line of 500 causes.
+const batchErrorListed = 3
+
+var errNoCause = errors.New("no cause")
+
+// BatchError names the events of a batch that failed, by event id, with the
+// cause of each. A BatchHandler returns it, or an error that wraps it, when it
+// knows which events failed. The router then acks every event that the error
+// does not name, and does not run the handler again with single events. It
+// settles each named event as it settles an event that fails alone.
+//
+// An event id names every record of the batch with that id. The router reads
+// the error with errors.As. It treats a BatchError that names no event, or that
+// names an event id that the batch does not hold, as a plain error, so a bug in
+// the handler cannot ack a failed record.
+//
+// The zero value names no event. Name each failed event with Add, and return
+// Err.
+type BatchError struct {
+	failed map[string]error
+}
+
+// Add names the event eventID as failed with cause. A second Add for one event
+// joins the causes. A nil cause still names the event, because a handler that
+// calls Add means that the event failed.
+func (e *BatchError) Add(eventID string, cause error) {
+	if cause == nil {
+		cause = errNoCause
+	}
+	if e.failed == nil {
+		e.failed = map[string]error{}
+	}
+	if prev, ok := e.failed[eventID]; ok {
+		cause = errors.Join(prev, cause)
+	}
+	e.failed[eventID] = cause
+}
+
+// Err returns e, or nil when e names no event.
+func (e *BatchError) Err() error {
+	if e == nil || len(e.failed) == 0 {
+		return nil
+	}
+	return e
+}
+
+func (e *BatchError) Error() string {
+	ids := e.eventIDs()
+	parts := make([]string, 0, batchErrorListed+1)
+	for i, id := range ids {
+		if i == batchErrorListed {
+			parts = append(parts, fmt.Sprintf("and %d more", len(ids)-i))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s: %v", id, e.failed[id]))
+	}
+	return fmt.Sprintf("%d event(s) of the batch failed: %s", len(ids), strings.Join(parts, "; "))
+}
+
+// Unwrap returns the causes in event id order. errors.Is, errors.As and the
+// permanent classifier then reach each cause.
+func (e *BatchError) Unwrap() []error {
+	ids := e.eventIDs()
+	causes := make([]error, len(ids))
+	for i, id := range ids {
+		causes[i] = e.failed[id]
+	}
+	return causes
+}
+
+func (e *BatchError) eventIDs() []string {
+	if e == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(e.failed))
+	for id := range e.failed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// check returns why the router cannot trust e for a batch with the event ids
+// held, or nil.
+func (e *BatchError) check(held []string) error {
+	if e == nil || len(e.failed) == 0 {
+		return errors.New("the batch error names no event")
+	}
+	for _, id := range e.eventIDs() {
+		if !slices.Contains(held, id) {
+			return fmt.Errorf("the batch error names event %q, which the batch does not hold", id)
+		}
+	}
+	return nil
+}
 
 type batchConfig struct {
 	size              int
@@ -389,23 +489,61 @@ func handleGroup[T proto.Message](ctx context.Context, r *BatchRouter, feed stri
 		return
 	}
 
+	// The handler can change the events of the batch, so the router reads the
+	// event ids before the call.
+	ids := make([]string, len(batch))
+	for i, ev := range batch {
+		ids[i] = ev.Meta.GetEventId()
+	}
+
 	err := callHandler(ctx, r.cfg.handlerTimeout, handler, batch)
+	var batchErr *BatchError
 	switch {
 	case err == nil:
 		for _, it := range live {
 			it.ack()
 		}
+		return
 	case ctx.Err() != nil:
 		// Shutdown. A nack spends a delivery, so the records wait for AckWait.
-	case !r.permanent(err) && !r.anyFinal(live):
+		return
+	case errors.As(err, &batchErr):
+		cerr := batchErr.check(ids)
+		if cerr == nil {
+			log.Warnf("inbox: batch of %d %s record(s) failed: %v", len(live), feed, err)
+			r.settleBatchError(ctx, feed, live, ids, batchErr)
+			return
+		}
+		log.Warnf("inbox: %s handler: %v: the router treats the error as a plain error", feed, cerr)
+	}
+
+	if !r.permanent(err) && !r.anyFinal(live) {
 		log.Warnf("inbox: batch of %d %s record(s) failed: %v; redelivering", len(live), feed, err)
 		for _, it := range live {
 			r.retry(ctx, it, r.nackDelay(it.Attempt))
 		}
-	default:
-		log.Warnf("inbox: batch of %d %s record(s) failed: %v; running each record alone", len(live), feed, err)
-		runAlone(ctx, r, feed, newEvent, handler, live)
+		return
 	}
+	log.Warnf("inbox: batch of %d %s record(s) failed: %v; running each record alone", len(live), feed, err)
+	runAlone(ctx, r, feed, newEvent, handler, live)
+}
+
+// settleBatchError acks each record whose event id batchErr does not name, and
+// settles the others. ids holds the event id of each record of live.
+func (r *BatchRouter) settleBatchError(ctx context.Context, feed string, live []*inflight, ids []string,
+	batchErr *BatchError) {
+	var failed []failure
+	passed := false
+	for i, it := range live {
+		cause, ok := batchErr.failed[ids[i]]
+		if !ok {
+			it.ack()
+			passed = true
+			continue
+		}
+		failed = append(failed, failure{it: it, eventID: ids[i], err: cause})
+	}
+	r.settleFailures(ctx, feed, failed, passed)
 }
 
 // decodeGroup decodes the records of one feed. It dead-letters a record that
@@ -431,22 +569,12 @@ func decodeGroup[T proto.Message](ctx context.Context, r *BatchRouter, feed stri
 
 // runAlone runs the handler with each record alone and acks each record that
 // passes. It decodes each record again, because the failed handler call can
-// have reordered the batch or changed its events. A failed record is
-// dead-lettered when its error is permanent, or when one record passed and the
-// failed record is on its own last attempt. When no record passes, the cause is
-// most likely an outage, so the router redelivers every record without a
-// permanent error after the maximum backoff. A failed record with attempts left
-// gets the backoff of its attempt.
+// have reordered the batch or changed its events. settleFailures settles the
+// records that fail.
 func runAlone[T proto.Message](ctx context.Context, r *BatchRouter, feed string,
 	newEvent func() T, handler BatchHandler[T], live []*inflight) {
-	type failure struct {
-		it      *inflight
-		eventID string
-		err     error
-	}
-
 	var failed []failure
-	passed := 0
+	passed := false
 	for _, it := range live {
 		if ctx.Err() != nil {
 			return
@@ -460,7 +588,7 @@ func runAlone[T proto.Message](ctx context.Context, r *BatchRouter, feed string,
 		err = callHandler(ctx, r.cfg.handlerTimeout, handler, []BatchEvent[T]{ev})
 		if err == nil {
 			it.ack()
-			passed++
+			passed = true
 			continue
 		}
 		if ctx.Err() != nil {
@@ -469,14 +597,30 @@ func runAlone[T proto.Message](ctx context.Context, r *BatchRouter, feed string,
 		failed = append(failed, failure{it: it, eventID: eventID, err: err})
 	}
 
-	if passed == 0 && len(failed) > 0 {
-		log.Warnf("inbox: every %s record failed alone; redelivering the records without a permanent error", feed)
+	r.settleFailures(ctx, feed, failed, passed)
+}
+
+// failure is a record that the handler failed, with the cause.
+type failure struct {
+	it      *inflight
+	eventID string
+	err     error
+}
+
+// settleFailures dead-letters a failed record when its error is permanent, or
+// when a record of its group passed and the failed record is on its own last
+// attempt. When no record passed, the cause is most likely an outage, so the
+// router redelivers every record without a permanent error after the maximum
+// backoff. A failed record with attempts left gets the backoff of its attempt.
+func (r *BatchRouter) settleFailures(ctx context.Context, feed string, failed []failure, passed bool) {
+	if !passed && len(failed) > 0 {
+		log.Warnf("inbox: every %s record failed; redelivering the records without a permanent error", feed)
 	}
 	for _, f := range failed {
 		switch {
-		case r.permanent(f.err), passed > 0 && r.final(f.it):
+		case r.permanent(f.err), passed && r.final(f.it):
 			r.deadLetter(ctx, f.it, feed, f.eventID, DeadLetterReasonHandler, fmt.Errorf("handler: %w", f.err))
-		case passed > 0:
+		case passed:
 			r.retry(ctx, f.it, r.nackDelay(f.it.Attempt))
 		default:
 			r.retry(ctx, f.it, r.cfg.backoffMax)

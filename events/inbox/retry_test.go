@@ -75,6 +75,28 @@ func TestRetryPolicy_ClassifierSeesUnwrappedRootCause(t *testing.T) {
 	assert.Contains(t, dlq.stored[0].Error, "handler:")
 }
 
+// permanentMark marks its cause as permanent, as a consumer's own error type
+// does. It wraps the cause, so the root cause of the chain is not the mark.
+type permanentMark struct{ cause error }
+
+func (m *permanentMark) Error() string { return m.cause.Error() }
+func (m *permanentMark) Unwrap() error { return m.cause }
+
+func isMarked(err error) bool {
+	_, ok := err.(*permanentMark)
+	return ok
+}
+
+func TestRetryPolicy_ClassifierSeesAMarkThatWrapsTheCause(t *testing.T) {
+	dlq := &fakeDLQ{}
+	policy := inbox.NewRetryPolicy(dlq, inbox.WithMaxAttempts(5), inbox.WithPermanentClassifier(isMarked))
+
+	wrapped := fmt.Errorf("handler: %w", &permanentMark{cause: errors.New("unknown team")})
+	assert.Equal(t, inbox.Skip, policy(t.Context(), delivery("p"), wrapped))
+	require.Len(t, dlq.stored, 1)
+	assert.Equal(t, 1, dlq.stored[0].Attempts)
+}
+
 func TestRetryPolicy_TransientErrorRetriesUnderClassifier(t *testing.T) {
 	dlq := &fakeDLQ{}
 	permanent := func(err error) bool { return err.Error() == "permanent" }

@@ -2,7 +2,6 @@ package inbox
 
 import (
 	"context"
-	"errors"
 
 	"github.com/safedep/dry/log"
 )
@@ -36,8 +35,10 @@ func WithMaxAttempts(n int) RetryOption {
 // it returns true the record is dead-lettered immediately, skipping the retry
 // budget. This is the seam for transport- or storage-specific knowledge (e.g. a
 // Postgres data-exception SQLSTATE) so the generic policy stays free of it. The
-// predicate receives the unwrapped root cause (Consume wraps handler/decode
-// errors), so both typed (errors.As) and message-based checks work.
+// policy calls the predicate on each error in the chain, from the error that it
+// got to the root cause, and treats the record as permanent when one call
+// returns true. So a check on a marker that wraps the cause and a check on the
+// message of the root cause both work.
 func WithPermanentClassifier(f func(error) bool) RetryOption {
 	return func(c *retryConfig) { c.permanent = f }
 }
@@ -82,7 +83,7 @@ func NewRetryPolicy(dlq DeadLetterQueue, opts ...RetryOption) ErrorHandler {
 			attempts = 1
 		}
 
-		permanent := cause != nil && cfg.permanent != nil && cfg.permanent(rootCause(cause))
+		permanent := cause != nil && anyInChain(cause, cfg.permanent)
 		if !permanent && attempts < cfg.maxAttempts {
 			return Retry
 		}
@@ -119,15 +120,27 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// rootCause unwraps err to the deepest error in its chain, so a classifier sees
-// the underlying transport/storage error rather than Consume's "handler: %w" /
-// "decode: %w" wrapper.
-func rootCause(err error) error {
-	for {
-		u := errors.Unwrap(err)
-		if u == nil {
-			return err
-		}
-		err = u
+// anyInChain reports whether f returns true for err or for an error that err
+// wraps, through Unwrap() error and Unwrap() []error. Consume wraps a handler
+// error ("handler: %w"), and a handler can wrap its cause in a marker type. A
+// check on only the root cause misses the marker, and a check on only the top
+// error misses a message test on the cause.
+func anyInChain(err error, f func(error) bool) bool {
+	if err == nil || f == nil {
+		return false
 	}
+	if f(err) {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return anyInChain(u.Unwrap(), f)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if anyInChain(e, f) {
+				return true
+			}
+		}
+	}
+	return false
 }

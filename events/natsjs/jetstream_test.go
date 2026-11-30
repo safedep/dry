@@ -45,6 +45,7 @@ func TestEnsureStream_Validation(t *testing.T) {
 		{name: "negative duplicate window", mutate: func(c *natsjs.StreamConfig) { c.DuplicateWindow = -time.Second }},
 		{name: "duplicate window above max age", mutate: func(c *natsjs.StreamConfig) { c.DuplicateWindow = 2 * time.Hour }},
 		{name: "unknown discard policy", mutate: func(c *natsjs.StreamConfig) { c.Discard = 7 }},
+		{name: "unknown retention policy", mutate: func(c *natsjs.StreamConfig) { c.Retention = 7 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +94,51 @@ func TestEnsureStream_CreatesAndDetectsDrift(t *testing.T) {
 
 	_, err = natsjs.EnsureStream(t.Context(), js, lower)
 	assert.NoError(t, err)
+}
+
+func TestEnsureStream_WorkQueueRemovesARecordWhenItsConsumerAcksIt(t *testing.T) {
+	srv := natstest.Connect(t)
+	cfg := srv.StreamConfig()
+	cfg.Retention = natsjs.RetentionWorkQueue
+	stream, err := natsjs.EnsureStream(t.Context(), srv.JS, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, jetstream.WorkQueuePolicy, stream.CachedInfo().Config.Retention)
+	consumer, err := natsjs.EnsureConsumer(t.Context(), stream, natsjs.ConsumerConfig{Durable: "writer"})
+	require.NoError(t, err)
+	pub, err := natsjs.NewPublisher(srv.JS)
+	require.NoError(t, err)
+	_, err = pub.Publish(t.Context(), natstest.Observation("evt-1", srv.Segment))
+	require.NoError(t, err)
+
+	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
+	require.NoError(t, err)
+	for msg := range batch.Messages() {
+		require.NoError(t, msg.DoubleAck(t.Context()))
+	}
+	require.NoError(t, batch.Error())
+
+	info, err := stream.Info(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, info.State.Msgs, "the ack removed the record")
+
+	_, err = natsjs.EnsureConsumer(t.Context(), stream, natsjs.ConsumerConfig{Durable: "second-reader"})
+	assert.Error(t, err, "NATS refuses a second consumer on the same subjects")
+}
+
+func TestEnsureStream_RetentionChangeIsADriftThatNATSRefusesToApply(t *testing.T) {
+	srv := natstest.Connect(t)
+	cfg := srv.StreamConfig()
+	_, err := natsjs.EnsureStream(t.Context(), srv.JS, cfg)
+	require.NoError(t, err)
+	workQueue := cfg
+	workQueue.Retention = natsjs.RetentionWorkQueue
+
+	_, err = natsjs.EnsureStream(t.Context(), srv.JS, workQueue)
+	require.ErrorIs(t, err, natsjs.ErrDrift)
+	assert.Contains(t, err.Error(), "retention")
+
+	_, err = natsjs.UpdateStream(t.Context(), srv.JS, workQueue)
+	require.ErrorContains(t, err, "can not change retention policy")
 }
 
 func TestEnsureConsumer(t *testing.T) {

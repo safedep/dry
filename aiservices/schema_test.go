@@ -70,3 +70,30 @@ func TestGenerateOpenAPISchemaForLLMResponse_NilInput(t *testing.T) {
 	_, err := GenerateOpenAPISchemaForLLMResponse(nil)
 	assert.Error(t, err)
 }
+
+// The gemini model takes a JSON Schema, and dry builds an OpenAPI schema. The
+// conversion must not drop a keyword, or Gemini answers in a shape that the
+// caller cannot decode.
+func TestToJSONSchemaKeepsTheResponseSchema(t *testing.T) {
+	type finding struct {
+		Package string   `json:"package"`
+		Reasons []string `json:"reasons"`
+		Score   int      `json:"score"`
+	}
+	type report struct {
+		Verdict  string    `json:"verdict"`
+		Findings []finding `json:"findings"`
+	}
+
+	schema, err := GenerateOpenAPISchemaForLLMResponse(&report{})
+	require.NoError(t, err)
+
+	converted, err := toJSONSchema(schema)
+	require.NoError(t, err)
+
+	want, err := json.Marshal(schema)
+	require.NoError(t, err)
+	got, err := json.Marshal(converted)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
+}

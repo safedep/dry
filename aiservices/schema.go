@@ -23,7 +23,7 @@ func GenerateOpenAPISchemaForLLMResponse(T any) (*openapi3.Schema, error) {
 
 	schemaRef, err := openapi3gen.NewSchemaRefForValue(T, schemas,
 		openapi3gen.SchemaCustomizer(func(_ string, _ reflect.Type, _ reflect.StructTag, schema *openapi3.Schema) error {
-			if schema.Type == "object" {
+			if schema.Type.Is(openapi3.TypeObject) {
 				schema.WithoutAdditionalProperties()
 			}
 			return nil

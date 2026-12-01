@@ -146,7 +146,7 @@ func TestReaderLifetime(t *testing.T) {
 			_, found, err := r.Lookup(pv)
 			assert.False(t, found)
 			assert.ErrorIs(t, err, os.ErrClosed)
-			assert.ErrorIs(t, err, ErrNoFile)
+			assert.NotErrorIs(t, err, ErrNoFile)
 			assert.ErrorIs(t, r.Close(), os.ErrClosed)
 		})
 	}
@@ -175,6 +175,7 @@ func TestReaderConcurrentLookupsAndClose(t *testing.T) {
 			got, hit, err = r.Lookup(query)
 			if errors.Is(err, os.ErrClosed) {
 				assert.False(t, hit)
+				assert.NotErrorIs(t, err, ErrNoFile)
 				return
 			}
 			assert.NoError(t, err)
@@ -197,6 +198,46 @@ func TestReaderCloseReturnsFileError(t *testing.T) {
 	err = r.Close()
 	assert.ErrorAs(t, err, &pathErr)
 	assert.ErrorIs(t, err, os.ErrClosed)
+}
+
+func TestLookupAndCloseOnCloseError(t *testing.T) {
+	query := version(npm, "demo", "1")
+	id := ulid.ULID{1}
+	var w Writer
+	require.NoError(t, w.SetVersion(query, id))
+	data := encode(t, &w)
+	path := storeFile(t, data)
+
+	for _, tc := range []struct {
+		name string
+		pv   *packagev1.PackageVersion
+		hit  bool
+	}{
+		{"hit", query, true},
+		{"miss", version(npm, "other", "1"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity, err := versionIdentity(tc.pv)
+			require.NoError(t, err)
+			r, err := NewReader(path)
+			require.NoError(t, err)
+			// Keep reads working while forcing Close to report an OS error.
+			require.NoError(t, r.file.Close())
+			r.index, err = readIndex(bytes.NewReader(data), int64(len(data)))
+			require.NoError(t, err)
+
+			got, found, err := r.lookupAndClose(identity)
+			assert.Equal(t, tc.hit, found)
+			if tc.hit {
+				require.NoError(t, err)
+				assert.Equal(t, id, got)
+			} else {
+				assert.ErrorIs(t, err, os.ErrClosed)
+				assert.ErrorIs(t, err, ErrNoFile)
+				assert.Zero(t, got)
+			}
+		})
+	}
 }
 
 func TestEmptyAndInvalidInputs(t *testing.T) {

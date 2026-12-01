@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/safedep/dry/api/pb"
 	"github.com/safedep/dry/cloud/internal/cachefile"
+	"github.com/safedep/dry/log"
 )
 
 // ErrNoFile identifies a missing, unreadable, malformed, or unsupported file.
@@ -82,6 +83,7 @@ func (r *Reader) Close() error {
 
 // Lookup finds the exact release or package-wide verdict for a raw package
 // version. An exact hit takes precedence. A miss returns found=false and nil.
+// A valid lookup after Close returns os.ErrClosed.
 func (r *Reader) Lookup(pv *packagev1.PackageVersion) (ulid.ULID, bool, error) {
 	identity, err := versionIdentity(pv)
 	if err != nil {
@@ -91,7 +93,8 @@ func (r *Reader) Lookup(pv *packagev1.PackageVersion) (ulid.ULID, bool, error) {
 }
 
 // LookupFile opens the given bundle for one lookup and closes it before
-// returning. For a batch of lookups in one revision, use NewReader.
+// returning. A close failure is logged on a hit and returned otherwise.
+// For a batch of lookups in one revision, use NewReader.
 func LookupFile(path string, pv *packagev1.PackageVersion) (analysisID ulid.ULID, found bool, err error) {
 	identity, err := versionIdentity(pv)
 	if err != nil {
@@ -101,9 +104,17 @@ func LookupFile(path string, pv *packagev1.PackageVersion) (analysisID ulid.ULID
 	if err != nil {
 		return ulid.ULID{}, false, err
 	}
-	analysisID, found, err = r.lookup(identity)
+	return r.lookupAndClose(identity)
+}
+
+func (r *Reader) lookupAndClose(identity pb.PackageVersion) (ulid.ULID, bool, error) {
+	analysisID, found, err := r.lookup(identity)
 	if closeErr := r.Close(); closeErr != nil {
-		return ulid.ULID{}, false, errors.Join(err, fmt.Errorf("%w: %w", ErrNoFile, closeErr))
+		if found {
+			log.Warnf("closing Malysis bundle after a verified hit: %v", closeErr)
+		} else {
+			err = errors.Join(err, fmt.Errorf("%w: %w", ErrNoFile, closeErr))
+		}
 	}
 	return analysisID, found, err
 }
@@ -149,7 +160,7 @@ func (r *Reader) lookup(id pb.PackageVersion) (ulid.ULID, bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.file == nil {
-		return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, os.ErrClosed)
+		return ulid.ULID{}, false, os.ErrClosed
 	}
 	names := []string{id.Name()}
 	if id.Ecosystem() == packagev1.Ecosystem_ECOSYSTEM_GO {

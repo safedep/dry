@@ -18,21 +18,25 @@ to the rules of its source. Call `Write` to serialize the selected verdicts in k
 the error returned by `reader.Close()` when the batch finishes. Lookups can run
 concurrently on the same reader. A hit returns the analysis ULID and
 `found=true`. A miss returns `found=false` with a nil error. Unusable files
-return an error matching `ErrNoFile`. An invalid query returns an input error.
+return an error matching `ErrNoFile`. A valid lookup on a closed reader returns
+`os.ErrClosed`. An invalid query returns an input error.
 
 The default reader fetches the needed fanout counts and entries at their file
 offsets. For many lookups, `NewReader(path, WithCachedFanout())` reads the
 256 KiB table once. Entries stay on disk in both modes. The caller verifies
 the full file digest when it downloads or accepts the file.
 
-A reader stays on the revision it opened. For a service that follows updates
-from another process, check the active state before choosing the reader for
-each lookup. When the active file changes, switch new lookups to its reader and
-close the old reader after its in-flight users finish. Release the old handle
-before removing its file on Windows.
+A reader stays on the revision it opened. A service that follows updates from
+another process can check the active state periodically. When it opens the new
+revision, it must protect reader selection and lookup together so the old
+reader can finish serving in-flight lookups before it closes. Release the old
+handle before removing its file on Windows.
 
 `LookupFile(path, packageVersion)` is the one-shot form. It opens the supplied
-file, performs one lookup, closes the file, and reports any close error.
+file, performs one lookup, and closes the file. If closing fails after a hit,
+it logs the close error and returns the verified analysis ID with `found=true`
+and a nil error. On a miss or read failure, the returned error includes the
+close failure.
 
 ## Binary layout
 

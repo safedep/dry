@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+
+	"github.com/safedep/dry/cloud/internal/cachefile"
 )
 
 const (
@@ -23,19 +25,12 @@ const (
 // the folders above it.
 func readCacheFile(dir, name string, limit int64) ([]byte, error) {
 	path := filepath.Join(dir, name)
-	f, err := openNoFollow(path)
+	f, info, err := cachefile.OpenRegular(path, ErrUnsafeFile)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeFile, name)
-	}
 	if info.Size() > limit {
 		return nil, fmt.Errorf("%w: %s has more than %d bytes", ErrTooLarge, name, limit)
 	}

@@ -1,6 +1,6 @@
 //go:build !unix
 
-package configsync
+package cachefile
 
 import (
 	"fmt"
@@ -11,13 +11,13 @@ import (
 // Lstat reports a symlink, a junction and each other reparse point as not
 // regular. The check of the open file against the Lstat result refuses a file
 // that changed between the two calls.
-func openNoFollow(path string) (*os.File, error) {
+func openNoFollow(path string, unsafeFile error) (*os.File, error) {
 	before, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeFile, path)
+		return nil, fmt.Errorf("%w: %s is not a regular file", unsafeFile, path)
 	}
 
 	f, err := os.Open(path)
@@ -31,7 +31,7 @@ func openNoFollow(path string) (*os.File, error) {
 	}
 	if !os.SameFile(before, after) {
 		_ = f.Close()
-		return nil, fmt.Errorf("%w: %s changed while it was opened", ErrUnsafeFile, path)
+		return nil, fmt.Errorf("%w: %s changed while it was opened", unsafeFile, path)
 	}
 	return f, nil
 }

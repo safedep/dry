@@ -1,11 +1,8 @@
 //go:build !unix
 
-package configsync
+package cachefile
 
-import (
-	"fmt"
-	"os"
-)
+import "os"
 
 // openNoFollow opens path only when Lstat reports a regular file. On Windows
 // Lstat reports a symlink, a junction and each other reparse point as not
@@ -17,7 +14,7 @@ func openNoFollow(path string) (*os.File, error) {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeFile, path)
+		return nil, &UnsafeFileError{path, "is not a regular file"}
 	}
 
 	f, err := os.Open(path)
@@ -31,7 +28,7 @@ func openNoFollow(path string) (*os.File, error) {
 	}
 	if !os.SameFile(before, after) {
 		_ = f.Close()
-		return nil, fmt.Errorf("%w: %s changed while it was opened", ErrUnsafeFile, path)
+		return nil, &UnsafeFileError{path, "changed while it was opened"}
 	}
 	return f, nil
 }

@@ -2,12 +2,14 @@ package aiservices
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"cloud.google.com/go/auth/credentials"
 	"github.com/cloudwego/eino-ext/components/model/gemini"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"github.com/eino-contrib/jsonschema"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/pkg/errors"
 	"google.golang.org/genai"
@@ -67,12 +69,20 @@ func newVertexAIChatModel(modelId string, config VertexAIModelConfig) (LLM, erro
 		return nil, NewAuthenticationError(GoogleVertex, err.Error())
 	}
 
+	geminiConfig := &gemini.Config{
+		Model:  modelId,
+		Client: client,
+	}
+	if config.ResponseSchema != nil {
+		responseSchema, err := toJSONSchema(config.ResponseSchema)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to convert the response schema")
+		}
+		geminiConfig.ResponseJSONSchema = responseSchema
+	}
+
 	// Create and configure ChatModel
-	chatModel, err := gemini.NewChatModel(context.Background(), &gemini.Config{
-		Model:          modelId,
-		Client:         client,
-		ResponseSchema: config.ResponseSchema,
-	})
+	chatModel, err := gemini.NewChatModel(context.Background(), geminiConfig)
 
 	if err != nil {
 		err := errors.Wrap(err, "failed to create gemini chat model")
@@ -140,4 +150,23 @@ func (g googleVertexAIModel) GenerateSingle(ctx context.Context, req LLMGenerati
 	}
 
 	return flattenResponseMessage(response), nil
+}
+
+// toJSONSchema converts the OpenAPI schema of a response to the JSON Schema
+// that the gemini model takes. GenerateOpenAPISchemaForLLMResponse emits only
+// keywords that the two formats write alike in JSON, such as type,
+// properties, items, required and additionalProperties, so a JSON round trip
+// carries them. The anthropic model sends the same JSON.
+func toJSONSchema(s *openapi3.Schema) (*jsonschema.Schema, error) {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+
+	var out jsonschema.Schema
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+
+	return &out, nil
 }

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"sync"
 
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
 	"github.com/oklog/ulid/v2"
@@ -18,29 +20,97 @@ import (
 // A readable file with no matching verdict returns found=false and a nil error.
 var ErrNoFile = errors.New("no usable Malysis bundle")
 
-// LookupFile looks up an unmodified package version in the file at path. It
-// returns the analysis ID of the exact release in preference to a package-wide
-// verdict. It closes the file after each call so readers see a replacement.
+// Reader owns an open, immutable bundle. A Reader may be used by concurrent
+// lookups. The caller closes it when finished with this bundle revision.
+type Reader struct {
+	mu    sync.RWMutex
+	file  *os.File
+	index fileIndex
+}
+
+type readerOptions struct {
+	cacheFanout bool
+}
+
+// ReaderOption configures a Reader when it is opened.
+type ReaderOption func(*readerOptions)
+
+// WithCachedFanout reads the 256 KiB fanout table once at open. Entries still
+// come from the file. By default, a lookup reads only the counts it needs.
+func WithCachedFanout() ReaderOption {
+	return func(o *readerOptions) { o.cacheFanout = true }
+}
+
+// NewReader opens and validates the bundle header for repeated lookups.
+// The reader stays on this file until Close, even if sync activates a new one.
+func NewReader(path string, opts ...ReaderOption) (*Reader, error) {
+	var options readerOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	file, info, err := cachefile.OpenRegular(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoFile, err)
+	}
+	index, err := readIndex(file, info.Size())
+	if err == nil && options.cacheFanout {
+		data := make([]byte, fanoutSize)
+		if _, err = index.fanout.ReadAt(data, 0); err == nil {
+			index.fanout = bytes.NewReader(data)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoFile, errors.Join(err, file.Close()))
+	}
+	return &Reader{file: file, index: index}, nil
+}
+
+// Close waits for active lookups and returns any error from closing the file.
+// Subsequent lookups of valid package versions and repeated calls to Close
+// return an error matching os.ErrClosed.
+func (r *Reader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file == nil {
+		return os.ErrClosed
+	}
+	err := r.file.Close()
+	r.file = nil
+	r.index = fileIndex{}
+	return err
+}
+
+// Lookup finds the exact release or package-wide verdict for a raw package
+// version. An exact hit takes precedence. A miss returns found=false and nil.
+func (r *Reader) Lookup(pv *packagev1.PackageVersion) (ulid.ULID, bool, error) {
+	identity, err := versionIdentity(pv)
+	if err != nil {
+		return ulid.ULID{}, false, err
+	}
+	return r.lookup(identity)
+}
+
+// LookupFile opens the given bundle for one lookup and closes it before
+// returning. For a batch of lookups in one revision, use NewReader.
 func LookupFile(path string, pv *packagev1.PackageVersion) (analysisID ulid.ULID, found bool, err error) {
 	identity, err := versionIdentity(pv)
 	if err != nil {
 		return ulid.ULID{}, false, err
 	}
-	file, info, err := cachefile.OpenRegular(path)
+	r, err := NewReader(path)
 	if err != nil {
-		return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, err)
+		return ulid.ULID{}, false, err
 	}
-	defer func() { _ = file.Close() }()
-
-	analysisID, found, err = lookup(file, info.Size(), identity)
-	if err != nil {
-		return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, err)
+	analysisID, found, err = r.lookup(identity)
+	if closeErr := r.Close(); closeErr != nil {
+		return ulid.ULID{}, false, errors.Join(err, fmt.Errorf("%w: %w", ErrNoFile, closeErr))
 	}
-	return analysisID, found, nil
+	return analysisID, found, err
 }
 
 type fileIndex struct {
 	file        io.ReaderAt
+	fanout      io.ReaderAt
 	fanoutStart int64
 	stride      int64
 	count       uint32
@@ -64,8 +134,9 @@ func readIndex(file io.ReaderAt, size int64) (fileIndex, error) {
 		dataSize/index.stride != int64(index.count) || dataSize%index.stride != 0 {
 		return fileIndex{}, errors.New("invalid file dimensions")
 	}
+	index.fanout = io.NewSectionReader(file, index.fanoutStart, fanoutSize)
 	var last [4]byte
-	if _, err := file.ReadAt(last[:], index.fanoutStart+fanoutSize-4); err != nil {
+	if _, err := index.fanout.ReadAt(last[:], fanoutSize-4); err != nil {
 		return fileIndex{}, err
 	}
 	if order.Uint32(last[:]) != index.count {
@@ -74,10 +145,11 @@ func readIndex(file io.ReaderAt, size int64) (fileIndex, error) {
 	return index, nil
 }
 
-func lookup(file io.ReaderAt, size int64, id pb.PackageVersion) (ulid.ULID, bool, error) {
-	index, err := readIndex(file, size)
-	if err != nil {
-		return ulid.ULID{}, false, err
+func (r *Reader) lookup(id pb.PackageVersion) (ulid.ULID, bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.file == nil {
+		return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, os.ErrClosed)
 	}
 	names := []string{id.Name()}
 	if id.Ecosystem() == packagev1.Ecosystem_ECOSYSTEM_GO {
@@ -88,9 +160,12 @@ func lookup(file io.ReaderAt, size int64, id pb.PackageVersion) (ulid.ULID, bool
 	for _, version := range [...]string{id.Version(), ""} {
 		for _, name := range names {
 			key := entryKey(id.Ecosystem(), name, version)
-			analysisID, found, err := index.probe(key)
-			if found || err != nil {
-				return analysisID, found, err
+			analysisID, found, err := r.index.probe(key)
+			if err != nil {
+				return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, err)
+			}
+			if found {
+				return analysisID, true, nil
 			}
 		}
 	}
@@ -102,9 +177,9 @@ func (idx fileIndex) probe(key [sha256.Size]byte) (ulid.ULID, bool, error) {
 	var counts [8]byte
 	var err error
 	if bucket == 0 {
-		_, err = idx.file.ReadAt(counts[4:], idx.fanoutStart)
+		_, err = idx.fanout.ReadAt(counts[4:], 0)
 	} else {
-		_, err = idx.file.ReadAt(counts[:], idx.fanoutStart+(bucket-1)*4)
+		_, err = idx.fanout.ReadAt(counts[:], (bucket-1)*4)
 	}
 	if err != nil {
 		return ulid.ULID{}, false, err

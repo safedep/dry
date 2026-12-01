@@ -42,14 +42,35 @@ func BenchmarkLookupFile(b *testing.B) {
 			for i := range queries {
 				queries[i] = tc.query(i)
 			}
-			b.ReportAllocs()
-			i := 0
-			for b.Loop() {
-				_, hit, err := LookupFile(path, queries[i%samples])
-				if err != nil || hit != tc.wantHit {
-					b.Fatalf("hit = %t, err = %v", hit, err)
-				}
-				i++
+			for _, mode := range []string{"OpenEachTime", "Reuse", "ReuseCachedFanout"} {
+				b.Run(mode, func(b *testing.B) {
+					lookup := func(pv *packagev1.PackageVersion) (ulid.ULID, bool, error) {
+						return LookupFile(path, pv)
+					}
+					if mode != "OpenEachTime" {
+						var opts []ReaderOption
+						if mode == "ReuseCachedFanout" {
+							opts = append(opts, WithCachedFanout())
+						}
+						r, err := NewReader(path, opts...)
+						require.NoError(b, err)
+						b.Cleanup(func() { require.NoError(b, r.Close()) })
+						lookup = r.Lookup
+					}
+					b.ReportAllocs()
+					b.ResetTimer()
+					b.RunParallel(func(batch *testing.PB) {
+						i := 0
+						for batch.Next() {
+							_, hit, err := lookup(queries[i%samples])
+							if err != nil || hit != tc.wantHit {
+								b.Errorf("hit = %t, err = %v", hit, err)
+								return
+							}
+							i++
+						}
+					})
+				})
 			}
 		})
 	}

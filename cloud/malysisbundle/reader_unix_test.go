@@ -3,11 +3,13 @@
 package malysisbundle
 
 import (
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,4 +27,28 @@ func TestFIFOIsNoFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("lookup blocked on a FIFO")
 	}
+}
+
+// Replacing a pathname on Unix leaves an open descriptor on the original file.
+func TestReaderPinsOpenedFile(t *testing.T) {
+	query := version(npm, "demo", "1")
+	id := ulid.ULID{1}
+	var original, replacement Writer
+	require.NoError(t, original.SetVersion(query, id))
+	path := storeFile(t, encode(t, &original))
+	r, err := NewReader(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+	next := filepath.Join(filepath.Dir(path), "next")
+	require.NoError(t, os.WriteFile(next, encode(t, &replacement), 0600))
+	require.NoError(t, os.Rename(next, path))
+
+	got, hit, err := r.Lookup(query)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, id, got)
+	_, hit, err = LookupFile(path, query)
+	require.NoError(t, err)
+	require.False(t, hit)
 }

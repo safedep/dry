@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
@@ -113,6 +115,90 @@ func TestLookupScopesAndIdentity(t *testing.T) {
 	}
 }
 
+func TestReaderLifetime(t *testing.T) {
+	pv := version(npm, "demo", "1")
+	var w Writer
+	id := ulid.ULID{1}
+	require.NoError(t, w.SetVersion(pv, id))
+	path := storeFile(t, encode(t, &w))
+
+	for _, tc := range []struct {
+		name string
+		opts []ReaderOption
+	}{
+		{"on-disk fanout", nil},
+		{"cached fanout", []ReaderOption{WithCachedFanout()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewReader(path, tc.opts...)
+			require.NoError(t, err)
+
+			for range 2 {
+				got, found, err := r.Lookup(pv)
+				require.NoError(t, err)
+				assert.True(t, found)
+				assert.Equal(t, id, got)
+				_, found, err = r.Lookup(version(npm, "other", "1"))
+				require.NoError(t, err)
+				assert.False(t, found)
+			}
+			require.NoError(t, r.Close())
+			_, found, err := r.Lookup(pv)
+			assert.False(t, found)
+			assert.ErrorIs(t, err, os.ErrClosed)
+			assert.ErrorIs(t, err, ErrNoFile)
+			assert.ErrorIs(t, r.Close(), os.ErrClosed)
+		})
+	}
+}
+
+func TestReaderConcurrentLookupsAndClose(t *testing.T) {
+	query := version(npm, "demo", "1")
+	id := ulid.ULID{1}
+	var w Writer
+	require.NoError(t, w.SetPackage(query.Package, id))
+	r, err := NewReader(storeFile(t, encode(t, &w)), WithCachedFanout())
+	require.NoError(t, err)
+
+	const workers = 8
+	var ready, done sync.WaitGroup
+	ready.Add(workers)
+	start := make(chan struct{})
+	for range workers {
+		done.Go(func() {
+			got, hit, err := r.Lookup(query)
+			assert.NoError(t, err)
+			assert.True(t, hit)
+			assert.Equal(t, id, got)
+			ready.Done()
+			<-start
+			got, hit, err = r.Lookup(query)
+			if errors.Is(err, os.ErrClosed) {
+				assert.False(t, hit)
+				return
+			}
+			assert.NoError(t, err)
+			assert.True(t, hit)
+			assert.Equal(t, id, got)
+		})
+	}
+	ready.Wait()
+	close(start)
+	assert.NoError(t, r.Close())
+	done.Wait()
+}
+
+func TestReaderCloseReturnsFileError(t *testing.T) {
+	var w Writer
+	r, err := NewReader(storeFile(t, encode(t, &w)))
+	require.NoError(t, err)
+	require.NoError(t, r.file.Close())
+	var pathErr *os.PathError
+	err = r.Close()
+	assert.ErrorAs(t, err, &pathErr)
+	assert.ErrorIs(t, err, os.ErrClosed)
+}
+
 func TestEmptyAndInvalidInputs(t *testing.T) {
 	var w Writer
 	query := version(npm, "demo", "1")
@@ -123,6 +209,9 @@ func TestEmptyAndInvalidInputs(t *testing.T) {
 	_, _, err = LookupFile(path+"-missing", query)
 	require.ErrorIs(t, err, ErrNoFile)
 	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, _, err = LookupFile(path+"-missing", nil)
+	assert.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNoFile)
 	for _, pv := range []*packagev1.PackageVersion{nil, {}, version(npm, "", "1"), version(npm, "x", ""), version(npm, "x\x00y", "1"), version(npm, "x", "y\x001")} {
 		assert.Error(t, w.SetVersion(pv, ulid.ULID{}))
 		_, _, err = LookupFile(path, pv)

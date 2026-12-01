@@ -13,12 +13,26 @@ PyPI release spelled `0.0.0` folds to `0` and remains exact. When several record
 same canonical key, the writer retains the last ID set. The producer chooses that ID according
 to the rules of its source. Call `Write` to serialize the selected verdicts in key order.
 
-`LookupFile(path, packageVersion)` takes the raw message used for a package analysis query.
-A hit returns the analysis ID and `found=true`. A miss returns `found=false` with a nil error.
-Missing, unreadable, malformed, or incompatible files return an error matching `ErrNoFile`.
-An invalid query returns a separate input error. A lookup opens and closes the file and reads
-only the index and entries needed for the request. The caller verifies the full file digest
-when it downloads or accepts a file.
+`NewReader(path)` opens one immutable bundle and checks its header once. Call
+`reader.Lookup(packageVersion)` for each raw SafeDep package version and check
+the error returned by `reader.Close()` when the batch finishes. Lookups can run
+concurrently on the same reader. A hit returns the analysis ULID and
+`found=true`. A miss returns `found=false` with a nil error. Unusable files
+return an error matching `ErrNoFile`. An invalid query returns an input error.
+
+The default reader fetches the needed fanout counts and entries at their file
+offsets. For many lookups, `NewReader(path, WithCachedFanout())` reads the
+256 KiB table once. Entries stay on disk in both modes. The caller verifies
+the full file digest when it downloads or accepts the file.
+
+A reader stays on the revision it opened. For a service that follows updates
+from another process, check the active state before choosing the reader for
+each lookup. When the active file changes, switch new lookups to its reader and
+close the old reader after its in-flight users finish. Release the old handle
+before removing its file on Windows.
+
+`LookupFile(path, packageVersion)` is the one-shot form. It opens the supplied
+file, performs one lookup, closes the file, and reports any close error.
 
 ## Binary layout
 

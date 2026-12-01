@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-
 	"strings"
 
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
@@ -28,7 +26,7 @@ func LookupFile(path string, pv *packagev1.PackageVersion) (analysisID ulid.ULID
 	if err != nil {
 		return ulid.ULID{}, false, err
 	}
-	file, info, err := cachefile.OpenRegular(path, fs.ErrInvalid)
+	file, info, err := cachefile.OpenRegular(path)
 	if err != nil {
 		return ulid.ULID{}, false, fmt.Errorf("%w: %w", ErrNoFile, err)
 	}

@@ -2,22 +2,30 @@
 package cachefile
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 )
 
+// UnsafeFileError describes a path rejected by the regular-file checks.
+type UnsafeFileError struct {
+	path   string
+	reason string
+}
+
+func (e *UnsafeFileError) Error() string {
+	return e.path + " " + e.reason
+}
+
 // OpenRegular opens a regular file for reading and returns the stat of its
-// descriptor. It refuses final-component symlinks and special files. Errors
-// for unsafe file types wrap the caller's sentinel to preserve cache semantics.
-func OpenRegular(path string, unsafeFile error) (*os.File, os.FileInfo, error) {
-	file, err := openNoFollow(path, unsafeFile)
+// descriptor. It returns an *UnsafeFileError when it rejects the path.
+func OpenRegular(path string) (*os.File, os.FileInfo, error) {
+	file, err := openNoFollow(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	info, err := file.Stat()
 	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%w: %s is not a regular file", unsafeFile, filepath.Base(path))
+		err = &UnsafeFileError{filepath.Base(path), "is not a regular file"}
 	}
 	if err != nil {
 		_ = file.Close()

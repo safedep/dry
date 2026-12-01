@@ -1,6 +1,7 @@
 package configsync
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -25,8 +26,12 @@ const (
 // the folders above it.
 func readCacheFile(dir, name string, limit int64) ([]byte, error) {
 	path := filepath.Join(dir, name)
-	f, info, err := cachefile.OpenRegular(path, ErrUnsafeFile)
+	f, info, err := cachefile.OpenRegular(path)
 	if err != nil {
+		var unsafe *cachefile.UnsafeFileError
+		if errors.As(err, &unsafe) {
+			return nil, fmt.Errorf("%w: %w", ErrUnsafeFile, err)
+		}
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()

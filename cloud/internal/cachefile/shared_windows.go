@@ -3,37 +3,26 @@
 package cachefile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"golang.org/x/sys/windows"
 )
 
-// Permit an atomic replacement while another Store's reusable reader still
-// serves the old descriptor. openNoFollow validates the opened file identity.
+// Root.Open uses FILE_SHARE_DELETE on Windows. A bundle publisher can then
+// use Root.Rename to replace the name while this descriptor stays readable.
+// openNoFollow still checks that the opened identity matches the original.
 func openShared(path string) (*os.File, error) {
-	// CreateFile does not apply the extended-path normalization of os.Open.
-	full, err := filepath.Abs(path)
+	dir, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	if len(full) >= 248 && !strings.HasPrefix(full, `\\?\`) && !strings.HasPrefix(full, `\\.\`) {
-		if strings.HasPrefix(full, `\\`) {
-			full = `\\?\UNC\` + full[2:]
-		} else {
-			full = `\\?\` + full
-		}
-	}
-	name, err := windows.UTF16PtrFromString(full)
+	file, err := dir.Open(filepath.Base(path))
+	closeErr := dir.Close()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, closeErr)
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	if closeErr != nil {
+		return nil, errors.Join(closeErr, file.Close())
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return file, nil
 }

@@ -141,8 +141,17 @@ func sameObject(reader *Reader, other os.FileInfo) bool {
 }
 
 func replaceDurably(temp, dest string) error {
-	if err := cachefile.RenameReplace(temp, dest); err != nil {
+	// Both names belong to the same cache directory. Root.Rename uses
+	// POSIX replacement semantics on Windows, where ordinary os.Rename can
+	// refuse a digest path pinned by another Store even with delete sharing.
+	dir := filepath.Dir(dest)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return err
 	}
-	return cachefile.SyncDir(filepath.Dir(dest))
+	err = errors.Join(root.Rename(filepath.Base(temp), filepath.Base(dest)), root.Close())
+	if err != nil {
+		return err
+	}
+	return cachefile.SyncDir(dir)
 }

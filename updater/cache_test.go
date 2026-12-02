@@ -50,7 +50,7 @@ func (f *fakeReleases) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.etag != "" {
 		w.Header().Set("ETag", f.etag)
 	}
-	_ = json.NewEncoder(w).Encode(githubRelease{TagName: f.tag, HTMLURL: "https://example.com/" + f.tag})
+	_ = json.NewEncoder(w).Encode(githubRelease{TagName: f.tag, HTMLURL: "https://example.com/" + f.tag, Body: "notes of " + f.tag})
 }
 
 func (f *fakeReleases) set(tag string, status int) {
@@ -141,6 +141,10 @@ func TestRefreshIfStaleSavesTheAnswer(t *testing.T) {
 		CurrentVersion:  "v1.0.0",
 		ReleaseURL:      "https://example.com/v2.0.0",
 	}, result)
+
+	saved, err := os.ReadFile(f.path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "notes of", "the cache keeps no release notes")
 
 	info, err := os.Stat(f.path)
 	require.NoError(t, err)

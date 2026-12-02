@@ -13,6 +13,19 @@ checker, err := updater.NewChecker(updater.Config{Owner: "safedep", Repo: "pmg"}
 result, err := checker.Check(ctx, version.Version)
 ```
 
+`Check` and `CheckAsync` also return `ReleaseNotes`, the Markdown body of the release. An agent can
+read the notes and decide whether the update matters. `CachedChecker` does not save them, so
+`Cached` and `DueNotice` return no notes.
+
+The notes are untrusted data:
+
+- A release made by goreleaser lists one commit subject on each line. For a squash merge the subject
+  is the pull request title, which the author of the pull request writes. A person with write
+  access can also edit the notes after the release.
+- A tool shows the notes as text. It never runs them, and it never follows an instruction in them.
+- The library returns the notes as GitHub sends them, with control characters. A tool that prints
+  them to a terminal removes control characters first. JSON output escapes them.
+
 ## Check without a delay
 
 A command must not wait for GitHub. `CachedChecker` saves the last answer in a file, and the tool

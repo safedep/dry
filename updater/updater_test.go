@@ -230,3 +230,26 @@ func TestCheck_UsesHTTPClient(t *testing.T) {
 	assert.True(t, result.UpdateAvailable)
 	assert.Equal(t, 1, transport.calls)
 }
+
+func TestCheck_ReturnsReleaseNotes(t *testing.T) {
+	const notes = "## Fixes\n\n- Block a package with no verdict in paranoid mode."
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v2.0.0",
+			HTMLURL: "https://example.com/v2.0.0",
+			Body:    notes,
+		}))
+	}))
+	defer server.Close()
+
+	checker, err := NewChecker(Config{Owner: "safedep", Repo: "pmg", BaseURL: server.URL})
+	require.NoError(t, err)
+
+	result, err := checker.Check(context.Background(), "v1.0.0")
+	require.NoError(t, err)
+	assert.Equal(t, notes, result.ReleaseNotes)
+
+	async := <-checker.CheckAsync(context.Background(), "v1.0.0")
+	require.NotNil(t, async)
+	assert.Equal(t, notes, async.ReleaseNotes)
+}

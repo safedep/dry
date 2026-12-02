@@ -100,3 +100,11 @@ Writers sharing a directory serialize through `sync.lock`. Data files use the lo
 hex SHA-256 as their names. Sync writes the file before replacing versioned `state.json`
 in the same directory. An interrupted sync can leave an unused file. A later successful
 sync reclaims it. A failed refresh preserves the last working reader.
+
+On systems that support syncing a directory, the first sync flushes each new cache
+directory’s entry in its parent before publishing. It assumes an existing cache ancestor
+has been durably provisioned. If two processes create the directory tree for the first
+time, one can observe a directory before its creator finishes that flush. A host power
+loss in that interval can lose the first cache. Provision the cache root before starting
+concurrent publishers when the first publication must survive that case. Later
+publications use the existing cache and the usual atomic file and state replacements.

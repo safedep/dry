@@ -16,6 +16,7 @@ import (
 	errorv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/error/v1"
 	malysisv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/malysis/v1"
 
+	"github.com/safedep/dry/cloud/internal/cachefile"
 	"github.com/safedep/dry/usefulerror"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -75,7 +76,7 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer func() { stop(); cancel() }()
-	if err := os.MkdirAll(s.dir, 0700); err != nil {
+	if err := ensureCacheDir(filepath.Clean(s.dir), cachefile.SyncDir); err != nil {
 		return result, err
 	}
 

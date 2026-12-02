@@ -155,3 +155,38 @@ func replaceDurably(temp, dest string) error {
 	}
 	return cachefile.SyncDir(dir)
 }
+
+// ensureCacheDir flushes the name of each new directory in its parent before
+// a publication can rely on it. Existing ancestor directories need no writes.
+func ensureCacheDir(dir string, flush func(string) error) error {
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("cache path %q is not a directory", dir)
+		}
+		return nil
+	}
+	parent := filepath.Dir(dir)
+	if !errors.Is(err, os.ErrNotExist) || parent == dir {
+		return err
+	}
+	if err := ensureCacheDir(parent, flush); err != nil {
+		return err
+	}
+	created := true
+	if err := os.Mkdir(dir, 0700); err != nil {
+		// A concurrent publisher may have created this directory. Flush its
+		// name, too, before proceeding to the next child.
+		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+			return err
+		}
+		created = false
+	}
+	if err := flush(parent); err != nil {
+		if created {
+			_ = os.Remove(dir)
+		} // Only an empty, unused directory can be removed.
+		return err
+	}
+	return nil
+}

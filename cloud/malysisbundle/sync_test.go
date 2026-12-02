@@ -212,3 +212,24 @@ func TestCompetingExternalSyncRefusesRollback(t *testing.T) {
 	require.True(t, observed)
 	assertVerdict(t, s, 3, 3)
 }
+
+func TestCacheDirectoryCreationIsDurable(t *testing.T) {
+	existing := t.TempDir()
+	parent := filepath.Join(existing, "data")
+	dir := filepath.Join(parent, "verdicts")
+	var synced []string
+	flush := func(path string) error { synced = append(synced, path); return nil }
+	require.NoError(t, ensureCacheDir(dir, flush))
+	assert.Equal(t, []string{existing, parent}, synced)
+	synced = nil
+	require.NoError(t, ensureCacheDir(dir, flush))
+	assert.Empty(t, synced)
+
+	failed := errors.New("flush unavailable")
+	fresh := filepath.Join(existing, "fresh", "nested")
+	require.ErrorIs(t, ensureCacheDir(fresh, func(string) error { return failed }), failed)
+	_, err := os.Stat(filepath.Dir(fresh))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, ensureCacheDir(fresh, flush))
+	assert.Equal(t, []string{existing, filepath.Dir(fresh)}, synced)
+}

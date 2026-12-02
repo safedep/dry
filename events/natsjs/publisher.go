@@ -63,50 +63,102 @@ func WithMsgID(id string) PublishOption {
 // two feeds gives two records. A client can supply the event_id, and it is
 // unique only within a tenant.
 func (p *Publisher) Publish(ctx context.Context, event proto.Message, opts ...PublishOption) (PublishResult, error) {
-	routing, err := events.RoutingFor(event)
-	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: %w", err)
-	}
-	if routing.IsPublic() {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: public feed %s is not eligible for NATS", routing.FullName())
-	}
-
-	meta, err := events.MetaOf(event)
-	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: %w", err)
-	}
-
-	segment, err := async.NewTenantStreamSegmentID(meta.GetTenant().GetTenantId())
-	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: envelope tenant: %w", err)
-	}
-	subject, err := async.TenantEventSubject(routing, segment)
-	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: %w", err)
-	}
-
 	var cfg publishConfig
 	for _, o := range opts {
 		o(&cfg)
 	}
-	if cfg.msgID == "" {
-		if meta.GetEventId() == "" {
-			return PublishResult{}, errors.New("natsjs: publish: the event has no event_id and no message id is set")
+
+	msg, msgID, err := record(event, cfg.msgID)
+	if err != nil {
+		return PublishResult{}, err
+	}
+
+	ack, err := p.js.PublishMsg(ctx, msg, jetstream.WithMsgID(msgID))
+	if err != nil {
+		return PublishResult{}, fmt.Errorf("natsjs: publish %s: %w", msg.Subject, err)
+	}
+
+	return PublishResult{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+}
+
+// PublishAll publishes the events of batch as Publish does, each with its default message
+// id, and waits for the server to store each one. It sends every record before
+// it waits for the first ack, so a batch takes about one round trip instead of
+// one per event. The server can store the records in any order.
+//
+// It returns one error per event, nil for an event that the stream stored or
+// already had. An event that fails the checks of Publish is not sent. When ctx
+// ends first, each event without an ack gets the error of ctx, although the
+// server may still store it: a retry is safe, as the message id drops it.
+func (p *Publisher) PublishAll(ctx context.Context, batch ...proto.Message) []error {
+	errs := make([]error, len(batch))
+	acks := make([]jetstream.PubAckFuture, len(batch))
+	for i, event := range batch {
+		msg, msgID, err := record(event, "")
+		if err != nil {
+			errs[i] = err
+			continue
 		}
-		cfg.msgID = defaultMsgID(subject, meta.GetEventId())
+		acks[i], err = p.js.PublishMsgAsync(msg, jetstream.WithMsgID(msgID))
+		if err != nil {
+			errs[i] = fmt.Errorf("natsjs: publish %s: %w", msg.Subject, err)
+		}
+	}
+
+	for i, ack := range acks {
+		if ack == nil {
+			continue
+		}
+		select {
+		case <-ack.Ok():
+		case err := <-ack.Err():
+			errs[i] = fmt.Errorf("natsjs: publish %s: %w", ack.Msg().Subject, err)
+		case <-ctx.Done():
+			errs[i] = fmt.Errorf("natsjs: publish %s: %w", ack.Msg().Subject, ctx.Err())
+		}
+	}
+
+	return errs
+}
+
+// record builds the record of event: its subject, data and message id. An
+// empty msgID takes the default.
+func record(event proto.Message, msgID string) (*nats.Msg, string, error) {
+	routing, err := events.RoutingFor(event)
+	if err != nil {
+		return nil, "", fmt.Errorf("natsjs: publish: %w", err)
+	}
+	if routing.IsPublic() {
+		return nil, "", fmt.Errorf("natsjs: publish: public feed %s is not eligible for NATS", routing.FullName())
+	}
+
+	meta, err := events.MetaOf(event)
+	if err != nil {
+		return nil, "", fmt.Errorf("natsjs: publish: %w", err)
+	}
+
+	segment, err := async.NewTenantStreamSegmentID(meta.GetTenant().GetTenantId())
+	if err != nil {
+		return nil, "", fmt.Errorf("natsjs: publish: envelope tenant: %w", err)
+	}
+	subject, err := async.TenantEventSubject(routing, segment)
+	if err != nil {
+		return nil, "", fmt.Errorf("natsjs: publish: %w", err)
+	}
+
+	if msgID == "" {
+		if meta.GetEventId() == "" {
+			return nil, "", errors.New("natsjs: publish: the event has no event_id and no message id is set")
+		}
+		msgID = defaultMsgID(subject, meta.GetEventId())
 	}
 
 	data, err := proto.Marshal(event)
 	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish: marshal: %w", err)
+		return nil, "", fmt.Errorf("natsjs: publish: marshal: %w", err)
 	}
 
-	ack, err := p.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: data}, jetstream.WithMsgID(cfg.msgID))
-	if err != nil {
-		return PublishResult{}, fmt.Errorf("natsjs: publish %s: %w", subject, err)
-	}
-
-	return PublishResult{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+	return &nats.Msg{Subject: subject, Data: data}, msgID, nil
 }
 
 // defaultMsgID is a hex SHA-256 of the subject and the event_id. A subject never

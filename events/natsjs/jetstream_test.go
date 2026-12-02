@@ -542,3 +542,54 @@ func TestPurgeTenant_RemovesOnlyThatTenant(t *testing.T) {
 	assert.Error(t, natsjs.PurgeTenant(t.Context(), stream, routing, async.TenantStreamSegmentID{}),
 		"an empty segment id is refused")
 }
+
+func TestPublisher_PublishAll(t *testing.T) {
+	srv, stream := ensureStream(t)
+	pub, err := natsjs.NewPublisher(srv.JS)
+	require.NoError(t, err)
+
+	errs := pub.PublishAll(t.Context(),
+		natstest.Observation("evt-1", srv.Segment),
+		natstest.Observation("evt-2", srv.Segment),
+		natstest.Observation("evt-3", ""),
+		natstest.Observation("evt-1", srv.Segment),
+	)
+
+	require.Len(t, errs, 4)
+	assert.NoError(t, errs[0])
+	assert.NoError(t, errs[1])
+	assert.Error(t, errs[2], "an event without a tenant fails alone")
+	assert.NoError(t, errs[3], "a duplicate is a success")
+
+	info, err := stream.Info(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), info.State.Msgs)
+}
+
+func TestPublisher_PublishAllToAFullStream(t *testing.T) {
+	srv := natstest.Connect(t)
+	cfg := srv.StreamConfig()
+	cfg.MaxBytes = 4 << 10
+	cfg.Discard = natsjs.DiscardNew
+	stream, err := natsjs.EnsureStream(t.Context(), srv.JS, cfg)
+	require.NoError(t, err)
+	pub, err := natsjs.NewPublisher(srv.JS)
+	require.NoError(t, err)
+
+	batch := make([]proto.Message, 0, 200)
+	for i := range 200 {
+		batch = append(batch, natstest.Observation(fmt.Sprintf("evt-%d", i), srv.Segment))
+	}
+
+	var failed int
+	for _, err := range pub.PublishAll(t.Context(), batch...) {
+		if err != nil {
+			failed++
+		}
+	}
+
+	info, err := stream.Info(t.Context())
+	require.NoError(t, err)
+	assert.Positive(t, failed, "a full stream refuses the records it cannot store")
+	assert.Equal(t, uint64(200-failed), info.State.Msgs, "each refused record reports its own error")
+}

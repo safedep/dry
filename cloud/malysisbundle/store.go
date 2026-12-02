@@ -48,8 +48,10 @@ type SyncResult struct {
 // StoreOption configures a Store before its initial local read.
 type StoreOption func(*Store)
 
-// WithReaderRefreshInterval enables a periodic local state check. Zero
-// disables polling. The caller chooses the interval. Polls never use the network.
+// WithReaderRefreshInterval enables local polling. It is off by default and
+// zero disables it. A healthy poll detects an external publication at the next
+// tick. Lookups use the new reader once verification and the swap finish.
+// A failed poll keeps the active reader and retries at a later tick.
 func WithReaderRefreshInterval(interval time.Duration) StoreOption {
 	return func(s *Store) { s.interval = interval }
 }
@@ -60,15 +62,25 @@ func WithDownloadTransport(transport http.RoundTripper) StoreOption {
 	return func(s *Store) { s.transport = transport }
 }
 
+const defaultMaxBaseDownloadBytes int64 = 1 << 30
+
+// WithMaxBaseDownloadBytes sets the maximum size in bytes of a downloaded
+// full base, including its header and fanout table. The default is 1 GiB.
+// NewStore returns an error if maxBytes is zero or negative.
+func WithMaxBaseDownloadBytes(maxBytes int64) StoreOption {
+	return func(s *Store) { s.maxBaseDownloadBytes = maxBytes }
+}
+
 // Store owns the active reader for one local bundle directory. It is safe
 // for concurrent use. Create it with NewStore and call Close when finished.
 type Store struct {
-	dir       string
-	interval  time.Duration
-	transport http.RoundTripper
-	ctx       context.Context
-	cancel    context.CancelFunc
-	watcher   sync.WaitGroup
+	dir                  string
+	interval             time.Duration
+	transport            http.RoundTripper
+	maxBaseDownloadBytes int64
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	watcher              sync.WaitGroup
 
 	// Close cancels and joins both the watcher and active Sync calls.
 	lifetime sync.RWMutex
@@ -91,12 +103,15 @@ func NewStore(dir string, options ...StoreOption) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("missing Malysis bundle directory")
 	}
-	s := &Store{dir: dir, transport: http.DefaultTransport}
+	s := &Store{dir: dir, transport: http.DefaultTransport, maxBaseDownloadBytes: defaultMaxBaseDownloadBytes}
 	for _, opt := range options {
 		opt(s)
 	}
 	if s.interval < 0 || s.transport == nil {
 		return nil, errors.New("invalid Malysis bundle store options")
+	}
+	if s.maxBaseDownloadBytes <= 0 {
+		return nil, errors.New("maximum Malysis base download size must be positive")
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.refresh(openPublished)

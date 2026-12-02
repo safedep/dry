@@ -18,12 +18,12 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
-
-	"github.com/safedep/dry/log"
+	"testing/synctest"
 	"time"
 
 	malysisgrpc "buf.build/gen/go/safedep/api/grpc/go/safedep/services/malysis/v1/malysisv1grpc"
 	malysisv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/malysis/v1"
+	"github.com/safedep/dry/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -98,7 +98,7 @@ func TestChunkedDownloadLengthAndSecrets(t *testing.T) {
 			resp := response(200, tt.data)
 			resp.ContentLength = -1
 			var sink bytes.Buffer
-			require.Error(t, copyBase(&sink, resp.Body, resp.ContentLength))
+			require.Error(t, copyBase(&sink, resp.Body, resp.ContentLength, defaultMaxBaseDownloadBytes))
 			assert.Equal(t, tt.expectWritten, sink.Len())
 		})
 	}
@@ -254,25 +254,128 @@ func TestCacheDirectoryCreationIsDurable(t *testing.T) {
 	assert.Equal(t, []string{existing, filepath.Dir(fresh)}, synced)
 }
 
-func TestDownloadUsesCallerDeadline(t *testing.T) {
+func TestSyncUsesCallerDeadline(t *testing.T) {
 	data := verdictFile(t, 1)
-	for _, timeout := range []time.Duration{0, 10 * time.Minute} {
+	for _, timeout := range []time.Duration{10 * time.Minute, 3 * time.Hour} {
 		t.Run(timeout.String(), func(t *testing.T) {
-			ctx := t.Context()
-			if timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, timeout)
-				defer cancel()
-			}
-			want, limited := ctx.Deadline()
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			want, _ := ctx.Deadline()
 			s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(r *http.Request) (*http.Response, error) {
 				got, deadlineSet := r.Context().Deadline()
-				assert.Equal(t, limited, deadlineSet)
+				assert.True(t, deadlineSet)
 				assert.Equal(t, want, got)
 				return response(200, data), nil
 			})))
 			_, err := s.Sync(ctx, published(data, 1, publishedAt))
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestStalledDownloadReleasesSyncLockAfterDefaultTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		data := verdictFile(t, 1)
+		stalled := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(r *http.Request) (*http.Response, error) {
+			reader, writer := io.Pipe()
+			go func() {
+				_, _ = writer.Write(data[:100])
+				<-r.Context().Done()
+				_ = writer.CloseWithError(r.Context().Err())
+			}()
+			return &http.Response{StatusCode: http.StatusOK, Body: reader, ContentLength: -1}, nil
+		})))
+		start := time.Now()
+		_, err := stalled.Sync(t.Context(), published(data, 1, publishedAt))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, 30*time.Minute, time.Since(start))
+		next := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+			return response(http.StatusOK, data), nil
+		})))
+		_, err = next.Sync(t.Context(), published(data, 1, publishedAt))
+		require.NoError(t, err)
+	})
+}
+
+func TestSyncPreservesCallerDeadlineCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cause := errors.New("caller budget expired")
+		ctx, cancel := context.WithTimeoutCause(t.Context(), time.Minute, cause)
+		defer cancel()
+		s := newTestStore(t, t.TempDir())
+		_, err := s.Sync(ctx, manifestFunc(func(ctx context.Context, _ *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+			<-ctx.Done()
+			return nil, context.Cause(ctx)
+		}))
+		require.ErrorIs(t, err, cause)
+	})
+}
+
+func TestBaseDownloadSizeLimit(t *testing.T) {
+	data := verdictFile(t, 1)
+	size := int64(len(data))
+	for _, limit := range []int64{0, -1} {
+		_, err := NewStore(t.TempDir(), WithMaxBaseDownloadBytes(limit))
+		require.ErrorContains(t, err, "must be positive")
+	}
+	for _, length := range []int64{-1, size} {
+		var sink bytes.Buffer
+		err := copyBase(&sink, bytes.NewReader(data), length, size-1)
+		require.ErrorContains(t, err, "exceeds limit")
+		assert.Zero(t, sink.Len())
+	}
+	header := bytes.Clone(data[:headerSize])
+	// One extended entry takes the base a byte over the default size limit.
+	order.PutUint32(header[16:20], (1<<30)+1-headerSize-fanoutSize)
+	s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+		r := response(http.StatusOK, header)
+		r.ContentLength = -1
+		return r, nil
+	})))
+	_, err := s.Sync(t.Context(), published(data, 1, publishedAt))
+	require.ErrorContains(t, err, "1073741825 exceeds limit of 1073741824 bytes")
+	// A caller that raises the limit accepts the same dimensions and proceeds
+	// to the body. Supplying only the header avoids a gigabyte allocation.
+	larger := newTestStore(t, t.TempDir(), WithMaxBaseDownloadBytes(2<<30), WithDownloadTransport(s.transport))
+	_, err = larger.Sync(t.Context(), published(data, 1, publishedAt))
+	require.ErrorIs(t, err, io.EOF)
+
+	for _, limit := range []int64{size - 1, size} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			store := newTestStore(t, t.TempDir(), WithMaxBaseDownloadBytes(limit), WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+				return response(http.StatusOK, data), nil
+			})))
+			result, err := store.Sync(t.Context(), published(data, 1, publishedAt))
+			if limit < size {
+				require.ErrorContains(t, err, "exceeds limit")
+				assert.False(t, result.Readable)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, result.Readable)
+		})
+	}
+}
+
+func TestRejectedSignedURLReportsStatusAndHost(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusGone} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			attempts := 0
+			data := verdictFile(t, 1)
+			s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+				return response(code, nil), nil
+			})))
+			_, err := s.Sync(t.Context(), manifestFunc(func(context.Context, *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+				attempts++
+				return manifest(data, 1, publishedAt, "private-path?signature=secret"), nil
+			}))
+			require.ErrorIs(t, err, errExpiredURL)
+			assert.Contains(t, err.Error(), fmt.Sprintf("HTTP %d", code))
+			assert.Contains(t, err.Error(), "files.example")
+			assert.NotContains(t, err.Error(), "private-path")
+			assert.NotContains(t, err.Error(), "secret")
+			assert.Equal(t, 2, attempts)
 		})
 	}
 }

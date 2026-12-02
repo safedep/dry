@@ -82,8 +82,10 @@ the entire file before the first lookup. A structurally valid file whose content
 changed on disk can serve lookups until a Sync verifies and repairs it.
 The Store starts no goroutine by default. For a long-running process, pass
 `WithReaderRefreshInterval(interval)` to poll the local state at an interval chosen by
-the caller. A poll verifies the SHA-256 before adopting a new or replaced file,
-including the first file adopted after an empty startup. A failed poll keeps the
+the caller. For example, a daemon polling every five seconds normally detects an
+external publication within five seconds. Lookups see the change after the poll
+verifies the SHA-256 and swaps readers. This also applies to the first file
+adopted after an empty startup. A failed poll keeps the
 last active reader, warns when the cause changes, and retries at the next interval.
 Missing state on an empty cache is normal. A metadata-only update keeps the open handle. These polls make no network requests.
 
@@ -92,8 +94,12 @@ Sync validates the digest and header of the held bytes before advertising their 
 A matching digest reuses the bytes. A different digest downloads the latest full base,
 including at the same revision. A lower revision cannot replace a verified newer one.
 Sync streams from the current signed HTTPS URL, checks its header, size, and SHA-256,
-and activates the verified file before returning. The caller's context sets the overall
-download deadline. Transport failures report the destination host and available DNS,
+and activates the verified file before returning. The full base download limit defaults
+to 1 GiB. Pass `WithMaxBaseDownloadBytes(n)` to set another positive limit in bytes.
+Sync rejects a header declaring a larger file before writing any bundle bytes.
+The caller’s deadline applies to the lock wait, manifest requests, and download, including
+a retry. If the caller supplies no deadline, Sync sets one 30 minutes from the start.
+Transport failures report the destination host and available DNS,
 connection or TLS diagnostics without recording the signed URL. If the signed URL expires, Sync requests
 a fresh manifest once. It keeps URLs out of state and sends the API credential only on the RPC.
 `ErrNotEntitled` identifies a plan exclusion and `ErrUpgradeRequired` identifies an

@@ -59,7 +59,8 @@ func manifestError(err error) error {
 
 // Sync fetches the manifest through the caller's authenticated client, verifies
 // the full base when needed, and atomically activates the result. Its State on
-// failure describes the reader still available for lookups.
+// failure describes the reader still available for lookups. Sync uses the
+// caller's deadline, or a 30-minute deadline if the caller supplies none.
 func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncResult, err error) {
 	s.lifetime.RLock()
 	defer s.lifetime.RUnlock()
@@ -74,7 +75,12 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 	if client == nil {
 		return result, errors.New("missing Malysis manifest client")
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	var cancel context.CancelFunc
+	if _, ok := ctx.Deadline(); ok {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
+	}
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer func() { stop(); cancel() }()
 	if err := ensureCacheDir(filepath.Clean(s.dir), cachefile.SyncDir); err != nil {
@@ -230,7 +236,7 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusGone {
-		return nil, errExpiredURL
+		return nil, fmt.Errorf("%w: HTTP %d from %q", errExpiredURL, response.StatusCode, u.Hostname())
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP %d from Malysis bundle download", response.StatusCode)
@@ -246,7 +252,7 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 		}
 	}()
 	h := sha256.New()
-	if err = copyBase(io.MultiWriter(tmp, h), downloadBody{ctx, u.Hostname(), response.Body}, response.ContentLength); err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
+	if err = copyBase(io.MultiWriter(tmp, h), downloadBody{ctx, u.Hostname(), response.Body}, response.ContentLength, s.maxBaseDownloadBytes); err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
 		err = errors.New("downloaded Malysis bundle SHA-256 mismatch")
 	}
 	if err == nil {
@@ -265,7 +271,7 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 
 // copyBase validates the header before writing any bytes and caps even a
 // chunked HTTP stream at the file size declared by its checked dimensions.
-func copyBase(dst io.Writer, body io.Reader, contentLength int64) error {
+func copyBase(dst io.Writer, body io.Reader, contentLength, maxBytes int64) error {
 	var header [headerSize]byte
 	if _, err := io.ReadFull(body, header[:]); err != nil {
 		return err
@@ -273,6 +279,9 @@ func copyBase(dst io.Writer, body io.Reader, contentLength int64) error {
 	_, size, err := decodeHeader(header)
 	if err != nil {
 		return err
+	}
+	if size > maxBytes {
+		return fmt.Errorf("declared Malysis base download size %d exceeds limit of %d bytes", size, maxBytes)
 	}
 	if contentLength >= 0 && contentLength != size {
 		return errors.New("download length differs from Malysis bundle header")

@@ -17,6 +17,7 @@ import (
 	malysisv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/malysis/v1"
 
 	"github.com/safedep/dry/cloud/internal/cachefile"
+	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/usefulerror"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -96,7 +97,7 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 	if !ok {
 		return result, ctx.Err()
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
+	defer func() { finishSync(&err, "closing sync lock", lock.Close()) }()
 	disk, stateErr := readState(s.dir)
 	if stateErr != nil {
 		disk = diskState{}
@@ -109,7 +110,7 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 			req.HeldRevision = &disk.Revision
 			defer func() {
 				if held != nil {
-					err = errors.Join(err, held.Close())
+					finishSync(&err, "closing held bundle", held.Close())
 				}
 			}()
 		}
@@ -157,7 +158,20 @@ func publishedState(m *malysisv1.MaliciousPackageBundleManifest) (diskState, err
 	return diskState{Version: 1, Revision: m.GetRevision(), GeneratedAt: m.GetGeneratedAt().AsTime(), Digest: hex.EncodeToString(m.GetBase().GetSha256())}, nil
 }
 
-func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, downloaded bool) (SyncResult, error) {
+// Successful activation stays successful even if a later cleanup fails. On
+// failure, keep both the primary error and any error closing its resources.
+func finishSync(primary *error, operation string, cleanup error) {
+	if cleanup == nil {
+		return
+	}
+	if *primary != nil {
+		*primary = errors.Join(*primary, fmt.Errorf("%s: %w", operation, cleanup))
+		return
+	}
+	log.Warnf("Malysis bundle published; %s: %v", operation, cleanup)
+}
+
+func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, downloaded bool) (_ SyncResult, err error) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if downloaded {
@@ -175,9 +189,8 @@ func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, dow
 		return SyncResult{}, errors.Join(err, reader.Close())
 	}
 	if !downloaded && s.disk.Digest == next.Digest && sameObject(s.reader, info) {
-		if err := reader.Close(); err != nil {
-			return SyncResult{}, err
-		}
+		redundant := reader
+		defer func() { finishSync(&err, "closing duplicate bundle reader", redundant.Close()) }()
 		reader = nil
 	}
 	if downloaded {
@@ -192,7 +205,9 @@ func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, dow
 		return SyncResult{}, err
 	}
 	result := s.activate(next, reader)
-	removeOld(s.dir, next.Digest)
+	if cleanup := removeOld(s.dir, next.Digest); cleanup != nil {
+		log.Warnf("cleaning published Malysis bundle directory %q: %v", s.dir, cleanup)
+	}
 	return result, nil
 }
 
@@ -209,20 +224,9 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 	}
 	// Never send the RPC credentials, follow redirects, or put the signed URL
 	// into a returned error. The manifest service can issue a fresh URL.
-	downloadCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	response, err := s.transport.RoundTrip(req.WithContext(downloadCtx))
+	response, err := s.transport.RoundTrip(req)
 	if err != nil {
-		if downloadCtx.Err() != nil {
-			return nil, downloadCtx.Err()
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, context.DeadlineExceeded
-		}
-		if errors.Is(err, context.Canceled) {
-			return nil, context.Canceled
-		}
-		return nil, errors.New("failed to download Malysis bundle")
+		return nil, downloadFailure(ctx, u.Hostname(), err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusGone {
@@ -242,7 +246,7 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 		}
 	}()
 	h := sha256.New()
-	if err = copyBase(io.MultiWriter(tmp, h), response); err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
+	if err = copyBase(io.MultiWriter(tmp, h), downloadBody{ctx, u.Hostname(), response.Body}, response.ContentLength); err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
 		err = errors.New("downloaded Malysis bundle SHA-256 mismatch")
 	}
 	if err == nil {
@@ -261,26 +265,26 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 
 // copyBase validates the header before writing any bytes and caps even a
 // chunked HTTP stream at the file size declared by its checked dimensions.
-func copyBase(dst io.Writer, resp *http.Response) error {
+func copyBase(dst io.Writer, body io.Reader, contentLength int64) error {
 	var header [headerSize]byte
-	if _, err := io.ReadFull(resp.Body, header[:]); err != nil {
+	if _, err := io.ReadFull(body, header[:]); err != nil {
 		return err
 	}
 	_, size, err := decodeHeader(header)
 	if err != nil {
 		return err
 	}
-	if resp.ContentLength >= 0 && resp.ContentLength != size {
+	if contentLength >= 0 && contentLength != size {
 		return errors.New("download length differs from Malysis bundle header")
 	}
 	if _, err = dst.Write(header[:]); err != nil {
 		return err
 	}
-	if _, err = io.CopyN(dst, resp.Body, size-headerSize); err != nil {
+	if _, err = io.CopyN(dst, body, size-headerSize); err != nil {
 		return err
 	}
 	var extra [1]byte
-	if _, err = io.ReadFull(resp.Body, extra[:]); err == nil {
+	if _, err = io.ReadFull(body, extra[:]); err == nil {
 		return errors.New("unexpected bytes after Malysis bundle")
 	}
 	if !errors.Is(err, io.EOF) {

@@ -56,14 +56,17 @@ func readState(dir string) (diskState, error) {
 	return st, nil
 }
 
-// readState or the authenticated manifest validates digest before use as a
-// filename. Hash the descriptor owned by this reader, so rename cannot swap
-// the header we checked for other bytes between open and verification.
-func openVerified(dir, digest string) (*Reader, error) {
+func openPublished(dir, digest string) (*Reader, error) {
 	if !validDigest(digest) {
 		return nil, errors.New("invalid Malysis bundle digest")
 	}
-	r, err := NewReader(filepath.Join(dir, digest))
+	return NewReader(filepath.Join(dir, digest))
+}
+
+// Hash the descriptor owned by this reader, so rename cannot swap the header
+// we checked for other bytes between open and verification.
+func openVerified(dir, digest string) (*Reader, error) {
+	r, err := openPublished(dir, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -92,35 +95,52 @@ func writeState(dir string, st diskState) (err error) {
 	return replaceDurably(tmp.Name(), filepath.Join(dir, stateName))
 }
 
-// Remove only old content objects. Other Stores may still hold their open
-// immutable descriptors. A failed cleanup is safe to retry after a later sync.
-func removeOld(dir, digest string) {
+// Reclaim old content and interrupted temporary files. Other Stores may
+// still hold their open descriptors. Cleanup can be retried on the next sync.
+func removeOld(dir, digest string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return err
 	}
+	var cleanup error
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && (strings.HasPrefix(entry.Name(), ".bundle-") || strings.HasPrefix(entry.Name(), ".state-") || strings.HasPrefix(entry.Name(), ".retired-")) {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		if !entry.Type().IsRegular() {
 			continue
 		}
-		if entry.Type().IsRegular() && entry.Name() != digest && validDigest(entry.Name()) {
-			path := filepath.Join(dir, entry.Name())
-			if runtime.GOOS == "windows" {
-				// Unlinking a held descriptor can leave its name delete-pending
-				// on Windows. Free the digest name before deleting so the same
-				// bytes can be published again while an old Store pins them.
-				retired, err := os.CreateTemp(dir, ".retired-*")
-				if err != nil {
-					continue
-				}
-				_ = retired.Close()
-				_ = os.Rename(path, retired.Name())
-				path = retired.Name()
-			}
-			_ = os.Remove(path)
+		name := entry.Name()
+		path := filepath.Join(dir, name)
+		switch {
+		case name != digest && validDigest(name):
+			err = removeOldDigest(path)
+		case strings.HasPrefix(name, ".bundle-"), strings.HasPrefix(name, ".state-"), strings.HasPrefix(name, ".retired-"):
+			err = os.Remove(path)
+		default:
+			continue
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanup = errors.Join(cleanup, err)
 		}
 	}
+	return cleanup
+}
+
+func removeOldDigest(path string) error {
+	if runtime.GOOS == "windows" {
+		// Free the digest name before unlinking: it may be published again
+		// while another Store still holds a delete-pending descriptor.
+		retired, err := os.CreateTemp(filepath.Dir(path), ".retired-*")
+		if err != nil {
+			return err
+		}
+		if err := retired.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(path, retired.Name()); err != nil {
+			return errors.Join(err, os.Remove(retired.Name()))
+		}
+		path = retired.Name()
+	}
+	return os.Remove(path)
 }
 
 func (st diskState) checkRevision(revision uint64) error {

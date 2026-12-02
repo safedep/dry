@@ -20,6 +20,7 @@ import (
 	errorv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/error/v1"
 	malysisv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/malysis/v1"
 	"github.com/oklog/ulid/v2"
+	"github.com/safedep/dry/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -242,7 +243,7 @@ func TestRefreshRetainsReaderAndRepairsSameDigest(t *testing.T) {
 	bad.Revision = 2
 	bad.Digest = strings.Repeat("0", 64)
 	require.NoError(t, writeState(dir, bad))
-	poll.refresh()
+	poll.refresh(openVerified)
 	assert.Equal(t, first.State, assertVerdict(t, poll, 1, 1).State)
 	require.NoError(t, writeState(dir, good))
 	// A bad in-place write spoils all handles on this object. Repair by
@@ -363,4 +364,118 @@ func TestManifestErrors(t *testing.T) {
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	}
 	assert.ErrorIs(t, manifestError(status.Error(codes.FailedPrecondition, "bad format")), ErrUpgradeRequired)
+}
+
+func TestFirstOpenAndSameRevisionRepair(t *testing.T) {
+	dir := t.TempDir()
+	good := verdictFile(t, 1)
+	changed := verdictFile(t, 2) // valid header, changed analysis ID
+	hash := sha256.Sum256(good)
+	st := diskState{1, 7, publishedAt, hex.EncodeToString(hash[:])}
+	empty := newTestStore(t, dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, st.Digest), changed, 0600))
+	require.NoError(t, writeState(dir, st))
+	empty.refresh(openVerified) // a watcher's first refresh after an empty startup
+	assert.False(t, empty.State().Readable)
+
+	s := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, good), nil
+	})))
+	initial := assertVerdict(t, s, 7, 2) // first open only checks structure
+	peer := newTestStore(t, dir)
+	peerInitial := assertVerdict(t, peer, 7, 2)
+
+	fixed, err := s.Sync(t.Context(), manifestFunc(func(_ context.Context, req *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+		assert.Nil(t, req.HeldRevision, "changed bytes cannot establish a held revision")
+		return manifest(good, 7, publishedAt, "repair"), nil
+	}))
+	require.NoError(t, err)
+	require.True(t, fixed.Changed)
+	assert.NotEqual(t, initial.Generation, assertVerdict(t, s, 7, 1).Generation)
+	peer.refresh(openVerified)
+	assert.NotEqual(t, peerInitial.Generation, assertVerdict(t, peer, 7, 1).Generation)
+	empty.refresh(openVerified)
+	assertVerdict(t, empty, 7, 1)
+}
+
+func TestRefreshFollowsConcurrentPublicationOnce(t *testing.T) {
+	dir := t.TempDir()
+	data := verdictFile(t, 1)
+	writer := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, data), nil
+	})))
+	// Leave the short-lived Store cold, then publish A. Force the read of
+	// state A and the open of its file to straddle a publication of B.
+	s := newTestStore(t, dir)
+	_, err := writer.Sync(t.Context(), published(data, 1, publishedAt))
+	require.NoError(t, err)
+	opens := 0
+	s.refresh(func(dir, digest string) (*Reader, error) {
+		opens++
+		if opens == 1 {
+			data = verdictFile(t, 2)
+			_, err := writer.Sync(t.Context(), published(data, 2, publishedAt))
+			require.NoError(t, err)
+		}
+		return openPublished(dir, digest)
+	})
+	require.Equal(t, 2, opens)
+	assertVerdict(t, s, 2, 2)
+
+	// If each attempt is overtaken, the call still finishes after two opens.
+	data = verdictFile(t, 3)
+	_, err = writer.Sync(t.Context(), published(data, 3, publishedAt))
+	require.NoError(t, err)
+	opens = 0
+	s.refresh(func(dir, digest string) (*Reader, error) {
+		opens++
+		require.LessOrEqual(t, opens, 2)
+		next := 3 + opens
+		data = verdictFile(t, byte(next))
+		_, err := writer.Sync(t.Context(), published(data, uint64(next), publishedAt))
+		require.NoError(t, err)
+		return openVerified(dir, digest)
+	})
+	assert.Equal(t, 2, opens)
+	assertVerdict(t, s, 2, 2)
+}
+
+func TestRefreshWarnings(t *testing.T) {
+	var warnings bytes.Buffer
+	defer log.SwapGlobalForTest(&warnings)()
+	dir := t.TempDir()
+	data := verdictFile(t, 1)
+	s := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, data), nil
+	})))
+	s.refresh(openVerified)
+	assert.Empty(t, warnings.String(), "a cold cache is expected")
+
+	_, err := s.Sync(t.Context(), published(data, 5, publishedAt))
+	require.NoError(t, err)
+	good, err := readState(dir)
+	require.NoError(t, err)
+	bad := good
+	bad.Revision = 6
+	bad.Digest = strings.Repeat("0", 64)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, bad.Digest), data, 0600))
+	require.NoError(t, writeState(dir, bad))
+	for range 3 {
+		s.refresh(openVerified)
+	}
+	assert.Equal(t, 1, strings.Count(warnings.String(), "mismatched Malysis bundle SHA-256"))
+	assert.Contains(t, warnings.String(), "active revision 5")
+	assertVerdict(t, s, 5, 1)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, stateName), []byte("{"), 0600))
+	for range 2 {
+		s.refresh(openVerified)
+	}
+	assert.Equal(t, 1, strings.Count(warnings.String(), "unexpected end of JSON input"))
+	require.NoError(t, writeState(dir, good))
+	s.refresh(openVerified)
+	require.NoError(t, writeState(dir, bad))
+	s.refresh(openVerified)
+	assert.Equal(t, 2, strings.Count(warnings.String(), "mismatched Malysis bundle SHA-256"))
+	assertVerdict(t, s, 5, 1)
 }

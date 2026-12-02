@@ -3,6 +3,7 @@ package malysisbundle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,7 +60,7 @@ func WithDownloadTransport(transport http.RoundTripper) StoreOption {
 	return func(s *Store) { s.transport = transport }
 }
 
-// Store owns the verified reader for one local bundle directory. It is safe
+// Store owns the active reader for one local bundle directory. It is safe
 // for concurrent use. Create it with NewStore and call Close when finished.
 type Store struct {
 	dir       string
@@ -73,17 +74,19 @@ type Store struct {
 	lifetime sync.RWMutex
 	// Writers read and publish in order. Readers keep using the old snapshot
 	// during download, hashing and header validation.
-	refreshMu sync.Mutex
-	mu        sync.RWMutex
-	reader    *Reader
-	disk      diskState
-	state     State
-	closed    bool
+	refreshMu        sync.Mutex
+	lastRefreshError string // protected by refreshMu
+	mu               sync.RWMutex
+	reader           *Reader
+	disk             diskState
+	state            State
+	closed           bool
 }
 
-// NewStore loads the currently verified bundle if available. A missing or
-// unusable cache creates an empty Store so Sync can repair it. By default it
-// starts no goroutine and only an explicit Sync updates the local reader.
+// NewStore opens the published bundle and checks its header and dimensions.
+// The directory must be dedicated to Malysis bundles; other Malysis Stores
+// can share it. A missing or unusable cache creates an empty Store for Sync
+// to repair. By default only an explicit Sync updates the local reader.
 func NewStore(dir string, options ...StoreOption) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("missing Malysis bundle directory")
@@ -96,7 +99,7 @@ func NewStore(dir string, options ...StoreOption) (*Store, error) {
 		return nil, errors.New("invalid Malysis bundle store options")
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.refresh()
+	s.refresh(openPublished)
 	if s.interval > 0 {
 		s.watcher.Add(1)
 		go s.watch()
@@ -113,7 +116,7 @@ func (s *Store) watch() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			s.refresh()
+			s.refresh(openVerified)
 		}
 	}
 }
@@ -164,25 +167,52 @@ func (s *Store) Close() error {
 	return err
 }
 
-func (s *Store) refresh() {
+// refresh serializes local activation with Sync. Only NewStore uses the
+// header-only opener; the watcher verifies each newly adopted file.
+func (s *Store) refresh(open func(string, string) (*Reader, error)) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	st, err := readState(s.dir)
-	if err != nil || st.Revision < s.disk.Revision {
+	if err == nil {
+		err = s.refreshFrom(st, open)
+	} else if s.reader == nil && errors.Is(err, os.ErrNotExist) {
+		s.lastRefreshError = ""
 		return
 	}
-	if st.Digest == s.disk.Digest {
-		info, _ := os.Lstat(filepath.Join(s.dir, st.Digest))
-		if sameObject(s.reader, info) {
-			s.activate(st, nil)
-			return
+	if err != nil && err.Error() != s.lastRefreshError {
+		s.lastRefreshError = err.Error()
+		log.Warnf("cannot refresh Malysis bundle in %q (active revision %d): %v", s.dir, s.disk.Revision, err)
+	}
+}
+
+// A concurrent publisher can retire the first file between readState and
+// open. Follow a changed digest once so a short-lived Store can still load it.
+func (s *Store) refreshFrom(st diskState, open func(string, string) (*Reader, error)) error {
+	for attempt := 0; ; attempt++ {
+		if err := s.disk.checkRevision(st.Revision); err != nil {
+			return err
 		}
+		if st.Digest == s.disk.Digest {
+			info, _ := os.Lstat(filepath.Join(s.dir, st.Digest))
+			if sameObject(s.reader, info) {
+				s.activate(st, nil)
+				return nil
+			}
+		}
+		reader, err := open(s.dir, st.Digest)
+		if err == nil {
+			s.activate(st, reader)
+			return nil
+		}
+		if attempt == 0 {
+			latest, stateErr := readState(s.dir)
+			if stateErr == nil && latest.Digest != st.Digest {
+				st = latest
+				continue
+			}
+		}
+		return fmt.Errorf("opening revision %d: %w", st.Revision, err)
 	}
-	reader, err := openVerified(s.dir, st.Digest)
-	if err != nil {
-		return
-	}
-	s.activate(st, reader)
 }
 
 // activate runs under refreshMu. A nil reader means reuse the active handle.
@@ -201,6 +231,7 @@ func (s *Store) activate(st diskState, reader *Reader) SyncResult {
 		}
 		s.reader = reader
 	}
+	s.lastRefreshError = ""
 	s.disk = st
 	s.state.Revision = st.Revision
 	s.state.GeneratedAt = st.GeneratedAt

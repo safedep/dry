@@ -3,16 +3,23 @@ package malysisbundle
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
+
+	"github.com/safedep/dry/log"
 	"time"
 
 	malysisgrpc "buf.build/gen/go/safedep/api/grpc/go/safedep/services/malysis/v1/malysisv1grpc"
@@ -91,7 +98,7 @@ func TestChunkedDownloadLengthAndSecrets(t *testing.T) {
 			resp := response(200, tt.data)
 			resp.ContentLength = -1
 			var sink bytes.Buffer
-			require.Error(t, copyBase(&sink, resp))
+			require.Error(t, copyBase(&sink, resp.Body, resp.ContentLength))
 			assert.Equal(t, tt.expectWritten, sink.Len())
 		})
 	}
@@ -102,6 +109,19 @@ func TestChunkedDownloadLengthAndSecrets(t *testing.T) {
 			return manifest(data, 1, publishedAt, "object?token="+secret), nil
 		}))
 		require.Error(t, err)
+		assert.NotContains(t, err.Error(), secret)
+	})
+	t.Run("response body error", func(t *testing.T) {
+		s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(req *http.Request) (*http.Response, error) {
+			resp := response(http.StatusOK, data)
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data[:headerSize]), iotest.ErrReader(fmt.Errorf("reading %s: %w", req.URL, syscall.ECONNRESET))))
+			return resp, nil
+		})))
+		_, err := s.Sync(t.Context(), manifestFunc(func(context.Context, *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+			return manifest(data, 1, publishedAt, "object?token="+secret), nil
+		}))
+		require.ErrorIs(t, err, syscall.ECONNRESET)
+		assert.Contains(t, err.Error(), "files.example")
 		assert.NotContains(t, err.Error(), secret)
 	})
 	t.Run("invalid redirect", func(t *testing.T) {
@@ -232,4 +252,91 @@ func TestCacheDirectoryCreationIsDurable(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, ensureCacheDir(fresh, flush))
 	assert.Equal(t, []string{existing, filepath.Dir(fresh)}, synced)
+}
+
+func TestDownloadUsesCallerDeadline(t *testing.T) {
+	data := verdictFile(t, 1)
+	for _, timeout := range []time.Duration{0, 10 * time.Minute} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			ctx := t.Context()
+			if timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+			}
+			want, limited := ctx.Deadline()
+			s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(r *http.Request) (*http.Response, error) {
+				got, deadlineSet := r.Context().Deadline()
+				assert.Equal(t, limited, deadlineSet)
+				assert.Equal(t, want, got)
+				return response(200, data), nil
+			})))
+			_, err := s.Sync(ctx, published(data, 1, publishedAt))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDownloadReportsSafeNetworkCause(t *testing.T) {
+	const secret = "custom-signed-url-or-credential"
+	cases := []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"DNS", &net.DNSError{Err: secret, Name: secret, Server: secret, IsNotFound: true}, "DNS name not found"},
+		{"proxy", &net.OpError{Op: "proxyconnect", Net: secret, Err: fmt.Errorf("%s: %w", secret, syscall.ECONNREFUSED)}, "proxyconnect"},
+		{"TLS authority", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{Cert: &x509.Certificate{}}}, "unknown authority"},
+		{"TLS hostname", x509.HostnameError{Host: secret, Certificate: &x509.Certificate{}}, "hostname mismatch"},
+		{"TLS record", tls.RecordHeaderError{Msg: secret}, "invalid TLS record"},
+		{"timeout", context.DeadlineExceeded, "deadline exceeded"},
+		{"unknown", errors.New(secret), "transport failure"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := verdictFile(t, 1)
+			s := newTestStore(t, t.TempDir(), WithDownloadTransport(downloadFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, &url.Error{Op: secret, URL: r.URL.String(), Err: tc.cause}
+			})))
+			_, err := s.Sync(t.Context(), manifestFunc(func(context.Context, *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+				return manifest(data, 1, publishedAt, "base?signature="+secret), nil
+			}))
+			require.ErrorContains(t, err, "files.example")
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NotContains(t, err.Error(), secret)
+			switch tc.name {
+			case "DNS":
+				var dns *net.DNSError
+				require.ErrorAs(t, err, &dns)
+				assert.True(t, dns.IsNotFound)
+			case "proxy":
+				assert.ErrorIs(t, err, syscall.ECONNREFUSED)
+			case "TLS authority":
+				var unknown x509.UnknownAuthorityError
+				require.ErrorAs(t, err, &unknown)
+				require.NotNil(t, unknown.Cert)
+				assert.Empty(t, unknown.Cert.Subject.CommonName)
+			case "timeout":
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+		})
+	}
+}
+
+func TestSyncCleanupAfterPublication(t *testing.T) {
+	var warnings bytes.Buffer
+	defer log.SwapGlobalForTest(&warnings)()
+	cleanup := errors.New("close failure")
+	var success error
+	finishSync(&success, "closing held bundle", cleanup)
+	require.NoError(t, success)
+	assert.Contains(t, warnings.String(), "closing held bundle")
+	assert.Contains(t, warnings.String(), "close failure")
+	warnings.Reset()
+	primary := errors.New("publish failure")
+	err := primary
+	finishSync(&err, "closing held bundle", cleanup)
+	assert.ErrorIs(t, err, primary)
+	assert.ErrorIs(t, err, cleanup)
+	assert.Empty(t, warnings.String())
 }

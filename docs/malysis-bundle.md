@@ -72,19 +72,29 @@ Use `-args -bundle-bench-entries=N` to choose the number of entries.
 
 ## Sync and local state
 
-`NewStore(dir)` opens and verifies the current base, if present, and keeps its reader.
-It starts no goroutine by default. For a long-running process, pass
+Give `NewStore(dir)` a directory dedicated to Malysis bundles, such as
+`<cache>/malysis-bundle`. Multiple Malysis Stores can share it. Give the policy
+cache (`cloud/configsync`) its own directory because both caches own `state.json`.
+
+On startup, the Store opens the file named by local state and checks its header,
+content kind, key version, dimensions, and final fanout count. This avoids reading
+the entire file before the first lookup. A structurally valid file whose contents
+changed on disk can serve lookups until a Sync verifies and repairs it.
+The Store starts no goroutine by default. For a long-running process, pass
 `WithReaderRefreshInterval(interval)` to poll the local state at an interval chosen by
-the caller. A successful poll swaps the reader for new lookups. A failed poll leaves the
-last good reader in service and retries at the next interval. A metadata-only update
-keeps the open handle. These polls make no network requests.
+the caller. A poll verifies the SHA-256 before adopting a new or replaced file,
+including the first file adopted after an empty startup. A failed poll keeps the
+last active reader, warns when the cause changes, and retries at the next interval.
+Missing state on an empty cache is normal. A metadata-only update keeps the open handle. These polls make no network requests.
 
 Pass an authenticated `MalwareAnalysisServiceClient` to `store.Sync(ctx, client)`.
 Sync validates the digest and header of the held bytes before advertising their revision.
 A matching digest reuses the bytes. A different digest downloads the latest full base,
 including at the same revision. A lower revision cannot replace a verified newer one.
 Sync streams from the current signed HTTPS URL, checks its header, size, and SHA-256,
-and activates the verified file before returning. If the signed URL expires, Sync requests
+and activates the verified file before returning. The caller's context sets the overall
+download deadline. Transport failures report the destination host and available DNS,
+connection or TLS diagnostics without recording the signed URL. If the signed URL expires, Sync requests
 a fresh manifest once. It keeps URLs out of state and sends the API credential only on the RPC.
 `ErrNotEntitled` identifies a plan exclusion and `ErrUpgradeRequired` identifies an
 unsupported reader. Other RPC failures preserve their gRPC status.
@@ -97,7 +107,8 @@ Refreshing only the publication time preserves it. Call `Close` to stop and join
 and close the reader after pending lookups complete.
 
 Writers sharing a directory serialize through `sync.lock`. Data files use the lowercase
-hex SHA-256 as their names. Sync writes the file before replacing versioned `state.json`
+hex SHA-256 as their names. The Store also owns temporary names beginning with
+`.bundle-`, `.state-`, and `.retired-`. Sync writes the file before replacing versioned `state.json`
 in the same directory. An interrupted sync can leave an unused file. A later successful
 sync reclaims it. A failed refresh preserves the last working reader.
 

@@ -52,3 +52,17 @@ func TestReaderPinsOpenedFile(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hit)
 }
+
+func TestSyncRejectsFIFOLock(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "sync.lock"), 0600))
+	store := newTestStore(t, dir)
+	done := make(chan error, 1)
+	go func() { _, err := store.Sync(t.Context(), published(nil, 1, publishedAt)); done <- err }()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "not a regular file")
+	case <-time.After(3 * time.Second):
+		t.Fatal("sync blocked on FIFO lock")
+	}
+}

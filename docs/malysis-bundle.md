@@ -69,3 +69,59 @@ release hit supplies the report ID when both scopes match.
 For a warm-cache local lookup benchmark with synthetic data, run
 `go test ./cloud/malysisbundle -run '^$' -bench BenchmarkLookupFile -benchmem`.
 Use `-args -bundle-bench-entries=N` to choose the number of entries.
+
+## Sync and local state
+
+Give `NewStore(dir)` a directory dedicated to Malysis bundles, such as
+`<cache>/malysis-bundle`. Multiple Malysis Stores can share it. Give the policy
+cache (`cloud/configsync`) its own directory because both caches own `state.json`.
+
+On startup, the Store opens the file named by local state and checks its header,
+content kind, key version, dimensions, and final fanout count. This avoids reading
+the entire file before the first lookup. A structurally valid file whose contents
+changed on disk can serve lookups until a Sync verifies and repairs it.
+The Store starts no goroutine by default. For a long-running process, pass
+`WithReaderRefreshInterval(interval)` to poll the local state at an interval chosen by
+the caller. For example, a daemon polling every five seconds normally detects an
+external publication within five seconds. Lookups see the change after the poll
+verifies the SHA-256 and swaps readers. This also applies to the first file
+adopted after an empty startup. A failed poll keeps the
+last active reader, warns when the cause changes, and retries at the next interval.
+Missing state on an empty cache is normal. A metadata-only update keeps the open handle. These polls make no network requests.
+
+Pass an authenticated `MalwareAnalysisServiceClient` to `store.Sync(ctx, client)`.
+Sync validates the digest and header of the held bytes before advertising their revision.
+A matching digest reuses the bytes. A different digest downloads the latest full base,
+including at the same revision. A lower revision cannot replace a verified newer one.
+Sync streams from the current signed HTTPS URL, checks its header, size, and SHA-256,
+and activates the verified file before returning. The full base download limit defaults
+to 1 GiB. Pass `WithMaxBaseDownloadBytes(n)` to set another positive limit in bytes.
+Sync rejects a header declaring a larger file before writing any bundle bytes.
+The caller’s deadline applies to the lock wait, manifest requests, and download, including
+a retry. If the caller supplies no deadline, Sync sets one 30 minutes from the start.
+Transport failures report the destination host and available DNS,
+connection or TLS diagnostics without recording the signed URL. If the signed URL expires, Sync requests
+a fresh manifest once. It keeps URLs out of state and sends the API credential only on the RPC.
+`ErrNotEntitled` identifies a plan exclusion and `ErrUpgradeRequired` identifies an
+unsupported reader. Other RPC failures preserve their gRPC status.
+
+`State()` reports whether a reader is available, its published revision, and the time of
+the exported data. `Lookup` returns that same snapshot's state with the verdict. Compare
+`Generation` for equality when reusing a decision. This token is local to a Store and
+changes on first install, a new revision, and same-revision byte replacement or repair.
+Refreshing only the publication time preserves it. Call `Close` to stop and join polling
+and close the reader after pending lookups complete.
+
+Writers sharing a directory serialize through `sync.lock`. Data files use the lowercase
+hex SHA-256 as their names. The Store also owns temporary names beginning with
+`.bundle-`, `.state-`, and `.retired-`. Sync writes the file before replacing versioned `state.json`
+in the same directory. An interrupted sync can leave an unused file. A later successful
+sync reclaims it. A failed refresh preserves the last working reader.
+
+On systems that support syncing a directory, the first sync flushes each new cache
+directory’s entry in its parent before publishing. It assumes an existing cache ancestor
+has been durably provisioned. If two processes create the directory tree for the first
+time, one can observe a directory before its creator finishes that flush. A host power
+loss in that interval can lose the first cache. Provision the cache root before starting
+concurrent publishers when the first publication must survive that case. Later
+publications use the existing cache and the usual atomic file and state replacements.

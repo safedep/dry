@@ -17,7 +17,7 @@ func openNoFollow(path string) (*os.File, error) {
 		return nil, &UnsafeFileError{path, "is not a regular file"}
 	}
 
-	f, err := os.Open(path)
+	f, err := openShared(path)
 	if err != nil {
 		return nil, err
 	}

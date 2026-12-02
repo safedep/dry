@@ -3,8 +3,8 @@ module github.com/safedep/dry
 go 1.26.0
 
 require (
-	buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261129114609-f023fb151e78.1
-	buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261129114609-f023fb151e78.2
+	buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261201075659-77a3c45e1b0c.1
+	buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261201075659-77a3c45e1b0c.2
 	buf.build/go/protovalidate v1.2.0
 	cloud.google.com/go/auth v0.18.2
 	cloud.google.com/go/profiler v0.4.3
@@ -33,6 +33,7 @@ require (
 	github.com/goark/go-cvss v1.6.7
 	github.com/goccy/go-yaml v1.19.2
 	github.com/godbus/dbus/v5 v5.1.0
+	github.com/gofrs/flock v0.13.1
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/golang/protobuf v1.5.4
 	github.com/google/go-github/v74 v74.0.0

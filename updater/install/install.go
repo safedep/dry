@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -151,7 +152,7 @@ func detect(spec Spec, h host) Install {
 	case isMiseTool(exe):
 		return Install{Method: MethodMise}
 	case spec.NPM.Package != "" && strings.Contains(exe, "/node_modules/"+spec.NPM.Package):
-		return npmInstall(spec, h, exe)
+		return npmInstall(spec, h, exe, named)
 	case isChocolatey(spec.Chocolatey, h, dir):
 		return Install{Method: MethodChocolatey, Command: "choco upgrade " + spec.Chocolatey.Package}
 	}
@@ -185,24 +186,50 @@ func isMiseTool(exe string) bool {
 // shim of a global package next to the prefix: <prefix>/bin/<name> on Unix,
 // <prefix>/<name>.cmd on Windows. pnpm, bun, npx and a project dependency get
 // no command, because npm install -g never replaces their copy.
-func npmInstall(spec Spec, h host, exe string) Install {
+//
+// The command names the prefix. The prefix that npm uses now can differ from
+// the one of the running copy, for example after nvm changes the Node version
+// or the npm prefix setting changes.
+func npmInstall(spec Spec, h host, exe string, named bool) Install {
+	none := Install{Method: MethodNPM}
 	for _, other := range []string{"/.pnpm/", "/_npx/", "/.bun/"} {
 		if strings.Contains(exe, other) {
-			return Install{Method: MethodNPM}
+			return none
 		}
 	}
-	if spec.Binary == "" {
-		return Install{Method: MethodNPM}
+	if !named {
+		return none
 	}
 	root, shim := "/lib/node_modules/", "/bin/"+spec.Binary
 	if h.windows {
 		root, shim = "/node_modules/", "/"+spec.Binary+".cmd"
 	}
 	prefix, _, ok := strings.Cut(exe, root+spec.NPM.Package+"/")
-	if ok && h.exists(filepath.FromSlash(prefix+shim)) {
-		return Install{Method: MethodNPM, Command: "npm install -g " + spec.NPM.Package + "@latest"}
+	if !ok || !h.exists(filepath.FromSlash(prefix+shim)) {
+		return none
 	}
-	return Install{Method: MethodNPM}
+	quoted, ok := quotePath(prefix, h.windows)
+	if !ok {
+		return none
+	}
+	return Install{Method: MethodNPM, Command: "npm install -g --prefix " + quoted + " " + spec.NPM.Package + "@latest"}
+}
+
+// safePath allows the characters of an ordinary install path. A user or an
+// agent runs the command, so a path with any other character, such as a quote
+// or "$", gets no command.
+var safePath = regexp.MustCompile(`^[A-Za-z0-9 ._/:\\@+~-]+$`)
+
+// quotePath quotes a path for a POSIX shell, or for cmd and PowerShell on
+// Windows. The path is in forward slash form.
+func quotePath(p string, windows bool) (string, bool) {
+	if !safePath.MatchString(p) {
+		return "", false
+	}
+	if windows {
+		return `"` + strings.ReplaceAll(p, "/", `\`) + `"`, true
+	}
+	return "'" + p + "'", true
 }
 
 // isChocolatey needs the package in Chocolatey and the binary in the

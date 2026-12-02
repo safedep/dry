@@ -38,7 +38,6 @@ var (
 
 func TestDetect(t *testing.T) {
 	const (
-		npmCommand   = "npm install -g @safedep/pmg@latest"
 		goCommand    = "CGO_ENABLED=0 go install github.com/safedep/pmg@latest"
 		chocoRoot    = `C:\ProgramData\chocolatey`
 		programFiles = `C:\Program Files`
@@ -48,6 +47,7 @@ func TestDetect(t *testing.T) {
 	systemBinPath := pathList("/usr/bin", "/usr/local/bin")
 	chocoPackage := filepath.Join(chocoRoot, "lib", "pmg")
 	scriptCommand := "curl -fsSL " + pmgScript + " | sh"
+	npmCommand := func(prefix string) string { return "npm install -g --prefix " + prefix + " @safedep/pmg@latest" }
 
 	tests := []struct {
 		name       string
@@ -85,34 +85,59 @@ func TestDetect(t *testing.T) {
 			name:       "npm global root",
 			executable: "/usr/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg",
 			exists:     []string{filepath.FromSlash("/usr/bin/pmg")},
-			want:       Install{Method: MethodNPM, Command: npmCommand},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`'/usr'`)},
 		},
 		{
 			name:       "npm global root on windows",
 			executable: `C:\Users\dev\AppData\Roaming\npm\node_modules\@safedep\pmg\node_modules\@safedep\pmg-win32-x64\bin\pmg.exe`,
 			windows:    true,
 			exists:     []string{filepath.FromSlash("C:/Users/dev/AppData/Roaming/npm/pmg.cmd")},
-			want:       Install{Method: MethodNPM, Command: npmCommand},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`"C:\Users\dev\AppData\Roaming\npm"`)},
 		},
 		{
 			name:       "npm global root of another tool",
 			spec:       vetSpec,
 			executable: "/usr/local/lib/node_modules/@safedep/vet/bin/vet",
 			exists:     []string{filepath.FromSlash("/usr/local/bin/vet")},
-			want:       Install{Method: MethodNPM, Command: "npm install -g @safedep/vet@latest"},
+			want:       Install{Method: MethodNPM, Command: "npm install -g --prefix '/usr/local' @safedep/vet@latest"},
 		},
 		{
 			name:       "npm under a node runtime that mise manages",
 			executable: "/home/dev/.local/share/mise/installs/node/22.1.0/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg",
 			exists:     []string{filepath.FromSlash("/home/dev/.local/share/mise/installs/node/22.1.0/bin/pmg")},
-			want:       Install{Method: MethodNPM, Command: npmCommand},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`'/home/dev/.local/share/mise/installs/node/22.1.0'`)},
 		},
 		{
 			name:       "nvm-windows global with its shim",
 			executable: `C:\Users\dev\AppData\Local\nvm\v22.1.0\node_modules\@safedep\pmg\node_modules\@safedep\pmg-win32-x64\bin\pmg.exe`,
 			windows:    true,
 			exists:     []string{filepath.FromSlash("C:/Users/dev/AppData/Local/nvm/v22.1.0/pmg.cmd")},
-			want:       Install{Method: MethodNPM, Command: npmCommand},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`"C:\Users\dev\AppData\Local\nvm\v22.1.0"`)},
+		},
+		{
+			name:       "node installer prefix with a space on windows",
+			executable: `C:\Program Files\nodejs\node_modules\@safedep\pmg\node_modules\@safedep\pmg-win32-x64\bin\pmg.exe`,
+			windows:    true,
+			exists:     []string{filepath.FromSlash("C:/Program Files/nodejs/pmg.cmd")},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`"C:\Program Files\nodejs"`)},
+		},
+		{
+			name:       "a renamed binary in the global package has no command",
+			executable: "/usr/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg-dev",
+			exists:     []string{filepath.FromSlash("/usr/bin/pmg")},
+			want:       Install{Method: MethodNPM},
+		},
+		{
+			name:       "a prefix with shell characters has no command",
+			executable: "/opt/$(touch x)/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg",
+			exists:     []string{filepath.FromSlash("/opt/$(touch x)/bin/pmg")},
+			want:       Install{Method: MethodNPM},
+		},
+		{
+			name:       "a prefix with a quote has no command",
+			executable: "/opt/it's/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg",
+			exists:     []string{filepath.FromSlash("/opt/it's/bin/pmg")},
+			want:       Install{Method: MethodNPM},
 		},
 		{
 			name:       "a project under a lib directory has no command",

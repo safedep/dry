@@ -126,6 +126,11 @@ stops. `Detect` gives a command only when that command replaces the running bina
   `<prefix>/lib/node_modules/<package>/` on Unix, or `<prefix>\<binary>.cmd` next to
   `<prefix>\node_modules\<package>\` on Windows. A copy from pnpm, bun, npx or a project dependency
   gets the method and no command.
+- The npm command names the prefix of the running copy, `npm install -g --prefix '<prefix>'
+  <package>@latest`. The prefix that npm uses now can differ, for example after nvm changes the
+  Node version. The prefix is quoted for a POSIX shell, or for cmd and PowerShell on Windows. A
+  prefix with a character outside letters, digits, space and `._/:\@+~-` gets no command, because
+  a user or an agent runs the command.
 - Chocolatey: the binary is in `%ProgramFiles%\<Dir>` and Chocolatey has `lib\<Package>`. An MSI can
   install to the same directory, so the directory alone is not proof.
 - Go: the binary is in the directory that `go install` writes to. That is `GOBIN`, else the bin

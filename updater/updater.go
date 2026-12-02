@@ -50,6 +50,11 @@ type UpdateResult struct {
 	LatestVersion   string `json:"latest_version"`
 	CurrentVersion  string `json:"current_version"`
 	ReleaseURL      string `json:"release_url"`
+
+	// ReleaseNotes is the body of the GitHub release, in Markdown, as GitHub
+	// returns it. Only Check and CheckAsync set it. It can hold commit subjects
+	// that outside contributors wrote, so a tool treats it as untrusted data.
+	ReleaseNotes string `json:"release_notes,omitempty"`
 }
 
 // Checker checks for newer versions of a project using GitHub releases.
@@ -89,6 +94,7 @@ func NewChecker(config Config) (*Checker, error) {
 type githubRelease struct {
 	TagName string `json:"tag_name"`
 	HTMLURL string `json:"html_url"`
+	Body    string `json:"body"`
 }
 
 // latestRelease is the answer of the GitHub API. notModified is true when the
@@ -105,7 +111,9 @@ func (c *Checker) Check(ctx context.Context, currentVersion string) (*UpdateResu
 	if err != nil {
 		return nil, err
 	}
-	return newUpdateResult(currentVersion, latest.release.TagName, latest.release.HTMLURL), nil
+	result := newUpdateResult(currentVersion, latest.release.TagName, latest.release.HTMLURL)
+	result.ReleaseNotes = latest.release.Body
+	return result, nil
 }
 
 func (c *Checker) fetchLatest(ctx context.Context, etag string) (latestRelease, error) {

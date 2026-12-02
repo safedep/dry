@@ -4,16 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
 const (
 	defaultTimeout = 5 * time.Second
 	defaultBaseURL = "https://api.github.com"
+
+	// A release object is a few kilobytes. The limit stops a bad server from
+	// filling memory.
+	maxReleaseBodySize = 1 << 20
 )
 
 // Config holds the project-specific configuration for the update checker.
@@ -25,10 +31,17 @@ type Config struct {
 	Repo string
 
 	// Timeout for the HTTP request. Defaults to 5 seconds if zero.
+	// HTTPClient, when set, keeps its own timeout.
 	Timeout time.Duration
 
 	// BaseURL is the GitHub API base URL. Defaults to https://api.github.com if empty.
 	BaseURL string
+
+	// HTTPClient sends the request. Defaults to a client with Timeout.
+	HTTPClient *http.Client
+
+	// UserAgent is sent with each request. Defaults to "safedep-<Repo>-update-check".
+	UserAgent string
 }
 
 // UpdateResult contains the result of a version update check.
@@ -61,11 +74,16 @@ func NewChecker(config Config) (*Checker, error) {
 	if config.BaseURL == "" {
 		config.BaseURL = defaultBaseURL
 	}
+	if config.UserAgent == "" {
+		config.UserAgent = fmt.Sprintf("safedep-%s-update-check", config.Repo)
+	}
 
-	return &Checker{
-		config: config,
-		client: &http.Client{Timeout: config.Timeout},
-	}, nil
+	client := config.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: config.Timeout}
+	}
+
+	return &Checker{config: config, client: client}, nil
 }
 
 type githubRelease struct {
@@ -73,43 +91,74 @@ type githubRelease struct {
 	HTMLURL string `json:"html_url"`
 }
 
+// latestRelease is the answer of the GitHub API. notModified is true when the
+// server answered 304 to the etag, and then release is empty.
+type latestRelease struct {
+	release     githubRelease
+	etag        string
+	notModified bool
+}
+
 // Check synchronously checks if a newer version is available.
 func (c *Checker) Check(ctx context.Context, currentVersion string) (*UpdateResult, error) {
+	latest, err := c.fetchLatest(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return newUpdateResult(currentVersion, latest.release.TagName, latest.release.HTMLURL), nil
+}
+
+func (c *Checker) fetchLatest(ctx context.Context, etag string) (latestRelease, error) {
 	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest",
 		strings.TrimRight(c.config.BaseURL, "/"), c.config.Owner, c.config.Repo)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return latestRelease{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", c.config.UserAgent)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
+		return latestRelease{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotModified && etag != "" {
+		return latestRelease{etag: etag, notModified: true}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("github API returned status %d", resp.StatusCode)
+		return latestRelease{}, &statusError{code: resp.StatusCode}
 	}
 
 	var release githubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleaseBodySize)).Decode(&release); err != nil {
+		return latestRelease{}, err
 	}
+	return latestRelease{release: release, etag: resp.Header.Get("ETag")}, nil
+}
 
-	result := &UpdateResult{
-		LatestVersion:  release.TagName,
-		CurrentVersion: currentVersion,
-		ReleaseURL:     release.HTMLURL,
+// statusError is an answer from GitHub with a status other than 200. GitHub
+// answered, so a cache waits the full check interval before it asks again.
+type statusError struct {
+	code int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("github API returned status %d", e.code)
+}
+
+func newUpdateResult(currentVersion, latestVersion, releaseURL string) *UpdateResult {
+	return &UpdateResult{
+		UpdateAvailable: isNewer(currentVersion, latestVersion),
+		LatestVersion:   latestVersion,
+		CurrentVersion:  currentVersion,
+		ReleaseURL:      releaseURL,
 	}
-
-	if isNewer(currentVersion, release.TagName) {
-		result.UpdateAvailable = true
-	}
-
-	return result, nil
 }
 
 // CheckAsync performs a non-blocking update check. The result is sent on
@@ -128,7 +177,14 @@ func (c *Checker) CheckAsync(ctx context.Context, currentVersion string) <-chan 
 	return ch
 }
 
+// isNewer never offers an update to a development build. A Go pseudo-version
+// such as v0.0.0-20261128121441-99ac4dd872ab is valid semver and sorts below
+// every release, so without this check each build from source would see one.
 func isNewer(current, latest string) bool {
+	if isDevelopmentBuild(current) {
+		return false
+	}
+
 	current = normalize(current)
 	latest = normalize(latest)
 
@@ -137,6 +193,10 @@ func isNewer(current, latest string) bool {
 	}
 
 	return semver.Compare(latest, current) > 0
+}
+
+func isDevelopmentBuild(version string) bool {
+	return version == "" || version == "(devel)" || module.IsPseudoVersion(normalize(version))
 }
 
 func normalize(v string) string {

@@ -90,3 +90,60 @@ _ = refreshed
   overwritten. `RefreshIfStale` and `MarkNotified` return that error.
 - Each request sends `User-Agent: safedep-<repo>-update-check` unless `Config.UserAgent` is set.
   `Config.HTTPClient` replaces the default client, for a proxy or a test.
+
+## Upgrade command
+
+Package `updater/install` finds how the running binary was installed, and the command that
+upgrades it. The tool declares the channels that it publishes to. The package owns the rules for
+each platform.
+
+```go
+import "github.com/safedep/dry/updater/install"
+
+inst := install.Detect(install.Spec{
+	Binary:     "pmg",
+	Homebrew:   install.Homebrew{Cask: "safedep/tap/pmg"},
+	NPM:        install.NPM{Package: "@safedep/pmg"},
+	Go:         install.Go{Package: "github.com/safedep/pmg", Env: "CGO_ENABLED=0"},
+	Script:     install.Script{URL: "https://raw.githubusercontent.com/safedep/pmg/main/install.sh"},
+	Chocolatey: install.Chocolatey{Package: "pmg", Dir: "safedep/pmg"},
+})
+// inst.Method is "homebrew", "npm", "mise", "chocolatey", "go", "install-script" or empty.
+// inst.Command is empty when the command is not certain.
+```
+
+A wrong command installs a second copy and leaves the running binary old, so the notice never
+stops. `Detect` gives a command only when that command replaces the running binary:
+
+- `Binary` is required for the npm, Go and install script commands. A copy with another name,
+  such as `pmg-dev`, gets no command.
+- Homebrew: the binary is under `Caskroom/<cask>/` or `Cellar/<formula>/`, with the last segment of
+  the name that the spec gives.
+- mise: the binary is under `mise/installs/<tool>/`. mise has no single upgrade command, so the
+  method has no command. A binary that npm or go installed under a Node or Go runtime that mise
+  manages (`mise/installs/node/`, `mise/installs/go/`) falls through to the npm and Go rules.
+- npm: npm wrote the bin shim of a global install, `<prefix>/bin/<binary>` next to
+  `<prefix>/lib/node_modules/<package>/` on Unix, or `<prefix>\<binary>.cmd` next to
+  `<prefix>\node_modules\<package>\` on Windows. A copy from pnpm, bun, npx or a project dependency
+  gets the method and no command.
+- The npm command names the prefix of the running copy, `npm install -g --prefix '<prefix>'
+  <package>@latest`. The prefix that npm uses now can differ, for example after nvm changes the
+  Node version. The prefix is quoted for a POSIX shell, or for cmd and PowerShell on Windows. A
+  prefix with a character outside letters, digits, space and `._/:\@+~-` gets no command, because
+  a user or an agent runs the command.
+- Chocolatey: the binary is in `%ProgramFiles%\<Dir>` and Chocolatey has `lib\<Package>`. An MSI can
+  install to the same directory, so the directory alone is not proof.
+- Go: the binary is in the directory that `go install` writes to. That is `GOBIN`, else the bin
+  directory of the first `GOPATH` entry, else `~/go/bin`. `Detect` also reads `GOBIN` and `GOPATH`
+  from the file that `go env -w` writes, and the process environment wins, as for the `go` command.
+  `Go.Env` is left out on Windows, where a shell has no variable prefix. A `Go.Env` that sets
+  `GOBIN` or `GOPATH` gives no command, because the command would write to another directory.
+- Install script: the script follows the rule of the SafeDep `install.sh`. It installs into
+  `$HOME/.local/bin` when `PATH` has that exact entry, else into `/usr/local/bin`. `Detect` matches
+  the `PATH` entry literally, as the script does.
+- A directory that both `go install` and the script write to gives no method, because the channel
+  is a guess.
+
+`Detect` resolves symlinks of the binary and of each directory it compares, because Homebrew and
+mise link the binary from their own trees, and a home directory can be a symlink. A stat error
+counts as no proof. Windows paths ignore case.

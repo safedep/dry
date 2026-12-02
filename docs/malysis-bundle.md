@@ -69,3 +69,34 @@ release hit supplies the report ID when both scopes match.
 For a warm-cache local lookup benchmark with synthetic data, run
 `go test ./cloud/malysisbundle -run '^$' -bench BenchmarkLookupFile -benchmem`.
 Use `-args -bundle-bench-entries=N` to choose the number of entries.
+
+## Sync and local state
+
+`NewStore(dir)` opens and verifies the current base, if present, and keeps its reader.
+It starts no goroutine by default. For a long-running process, pass
+`WithReaderRefreshInterval(interval)` to poll the local state at an interval chosen by
+the caller. A successful poll swaps the reader for new lookups. A failed poll leaves the
+last good reader in service and retries at the next interval. A metadata-only update
+keeps the open handle. These polls make no network requests.
+
+Pass an authenticated `MalwareAnalysisServiceClient` to `store.Sync(ctx, client)`.
+Sync validates the digest and header of the held bytes before advertising their revision.
+A matching digest reuses the bytes. A different digest downloads the latest full base,
+including at the same revision. A lower revision cannot replace a verified newer one.
+Sync streams from the current signed HTTPS URL, checks its header, size, and SHA-256,
+and activates the verified file before returning. If the signed URL expires, Sync requests
+a fresh manifest once. It keeps URLs out of state and sends the API credential only on the RPC.
+`ErrNotEntitled` identifies a plan exclusion and `ErrUpgradeRequired` identifies an
+unsupported reader. Other RPC failures preserve their gRPC status.
+
+`State()` reports whether a reader is available, its published revision, and the time of
+the exported data. `Lookup` returns that same snapshot's state with the verdict. Compare
+`Generation` for equality when reusing a decision. This token is local to a Store and
+changes on first install, a new revision, and same-revision byte replacement or repair.
+Refreshing only the publication time preserves it. Call `Close` to stop and join polling
+and close the reader after pending lookups complete.
+
+Writers sharing a directory serialize through `sync.lock`. Data files use the lowercase
+hex SHA-256 as their names. Sync writes the file before replacing versioned `state.json`
+in the same directory. An interrupted sync can leave an unused file. A later successful
+sync reclaims it. A failed refresh preserves the last working reader.

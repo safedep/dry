@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -132,19 +133,14 @@ func readIndex(file io.ReaderAt, size int64) (fileIndex, error) {
 	if _, err := file.ReadAt(h[:], 0); err != nil {
 		return fileIndex{}, err
 	}
-	if string(h[:8]) != magic || order.Uint16(h[8:]) != FormatVersion ||
-		order.Uint16(h[12:]) != contentKind || order.Uint16(h[14:]) != KeyVersion {
-		return fileIndex{}, errors.New("unsupported header, content kind or key version")
+	index, expected, err := decodeHeader(h)
+	if err != nil {
+		return fileIndex{}, err
 	}
-	index := fileIndex{
-		file: file, fanoutStart: int64(order.Uint16(h[10:])),
-		stride: int64(order.Uint32(h[16:])), count: order.Uint32(h[20:]),
-	}
-	dataSize := size - index.fanoutStart - fanoutSize
-	if index.fanoutStart < headerSize || index.stride < entrySize || dataSize < 0 ||
-		dataSize/index.stride != int64(index.count) || dataSize%index.stride != 0 {
+	if size != expected {
 		return fileIndex{}, errors.New("invalid file dimensions")
 	}
+	index.file = file
 	index.fanout = io.NewSectionReader(file, index.fanoutStart, fanoutSize)
 	var last [4]byte
 	if _, err := index.fanout.ReadAt(last[:], fanoutSize-4); err != nil {
@@ -154,6 +150,21 @@ func readIndex(file io.ReaderAt, size int64) (fileIndex, error) {
 		return fileIndex{}, errors.New("fanout count differs from entry count")
 	}
 	return index, nil
+}
+
+// decodeHeader checks the layout once for both random-access reads and
+// streamed downloads. It rejects dimensions that cannot fit an int64 offset.
+func decodeHeader(h [headerSize]byte) (fileIndex, int64, error) {
+	if string(h[:8]) != magic || order.Uint16(h[8:]) != FormatVersion ||
+		order.Uint16(h[12:]) != contentKind || order.Uint16(h[14:]) != KeyVersion {
+		return fileIndex{}, 0, errors.New("unsupported header, content kind or key version")
+	}
+	index := fileIndex{fanoutStart: int64(order.Uint16(h[10:])), stride: int64(order.Uint32(h[16:])), count: order.Uint32(h[20:])}
+	start := index.fanoutStart + fanoutSize
+	if index.fanoutStart < headerSize || index.stride < entrySize || int64(index.count) > (math.MaxInt64-start)/index.stride {
+		return fileIndex{}, 0, errors.New("invalid file dimensions")
+	}
+	return index, start + int64(index.count)*index.stride, nil
 }
 
 func (r *Reader) lookup(id pb.PackageVersion) (ulid.ULID, bool, error) {

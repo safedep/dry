@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/safedep/dry/cloud/internal/cachefile"
 	"github.com/safedep/dry/log"
 )
 
@@ -397,41 +398,11 @@ func (s *Store) writeFileAtomic(name string, data []byte) (err error) {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	if err = renameReplace(tmpPath, filepath.Join(s.dir, name)); err != nil {
+	if err = cachefile.RenameReplace(tmpPath, filepath.Join(s.dir, name)); err != nil {
 		return err
 	}
-	syncDir(s.dir)
-	return nil
-}
-
-// renameReplace renames from to to and replaces to. On Windows a reader that
-// holds to open makes the rename fail for a short time, so it tries again.
-func renameReplace(from, to string) error {
-	err := os.Rename(from, to)
-	if err == nil || runtime.GOOS != "windows" {
-		return err
-	}
-	for i := 1; i <= 5 && err != nil; i++ {
-		time.Sleep(time.Duration(i) * 20 * time.Millisecond)
-		err = os.Rename(from, to)
-	}
-	return err
-}
-
-// syncDir makes a rename in dir durable. Windows cannot sync a folder. A
-// failure does not undo the rename, and Load falls back to the previous file
-// when the current file is lost, so a failure is only logged.
-func syncDir(dir string) {
-	if runtime.GOOS == "windows" {
-		return
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		log.Warnf("configsync: cannot open cache folder to sync it: %v", err)
-		return
-	}
-	defer func() { _ = d.Close() }()
-	if err := d.Sync(); err != nil {
+	if err = cachefile.SyncDir(s.dir); err != nil {
 		log.Warnf("configsync: cannot sync cache folder: %v", err)
 	}
+	return nil
 }

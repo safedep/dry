@@ -2,10 +2,10 @@ al.essio.dev/pkg/shellescape v1.5.1 h1:86HrALUujYS/h+GtqoB26SBEdkWfmMI6FubjXlsXy
 al.essio.dev/pkg/shellescape v1.5.1/go.mod h1:6sIqp7X2P6mThCQ7twERpZTuigpr6KbZWtls1U8I890=
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260415201107-50325440f8f2.1 h1:y8A3AKdnK80frQccyJxFQcHJ9yZlcuoixzHhEsnpEfw=
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260415201107-50325440f8f2.1/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
-buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261129114609-f023fb151e78.1 h1:Vm+SU67Z6Nc9WaNLoYh3FEPqcaXzdKNzqrsaRHhUWx8=
-buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261129114609-f023fb151e78.1/go.mod h1:vvTWbjzCRTM6wRlgWaq8gFoYR/pMzgxi+3Dzuau9eiI=
-buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261129114609-f023fb151e78.2 h1:UUnMuBBfWZwmxT8kVzCotRqVOs44lVbgUHmx57qSnjw=
-buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261129114609-f023fb151e78.2/go.mod h1:LfbopTmazyAppwhYT2vdRDLDH8ZTm4QNbp9yFjGRbHs=
+buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261201075659-77a3c45e1b0c.1 h1:72Wrg/TnvhrlbAIsn7YF8ATLqdTkxqKc9GL+E6tWulA=
+buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261201075659-77a3c45e1b0c.1/go.mod h1:/no4WTZ/ntj4ihz3lyv+1+p1be6C+9v+cq2HPnyRUfQ=
+buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261201075659-77a3c45e1b0c.2 h1:GHQca8ism040uPk4aObXscWORjc07IzXYoPu+aZWLmE=
+buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261201075659-77a3c45e1b0c.2/go.mod h1:LfbopTmazyAppwhYT2vdRDLDH8ZTm4QNbp9yFjGRbHs=
 buf.build/go/protovalidate v1.2.0 h1:DQVrUWkmGTBij+kOYv/x2LLxwcLaGKMdzShj1/6/3H0=
 buf.build/go/protovalidate v1.2.0/go.mod h1:7rYiQEhqvAipoazpVNBBH2S2f8bjG4huMVy1V2Yofn4=
 cel.dev/expr v0.25.2 h1:K6j46C81hXtZQfuX60cVWQFBJahKSE2gfRbNuvr5bFs=
@@ -323,6 +323,8 @@ github.com/goccy/go-yaml v1.19.2/go.mod h1:XBurs7gK8ATbW4ZPGKgcbrY1Br56PdM69F7Lk
 github.com/godbus/dbus/v5 v5.0.4/go.mod h1:xhWf0FNVPg57R7Z0UbKHbJfkEywrmjJnf7w5xrFpKfA=
 github.com/godbus/dbus/v5 v5.1.0 h1:4KLkAxT3aOY8Li4FRJe/KvhoNFFxo0m6fNuFUO8QJUk=
 github.com/godbus/dbus/v5 v5.1.0/go.mod h1:xhWf0FNVPg57R7Z0UbKHbJfkEywrmjJnf7w5xrFpKfA=
+github.com/gofrs/flock v0.13.1 h1:jjREztyBeSKBZYAC+mgc1laB+xsgy4kYMf3FbKF2UBo=
+github.com/gofrs/flock v0.13.1/go.mod h1:sf4BFiHwnvgxa25DlQoDqXQnwRMEOwqxRq37P6MzzmE=
 github.com/gofrs/uuid v3.2.0+incompatible/go.mod h1:b2aQJv3Z4Fp6yNu3cdSllBxTCLRxnplIgP/c0N/04lM=
 github.com/gogo/protobuf v1.1.1/go.mod h1:r8qH/GZQm5c6nD/R0oafs1akxWv10x8SbQlK7atdtwQ=
 github.com/gogo/protobuf v1.3.2 h1:Ov1cvc58UF3b5XjBnZv7+opcTcQFZebYjWzi34vdm4Q=

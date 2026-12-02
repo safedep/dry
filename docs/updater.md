@@ -136,7 +136,8 @@ stops. `Detect` gives a command only when that command replaces the running bina
 - Go: the binary is in the directory that `go install` writes to. That is `GOBIN`, else the bin
   directory of the first `GOPATH` entry, else `~/go/bin`. `Detect` also reads `GOBIN` and `GOPATH`
   from the file that `go env -w` writes, and the process environment wins, as for the `go` command.
-  `Go.Env` is left out on Windows, where a shell has no variable prefix.
+  `Go.Env` is left out on Windows, where a shell has no variable prefix. A `Go.Env` that sets
+  `GOBIN` or `GOPATH` gives no command, because the command would write to another directory.
 - Install script: the script follows the rule of the SafeDep `install.sh`. It installs into
   `$HOME/.local/bin` when `PATH` has that exact entry, else into `/usr/local/bin`. `Detect` matches
   the `PATH` entry literally, as the script does.

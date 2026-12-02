@@ -151,7 +151,7 @@ func detect(spec Spec, h host) Install {
 		return Install{Method: MethodHomebrew, Command: "brew upgrade " + spec.Homebrew.Formula}
 	case isMiseTool(exe):
 		return Install{Method: MethodMise}
-	case spec.NPM.Package != "" && strings.Contains(exe, "/node_modules/"+spec.NPM.Package):
+	case spec.NPM.Package != "" && h.contains(exe, "/node_modules/"+spec.NPM.Package):
 		return npmInstall(spec, h, exe, named)
 	case isChocolatey(spec.Chocolatey, h, dir):
 		return Install{Method: MethodChocolatey, Command: "choco upgrade " + spec.Chocolatey.Package}
@@ -163,6 +163,9 @@ func detect(spec Spec, h host) Install {
 	case goDir && scriptDir:
 		// Both commands write to this directory, so the channel is a guess.
 		return Install{}
+	case goDir && setsGoDir(spec.Go.Env):
+		// The command would write to the directory that Env names.
+		return Install{Method: MethodGo}
 	case goDir:
 		return goInstall(spec.Go, h.windows)
 	case scriptDir:
@@ -204,7 +207,7 @@ func npmInstall(spec Spec, h host, exe string, named bool) Install {
 	if h.windows {
 		root, shim = "/node_modules/", "/"+spec.Binary+".cmd"
 	}
-	prefix, _, ok := strings.Cut(exe, root+spec.NPM.Package+"/")
+	prefix, ok := h.before(exe, root+spec.NPM.Package+"/")
 	if !ok || !h.exists(filepath.FromSlash(prefix+shim)) {
 		return none
 	}
@@ -243,8 +246,17 @@ func isChocolatey(spec Chocolatey, h host, dir string) bool {
 	if root == "" || programFiles == "" {
 		return false
 	}
-	return strings.EqualFold(dir, slashPath(programFiles)+"/"+slashPath(spec.Dir)) &&
+	return h.sameDir(dir, slashPath(programFiles)+"/"+slashPath(spec.Dir)) &&
 		h.exists(filepath.Join(root, "lib", spec.Package))
+}
+
+func setsGoDir(env string) bool {
+	for _, field := range strings.Fields(env) {
+		if strings.HasPrefix(field, "GOBIN=") || strings.HasPrefix(field, "GOPATH=") {
+			return true
+		}
+	}
+	return false
 }
 
 func goInstall(spec Go, windows bool) Install {
@@ -296,6 +308,24 @@ func (h host) sameDir(dir, candidate string) bool {
 		}
 	}
 	return false
+}
+
+// contains and before match a path part, ignoring case on Windows. before
+// returns the original text before the part.
+func (h host) contains(s, part string) bool {
+	_, ok := h.before(s, part)
+	return ok
+}
+
+func (h host) before(s, part string) (string, bool) {
+	i := strings.Index(s, part)
+	if h.windows {
+		i = strings.Index(strings.ToLower(s), strings.ToLower(part))
+	}
+	if i < 0 {
+		return "", false
+	}
+	return s[:i], true
 }
 
 func (h host) sameName(file, binary string) bool {

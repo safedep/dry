@@ -122,6 +122,13 @@ func TestDetect(t *testing.T) {
 			want:       Install{Method: MethodNPM, Command: npmCommand(`"C:\Program Files\nodejs"`)},
 		},
 		{
+			name:       "npm global root on windows ignores case",
+			executable: `C:\Users\dev\AppData\Roaming\npm\NODE_MODULES\@safedep\pmg\node_modules\@safedep\pmg-win32-x64\bin\pmg.exe`,
+			windows:    true,
+			exists:     []string{filepath.FromSlash("C:/Users/dev/AppData/Roaming/npm/pmg.cmd")},
+			want:       Install{Method: MethodNPM, Command: npmCommand(`"C:\Users\dev\AppData\Roaming\npm"`)},
+		},
+		{
 			name:       "a renamed binary in the global package has no command",
 			executable: "/usr/lib/node_modules/@safedep/pmg/node_modules/@safedep/pmg-linux-x64/bin/pmg-dev",
 			exists:     []string{filepath.FromSlash("/usr/bin/pmg")},
@@ -250,6 +257,21 @@ func TestDetect(t *testing.T) {
 			executable: "/home/dev/.local/bin/pmg",
 			env:        map[string]string{"GOBIN": "/home/dev/.local/bin", "PATH": localBinPath},
 			want:       Install{},
+		},
+		{
+			name:       "a Go env that sets GOBIN has no command",
+			spec:       Spec{Binary: "pmg", Go: Go{Package: "github.com/safedep/pmg", Env: "CGO_ENABLED=0 GOBIN=/opt/other"}},
+			executable: "/home/dev/go/bin/pmg",
+			want:       Install{Method: MethodGo},
+		},
+		{
+			name:       "chocolatey through a junction of Program Files",
+			executable: `D:\Apps\SafeDep\pmg\pmg.exe`,
+			windows:    true,
+			env:        map[string]string{"ChocolateyInstall": chocoRoot, "ProgramFiles": programFiles},
+			exists:     []string{chocoPackage},
+			resolve:    map[string]string{"C:/Program Files/safedep/pmg": "D:/Apps/SafeDep/pmg"},
+			want:       Install{Method: MethodChocolatey, Command: "choco upgrade pmg"},
 		},
 		{
 			name:       "go install in GOBIN",

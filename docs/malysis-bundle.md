@@ -125,3 +125,47 @@ time, one can observe a directory before its creator finishes that flush. A host
 loss in that interval can lose the first cache. Provision the cache root before starting
 concurrent publishers when the first publication must survive that case. Later
 publications use the existing cache and the usual atomic file and state replacements.
+
+## Delta packs
+
+A delta pack carries the ordered changes for one bundle format, content kind, and key
+version. It has its own binary format version. The manifest always identifies the newest
+complete base. Its optional pack descriptor gives the starting revision, the pack SHA-256,
+and a signed download URL. This section describes the codec used by exporters and clients.
+
+For the first publication, or when previous history is unavailable, create an empty pack
+with `NewDeltaPack(revision, baseSHA256)`. For each changed base, call
+`pack.Append(nextRevision, exportStartedAt, previousBase, nextBase)`. Both inputs are
+complete files in the canonical layout emitted by `Writer`. Append scans the sorted files
+and records additions, analysis-ID replacements, and withdrawals. It checks the previous
+base digest before extending the pack. An unchanged publication reuses the previous pack.
+Call `pack.TrimBefore(cutoff)` with the exporter’s retention cutoff (seven days by default),
+then `pack.Write(dst)`. The cutoff uses the same millisecond precision as the recorded
+start times. The exporter publishes the resulting pack digest and `pack.FromRevision()`.
+
+On download, stage the pack and verify its SHA-256 against the descriptor before calling
+`ReadDeltaPack`. The decoder keeps the actual changes in memory. Compare
+`pack.FromRevision()` and `pack.Revision()` with the manifest's starting and target revisions.
+For a covered revision, call `pack.Apply(dst, heldRevision, heldFile, manifestBaseSHA256)`
+with an immutable `io.ReaderAt` source and a separate temporary destination. Apply counts the
+result and verifies the held file on the first pass, then streams the canonical full file
+and checks its digest on the second. It uses memory for the fanout tables and changed keys.
+Publish the destination only after success. A client with unusable history, an unsupported
+layout, or a failed verification discards the temporary output and uses the full base.
+
+### Delta format version 1
+
+All integers use big-endian order. Each fixed-size header below lists fields in wire order.
+
+| Record | Fields |
+| --- | --- |
+| Pack header (64 bytes) | Magic `SDEPDELT` (8 bytes), pack version, base format, content kind and key version (four uint16s), starting revision (uint64), starting base SHA-256 (32 bytes), step count (uint64) |
+| Step header (56 bytes) | Revision (uint64), export start in Unix milliseconds (int64), full base SHA-256 at this revision (32 bytes), operation count (uint64) |
+| Set (49 bytes) | Tag 1 (one byte), canonical key (32 bytes), analysis ULID (16 bytes) |
+| Remove (33 bytes) | Tag 2 (one byte), canonical key (32 bytes) |
+
+A pack starts at a positive revision and contains zero or more consecutive steps.
+Each step has at least one operation. Operations are strictly ordered by key within a
+step. A set replaces the current value and a removal drops the key if present. The
+last operation for a key across the applied steps determines its final value. Readers
+reject unknown tags, truncated records, duplicate or unordered keys, and trailing bytes.

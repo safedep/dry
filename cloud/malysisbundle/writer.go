@@ -55,29 +55,15 @@ func (w *Writer) Write(dst io.Writer) error {
 		return errors.New("too many entries for the Malysis bundle format")
 	}
 	keys := make([][sha256.Size]byte, 0, len(w.entries))
+	var buckets [1 << 16]uint32
 	for key := range w.entries {
+		buckets[order.Uint16(key[:2])]++
 		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
 
-	index := make([]byte, headerSize+fanoutSize)
-	copy(index, magic)
-	order.PutUint16(index[8:], FormatVersion)
-	order.PutUint16(index[10:], headerSize)
-	order.PutUint16(index[12:], contentKind)
-	order.PutUint16(index[14:], KeyVersion)
-	order.PutUint32(index[16:], entrySize)
-	order.PutUint32(index[20:], uint32(len(keys)))
-	cursor := 0
-	for bucket := range 1 << 16 {
-		for cursor < len(keys) && int(order.Uint16(keys[cursor][:2])) == bucket {
-			cursor++
-		}
-		order.PutUint32(index[headerSize+bucket*4:], uint32(cursor))
-	}
-
 	out := bufio.NewWriter(dst)
-	if _, err := out.Write(index); err != nil {
+	if err := writeBaseIndex(out, &buckets); err != nil {
 		return err
 	}
 	for _, key := range keys {
@@ -90,4 +76,22 @@ func (w *Writer) Write(dst io.Writer) error {
 		}
 	}
 	return out.Flush()
+}
+
+func writeBaseIndex(out io.Writer, buckets *[1 << 16]uint32) error {
+	index := make([]byte, headerSize+fanoutSize)
+	copy(index, magic)
+	order.PutUint16(index[8:], FormatVersion)
+	order.PutUint16(index[10:], headerSize)
+	order.PutUint16(index[12:], contentKind)
+	order.PutUint16(index[14:], KeyVersion)
+	order.PutUint32(index[16:], entrySize)
+	var end uint32
+	for bucket, n := range buckets {
+		end += n
+		order.PutUint32(index[headerSize+bucket*4:], end)
+	}
+	order.PutUint32(index[20:], end)
+	_, err := out.Write(index)
+	return err
 }

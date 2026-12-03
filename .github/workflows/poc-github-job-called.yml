@@ -1,0 +1,29 @@
+name: poc-github-job-called
+on:
+  workflow_call:
+    inputs:
+      caller:
+        type: string
+        required: true
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  called_job:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        entry: [a, b]
+    steps:
+      - name: probe
+        env:
+          CALLER: ${{ inputs.caller }}
+          CTX_JOB: ${{ github.job }}
+          MATRIX_ENTRY: ${{ matrix.entry }}
+        run: |
+          echo "caller_input=$CALLER matrix=$MATRIX_ENTRY"
+          echo "GITHUB_JOB=$GITHUB_JOB"
+          echo "github.job=$CTX_JOB"
+          echo "GITHUB_WORKFLOW_REF=$GITHUB_WORKFLOW_REF"
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=poc.invalid" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "$tok" | cut -d. -f2 | python3 -c 'import sys,base64,json;p=sys.stdin.read().strip();p+="="*(-len(p)%4);c=json.loads(base64.urlsafe_b64decode(p));print(json.dumps({k:c.get(k) for k in ["workflow","workflow_ref","job_workflow_ref","check_run_id","run_id","run_attempt","ref","event_name"]},indent=1))'

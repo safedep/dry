@@ -91,17 +91,26 @@ Missing state on an empty cache is normal. A metadata-only update keeps the open
 
 Pass an authenticated `MalwareAnalysisServiceClient` to `store.Sync(ctx, client)`.
 Sync validates the digest and header of the held bytes before advertising their revision.
-A matching digest reuses the bytes. A different digest downloads the latest full base,
-including at the same revision. A lower revision cannot replace a verified newer one.
-Sync streams from the current signed HTTPS URL, checks its header, size, and SHA-256,
-and activates the verified file before returning. The full base download limit defaults
+A matching base digest reuses the bytes. For a newer revision with a changed digest,
+Sync downloads the optional delta pack when its window covers the verified held revision.
+It authenticates the downloaded pack against its SHA-256 before decoding it, checks both
+revision endpoints, then reconstructs the base in a separate temporary file. Only bytes
+matching the manifest's full-base SHA-256 can be published. A fresh install, same-revision
+repair, or update outside the window downloads the full base directly. If the pack is
+unavailable, unsupported, or fails verification, Sync tries the full base. If that fails
+too, the old reader and state stay available. A lower revision cannot replace a verified
+newer one.
+
+The full base download checks the header, size, and SHA-256. Its size limit defaults
 to 1 GiB. Pass `WithMaxBaseDownloadBytes(n)` to set another positive limit in bytes.
-Sync rejects a header declaring a larger file before writing any bundle bytes.
-The caller’s deadline applies to the lock wait, manifest requests, and download, including
-a retry. If the caller supplies no deadline, Sync sets one 30 minutes from the start.
+Sync rejects a full-base download whose header declares a larger file before writing any
+bundle bytes. This option applies only to full-base downloads. The caller’s deadline
+covers the lock wait, manifest requests, object downloads, and delta reconstruction,
+including a retry. If the caller supplies no deadline, Sync sets one 30 minutes from the start.
 Transport failures report the destination host and available DNS,
-connection or TLS diagnostics without recording the signed URL. If the signed URL expires, Sync requests
-a fresh manifest once. It keeps URLs out of state and sends the API credential only on the RPC.
+connection or TLS diagnostics without recording the signed URL. If a base or pack URL
+expires, Sync requests a fresh manifest once. A second expired pack URL falls back to
+the base from the refreshed manifest. It keeps URLs out of state and sends the API credential only on the RPC.
 `ErrNotEntitled` identifies a plan exclusion and `ErrUpgradeRequired` identifies an
 unsupported reader. Other RPC failures preserve their gRPC status.
 

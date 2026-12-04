@@ -3,6 +3,7 @@ package malysisbundle
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -94,6 +95,12 @@ func (s *baseScan) compareKey(other *baseScan) int {
 // file must remain immutable during both passes. Each pass reads from offset
 // zero independently of any concurrent lookups or other readers.
 func (p *DeltaPack) Apply(dst io.Writer, revision uint64, held io.ReaderAt, target [sha256.Size]byte) error {
+	return p.apply(context.Background(), dst, revision, held, target)
+}
+
+// The Store supplies its Sync context so an addition-only pack can stop even
+// after the held input is exhausted. Direct codec callers use Apply above.
+func (p *DeltaPack) apply(ctx context.Context, dst io.Writer, revision uint64, held io.ReaderAt, target [sha256.Size]byte) error {
 	if p.from == 0 || revision < p.from || revision >= p.Revision() {
 		return errors.New("held revision is outside the delta update window")
 	}
@@ -104,11 +111,17 @@ func (p *DeltaPack) Apply(dst io.Writer, revision uint64, held io.ReaderAt, targ
 	latest := make(map[[sha256.Size]byte]deltaChange)
 	for _, step := range p.steps[revision-p.from:] {
 		for _, change := range step.changes {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			latest[[sha256.Size]byte(change.entry[:sha256.Size])] = change
 		}
 	}
 	changes := make([]deltaChange, 0, len(latest))
 	for _, change := range latest {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		changes = append(changes, change)
 	}
 	slices.SortFunc(changes, func(a, b deltaChange) int {
@@ -121,7 +134,7 @@ func (p *DeltaPack) Apply(dst io.Writer, revision uint64, held io.ReaderAt, targ
 	var count uint64
 	heldHash := sha256.New()
 	heldBytes := io.NewSectionReader(held, 0, math.MaxInt64)
-	err := mergeBase(io.TeeReader(heldBytes, heldHash), changes, func(entry []byte) error {
+	err := mergeBase(ctx, io.TeeReader(heldBytes, heldHash), changes, func(entry []byte) error {
 		count++
 		if count > math.MaxUint32 {
 			return errors.New("too many entries for the Malysis bundle format")
@@ -141,7 +154,7 @@ func (p *DeltaPack) Apply(dst io.Writer, revision uint64, held io.ReaderAt, targ
 	if err := writeBaseIndex(w, &buckets); err != nil {
 		return err
 	}
-	if err := mergeBase(io.NewSectionReader(held, 0, math.MaxInt64), changes, func(entry []byte) error {
+	if err := mergeBase(ctx, io.NewSectionReader(held, 0, math.MaxInt64), changes, func(entry []byte) error {
 		_, err := w.Write(entry)
 		return err
 	}); err != nil {
@@ -156,12 +169,18 @@ func (p *DeltaPack) Apply(dst io.Writer, revision uint64, held io.ReaderAt, targ
 	return nil
 }
 
-func mergeBase(held io.Reader, changes []deltaChange, emit func([]byte) error) error {
+func mergeBase(ctx context.Context, held io.Reader, changes []deltaChange, emit func([]byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	source, err := scanBase(held)
 	if err != nil {
 		return err
 	}
 	for source.err == nil && (source.ok || len(changes) != 0) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(changes) == 0 || (source.ok && bytes.Compare(source.entry[:sha256.Size], changes[0].entry[:sha256.Size]) < 0) {
 			if err := emit(source.entry[:]); err != nil {
 				return err

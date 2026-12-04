@@ -3,8 +3,8 @@ module github.com/safedep/dry
 go 1.26.0
 
 require (
-	buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261201075659-77a3c45e1b0c.1
-	buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261201075659-77a3c45e1b0c.2
+	buf.build/gen/go/safedep/api/grpc/go v1.6.2-20261203173149-26194e0fad2d.1
+	buf.build/gen/go/safedep/api/protocolbuffers/go v1.36.12-20261203173149-26194e0fad2d.2
 	buf.build/go/protovalidate v1.2.0
 	cloud.google.com/go/auth v0.18.2
 	cloud.google.com/go/profiler v0.4.3

@@ -122,6 +122,9 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 		}
 	}
 
+	// If a fallback base URL expires, keep using the full base on the retry.
+	// A refreshed manifest still supplies its own revision and digest.
+	useDelta := true
 	for attempt := 0; ; attempt++ {
 		response, err := client.GetMaliciousPackageBundleManifest(ctx, req)
 		if err != nil {
@@ -139,20 +142,36 @@ func (s *Store) Sync(ctx context.Context, client ManifestClient) (result SyncRes
 			return result, errors.New("refusing older manifest than the active reader")
 		}
 
-		var replacement *Reader
-		downloaded := held == nil || disk.Digest != next.Digest
-		if downloaded {
-			replacement, err = s.download(ctx, manifest.GetBase().GetDownloadUrl(), next.Digest)
-			if attempt == 0 && errors.Is(err, errExpiredURL) {
-				continue
-			}
-			if err != nil {
-				return result, err
-			}
-		} else {
-			replacement, held = held, nil
+		if held != nil && disk.Digest == next.Digest {
+			reuse := held
+			held = nil // publish takes ownership of the verified handle
+			return s.publish(ctx, next, reuse, false)
 		}
-		return s.publish(ctx, next, replacement, downloaded)
+
+		delta := manifest.GetDeltaPack()
+		if useDelta && held != nil && delta.GetFromRevision() > 0 && delta.GetFromRevision() <= disk.Revision &&
+			disk.Revision < next.Revision && len(delta.GetSha256()) == sha256.Size {
+			reader, err := s.reconstruct(ctx, manifest, disk.Revision, held)
+			switch {
+			case err == nil:
+				return s.publish(ctx, next, reader, true)
+			case ctx.Err() != nil:
+				return result, ctx.Err()
+			case attempt == 0 && errors.Is(err, errExpiredURL):
+				continue
+			default:
+				log.Warnf("cannot apply Malysis bundle delta for revision %d; downloading the full base: %v", next.Revision, err)
+			}
+		}
+		useDelta = false
+		reader, err := s.download(ctx, manifest.GetBase().GetDownloadUrl(), next.Digest)
+		if attempt == 0 && errors.Is(err, errExpiredURL) {
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		return s.publish(ctx, next, reader, true)
 	}
 }
 
@@ -177,10 +196,10 @@ func finishSync(primary *error, operation string, cleanup error) {
 	log.Warnf("Malysis bundle published; %s: %v", operation, cleanup)
 }
 
-func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, downloaded bool) (_ SyncResult, err error) {
+func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, staged bool) (_ SyncResult, err error) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	if downloaded {
+	if staged {
 		tempName := reader.file.Name()
 		defer func() { _ = os.Remove(tempName) }()
 	}
@@ -194,12 +213,12 @@ func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, dow
 	if err != nil {
 		return SyncResult{}, errors.Join(err, reader.Close())
 	}
-	if !downloaded && s.disk.Digest == next.Digest && sameObject(s.reader, info) {
+	if !staged && s.disk.Digest == next.Digest && sameObject(s.reader, info) {
 		redundant := reader
 		defer func() { finishSync(&err, "closing duplicate bundle reader", redundant.Close()) }()
 		reader = nil
 	}
-	if downloaded {
+	if staged {
 		if err := replaceDurably(reader.file.Name(), filepath.Join(s.dir, next.Digest)); err != nil {
 			return SyncResult{}, errors.Join(err, reader.Close())
 		}
@@ -219,28 +238,52 @@ func (s *Store) publish(ctx context.Context, next diskState, reader *Reader, dow
 
 var errExpiredURL = errors.New("signed Malysis bundle URL rejected")
 
-func (s *Store) download(ctx context.Context, address, digest string) (*Reader, error) {
+// fetchObject downloads a signed manifest object without sending RPC credentials
+// or following redirects. Transport errors never include the signed URL.
+func (s *Store) fetchObject(ctx context.Context, address string, consume func(io.Reader, int64) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	u, err := url.Parse(address)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return nil, errors.New("invalid signed HTTPS download URL")
+		return errors.New("invalid signed HTTPS download URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil, errors.New("invalid signed HTTPS download request")
+		return errors.New("invalid signed HTTPS download request")
 	}
-	// Never send the RPC credentials, follow redirects, or put the signed URL
-	// into a returned error. The manifest service can issue a fresh URL.
 	response, err := s.transport.RoundTrip(req)
 	if err != nil {
-		return nil, downloadFailure(ctx, u.Hostname(), err)
+		return downloadFailure(ctx, u.Hostname(), err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusGone {
-		return nil, fmt.Errorf("%w: HTTP %d from %q", errExpiredURL, response.StatusCode, u.Hostname())
+		return fmt.Errorf("%w: HTTP %d from %q", errExpiredURL, response.StatusCode, u.Hostname())
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected HTTP %d from Malysis bundle download", response.StatusCode)
+		return fmt.Errorf("unexpected HTTP %d from Malysis bundle download", response.StatusCode)
 	}
+	return consume(downloadBody{ctx, u.Hostname(), response.Body}, response.ContentLength)
+}
+
+func (s *Store) download(ctx context.Context, address, digest string) (*Reader, error) {
+	return s.stageBase(func(dst io.Writer) error {
+		return s.fetchObject(ctx, address, func(body io.Reader, length int64) error {
+			h := sha256.New()
+			if err := copyBase(io.MultiWriter(dst, h), body, length, s.maxBaseDownloadBytes); err != nil {
+				return err
+			}
+			if hex.EncodeToString(h.Sum(nil)) != digest {
+				return errors.New("downloaded Malysis bundle SHA-256 mismatch")
+			}
+			return nil
+		})
+	})
+}
+
+// stageBase prepares a separate, flushed file. Only publish can replace the
+// active bundle or its state, regardless of how the new bytes were produced.
+func (s *Store) stageBase(write func(io.Writer) error) (*Reader, error) {
 	tmp, err := os.CreateTemp(s.dir, ".bundle-*")
 	if err != nil {
 		return nil, err
@@ -251,11 +294,7 @@ func (s *Store) download(ctx context.Context, address, digest string) (*Reader, 
 			_ = os.Remove(tmp.Name())
 		}
 	}()
-	h := sha256.New()
-	if err = copyBase(io.MultiWriter(tmp, h), downloadBody{ctx, u.Hostname(), response.Body}, response.ContentLength, s.maxBaseDownloadBytes); err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
-		err = errors.New("downloaded Malysis bundle SHA-256 mismatch")
-	}
-	if err == nil {
+	if err = write(tmp); err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {

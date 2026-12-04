@@ -88,6 +88,9 @@ type downloadBody struct {
 }
 
 func (b downloadBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
 	n, err := b.body.Read(p)
 	if err == nil || err == io.EOF {
 		return n, err

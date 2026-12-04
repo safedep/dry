@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	malysisv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/malysis/v1"
@@ -228,6 +229,64 @@ func TestSyncFallsBackFromUnusableDelta(t *testing.T) {
 			assertVerdict(t, s, tc.target, 2)
 			assert.NotContains(t, logs.String(), "pack-secret")
 			assert.NotContains(t, logs.String(), "base-secret")
+		})
+	}
+}
+
+type countingBody struct {
+	size int64
+	read *int64
+}
+
+func (b countingBody) Read(p []byte) (int, error) {
+	if b.size <= *b.read {
+		return 0, io.EOF
+	}
+	n := min(int64(len(p)), b.size-*b.read)
+	clear(p[:n])
+	*b.read += n
+	return int(n), nil
+}
+
+func TestSyncLimitsDeltaPackToHeldBaseSize(t *testing.T) {
+	one, two := verdictFile(t, 1), verdictFile(t, 2)
+	held := int64(len(one))
+	cases := []struct {
+		name          string
+		size, maxRead int64
+		chunked       bool
+	}{
+		{name: "declared length above the held base", size: 4 * held, maxRead: 0},
+		{name: "chunked body above the held base", size: 4 * held, maxRead: held + 1, chunked: true},
+		{name: "chunked body of the held base size", size: held, maxRead: held, chunked: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			defer log.SwapGlobalForTest(&logs)()
+			dir := t.TempDir()
+			installBase(t, dir, 1, one)
+			var packRead int64
+			var paths []string
+			s := newTestStore(t, dir, WithDownloadTransport(downloadFunc(func(r *http.Request) (*http.Response, error) {
+				paths = append(paths, r.URL.Path)
+				if r.URL.Path == "/base" {
+					return response(200, two), nil
+				}
+				resp := &http.Response{StatusCode: 200, ContentLength: tc.size, Body: io.NopCloser(countingBody{tc.size, &packRead})}
+				if tc.chunked {
+					resp.ContentLength = -1
+				}
+				return resp, nil
+			})))
+			_, err := s.Sync(t.Context(), manifestFunc(func(context.Context, *malysisv1.GetMaliciousPackageBundleManifestRequest) (*malysisv1.GetMaliciousPackageBundleManifestResponse, error) {
+				return withDelta(two, []byte("pack"), 1, 2), nil
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"/pack", "/base"}, paths)
+			assert.Equal(t, tc.maxRead, packRead)
+			assert.Equal(t, tc.size > held, strings.Contains(logs.String(), "exceeds the held Malysis base size"))
+			assertVerdict(t, s, 2, 2)
 		})
 	}
 }

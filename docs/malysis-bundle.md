@@ -104,7 +104,9 @@ newer one.
 The full base download checks the header, size, and SHA-256. Its size limit defaults
 to 1 GiB. Pass `WithMaxBaseDownloadBytes(n)` to set another positive limit in bytes.
 Sync rejects a full-base download whose header declares a larger file before writing any
-bundle bytes. This option applies only to full-base downloads. The caller’s deadline
+bundle bytes. This option applies only to full-base downloads. Sync stops a delta pack
+download that is larger than the held base, because such a pack costs more than the full
+base. Sync then downloads the full base. The caller’s deadline
 covers the lock wait, manifest requests, object downloads, and delta reconstruction,
 including a retry. If the caller supplies no deadline, Sync sets one 30 minutes from the start.
 Transport failures report the destination host and available DNS,

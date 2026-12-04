@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -13,7 +14,11 @@ import (
 
 func (s *Store) reconstruct(ctx context.Context, m *malysisv1.MaliciousPackageBundleManifest, heldRevision uint64, held *Reader) (*Reader, error) {
 	delta := m.GetDeltaPack()
-	pack, err := s.downloadPack(ctx, delta)
+	info, err := held.file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	pack, err := s.downloadPack(ctx, delta, info.Size())
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +32,9 @@ func (s *Store) reconstruct(ctx context.Context, m *malysisv1.MaliciousPackageBu
 
 // Stage and authenticate bytes before decoding any changes. The pack never
 // becomes a persistent object. Its temporary name is reclaimed on restart.
-func (s *Store) downloadPack(ctx context.Context, delta *malysisv1.MaliciousPackageBundleManifest_DeltaPack) (_ *DeltaPack, err error) {
+// A pack above maxBytes, the size of the held base, costs more than the full
+// base. The limit also bounds the temporary file and the decoded changes.
+func (s *Store) downloadPack(ctx context.Context, delta *malysisv1.MaliciousPackageBundleManifest_DeltaPack, maxBytes int64) (_ *DeltaPack, err error) {
 	tmp, err := os.CreateTemp(s.dir, ".bundle-*")
 	if err != nil {
 		return nil, err
@@ -35,22 +42,8 @@ func (s *Store) downloadPack(ctx context.Context, delta *malysisv1.MaliciousPack
 	defer func() { err = errors.Join(err, tmp.Close(), os.Remove(tmp.Name())) }()
 	err = s.fetchObject(ctx, delta.GetDownloadUrl(), func(body io.Reader, length int64) error {
 		hash := sha256.New()
-		dst := io.MultiWriter(tmp, hash)
-		if length < 0 {
-			if _, err := io.Copy(dst, body); err != nil {
-				return err
-			}
-		} else {
-			if _, err := io.CopyN(dst, body, length); err != nil {
-				return err
-			}
-			var extra [1]byte
-			if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
-				if err != nil {
-					return err
-				}
-				return errors.New("download length differs from Malysis delta pack content length")
-			}
+		if err := copyPack(io.MultiWriter(tmp, hash), body, length, maxBytes); err != nil {
+			return err
 		}
 		if !bytes.Equal(hash.Sum(nil), delta.GetSha256()) {
 			return errors.New("downloaded Malysis delta pack SHA-256 mismatch")
@@ -64,6 +57,40 @@ func (s *Store) downloadPack(ctx context.Context, delta *malysisv1.MaliciousPack
 		return nil, err
 	}
 	return ReadDeltaPack(syncReader{ctx, tmp})
+}
+
+// copyPack rejects a declared length above maxBytes before it writes any
+// bytes, and stops a chunked HTTP stream one byte past maxBytes.
+func copyPack(dst io.Writer, body io.Reader, contentLength, maxBytes int64) error {
+	tooLarge := func() error {
+		return fmt.Errorf("delta pack download exceeds the held Malysis base size of %d bytes", maxBytes)
+	}
+	if contentLength > maxBytes {
+		return tooLarge()
+	}
+	want := contentLength
+	if contentLength < 0 {
+		want = maxBytes
+	}
+	_, err := io.CopyN(dst, body, want)
+	if contentLength < 0 && errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var extra [1]byte
+	_, err = io.ReadFull(body, extra[:])
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	case contentLength < 0:
+		return tooLarge()
+	default:
+		return errors.New("download length differs from Malysis delta pack content length")
+	}
 }
 
 type syncReader struct {

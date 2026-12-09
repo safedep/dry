@@ -1,17 +1,19 @@
-# supplychain
+# release
 
-The packages under `supplychain` check the releases that pkg.safedep.io serves. `pkgtool` in
-`safedep/packages` uses them to publish a release, and a client uses them to install one. Both use
-the same rules, so a file that `pkgtool` publishes is a file that a client accepts.
+The packages under `release` check the SafeDep tool releases that pkg.safedep.io serves, such as
+pmg, vet and the SafeDep CLI. They do not check the open source packages that a user of the tools
+installs. `pkgtool` in `safedep/packages` uses them to publish a release, and a client uses them to
+install one. Both use the same rules, so a file that `pkgtool` publishes is a file that a client
+accepts.
 
 | Package | Holds |
 | --- | --- |
-| `supplychain/schema` | The documents of the release pipeline and their JSON Schemas: the tool manifest, the release record, `products.yaml` and `release.lock` |
-| `supplychain/verifier` | The check of a Sigstore bundle, of the tool manifest and of each tool archive |
-| `supplychain/sigtest` | A private Sigstore that signs blobs for tests. Only tests import it |
+| `release/schema` | The documents of the release pipeline and their JSON Schemas: the tool manifest, the release record, `products.yaml` and `release.lock` |
+| `release/verifier` | The check of a Sigstore bundle, of the tool manifest and of each tool archive |
+| `release/sigtest` | A private Sigstore that signs blobs for tests. Only tests import it |
 
 ```go
-import "github.com/safedep/dry/supplychain/verifier"
+import "github.com/safedep/dry/release/verifier"
 
 tr, err := verifier.FetchTrustedRoot("")      // the public-good trusted root, through TUF
 v := verifier.New(tr)

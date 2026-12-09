@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/safedep/dry/supplychain/schema"
+	"github.com/safedep/dry/release/schema"
 )
 
 // ManifestConfig sets where a manifest Checker reads the latest version.
@@ -14,7 +14,7 @@ type ManifestConfig struct {
 	Tool string
 
 	// Manifest returns the tool manifest. The checker trusts it as it is, so
-	// the caller verifies it first with supplychain/verifier. The checker
+	// the caller verifies it first with release/verifier. The checker
 	// makes no network call of its own.
 	Manifest func(ctx context.Context) (schema.Manifest, error)
 }

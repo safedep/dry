@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/safedep/dry/supplychain/schema"
-	"github.com/safedep/dry/supplychain/sigtest"
+	"github.com/safedep/dry/release/schema"
+	"github.com/safedep/dry/release/sigtest"
 )
 
 const (

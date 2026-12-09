@@ -11,7 +11,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 
-	"github.com/safedep/dry/supplychain/schema"
+	"github.com/safedep/dry/release/schema"
 )
 
 // GitHubActionsIssuer is the OIDC issuer of every identity that the pipeline trusts.

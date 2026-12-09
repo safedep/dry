@@ -25,7 +25,7 @@ import "github.com/safedep/dry/updater"
 
 checker, err := updater.NewManifestChecker(updater.ManifestConfig{
 	Tool: "vet",
-	// Return a manifest that supplychain/verifier verified, for example the
+	// Return a manifest that release/verifier verified, for example the
 	// one that the tool stored at its last sync.
 	Manifest: func(ctx context.Context) (schema.Manifest, error) { return loadVerifiedManifest(ctx) },
 })

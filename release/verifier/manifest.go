@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/safedep/dry/supplychain/schema"
+	"github.com/safedep/dry/release/schema"
 )
 
 // Stored is the highest manifest serial that a reader saw for a channel, with the SHA-256 of that

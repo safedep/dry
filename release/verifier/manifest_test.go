@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/safedep/dry/supplychain/schema"
+	"github.com/safedep/dry/release/schema"
 )
 
 var issued = time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)

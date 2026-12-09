@@ -300,7 +300,8 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
   `GITHUB_REPOSITORY` it returns an error.
 - The tool id is used as given, because a tool already stores its endpoints under that value.
 - `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID`: not empty, valid UTF-8, at most 200
-  characters, and no white space or control character. The resolver does not trim it. An invalid
+  characters, and no white space, control character or format character (Unicode category `Cf`,
+  such as a byte order mark or a zero width space). The resolver does not trim it. An invalid
   value, an empty value included, is an error that wraps `ErrInvalidEndpointID`. The resolver does
   not skip to the next step, because the machine id would merge a pool of machines that share a
   cloned machine id. Unset the variable to use the next step.
@@ -324,7 +325,9 @@ cannot move the endpoint or merge it with another.
 | Windows | `%ProgramData%\safedep\endpoint-id`, with the folder from the shell, not from the variable |
 
 - No file: the machine id, with the source `machine`.
-- The resolver trims white space from the value, then checks it with `ValidateEndpointID`.
+- The resolver removes one leading UTF-8 byte order mark, which PowerShell 5.1
+  `Set-Content -Encoding UTF8` writes, and trims white space from the value. It then checks the
+  value with `ValidateEndpointID`.
 - A file that is invalid, is a symlink or not a regular file, is larger than 4 KiB, or cannot be
   read is an error. The resolver does not fall back to the machine id, because the file names one
   machine of a pool that shares a cloned machine id.

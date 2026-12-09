@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	drylog "github.com/safedep/dry/log"
 	"github.com/stretchr/testify/assert"
@@ -249,6 +250,16 @@ func TestResolveManagedEndpointID(t *testing.T) {
 			want:  ResolvedEndpointID{ID: "vdi-7-a", Source: EndpointIDSourceFile},
 		},
 		{
+			name:  "a leading byte order mark is removed",
+			setup: func(t *testing.T, path string) { writeFile(t, path, "\ufeffvdi-17\r\n") },
+			want:  ResolvedEndpointID{ID: "vdi-17", Source: EndpointIDSourceFile},
+		},
+		{
+			name:    "a second byte order mark is an error",
+			setup:   func(t *testing.T, path string) { writeFile(t, path, "\ufeff\ufeffvdi-17") },
+			wantErr: ErrInvalidEndpointID,
+		},
+		{
 			name:    "an empty file is an error",
 			setup:   func(t *testing.T, path string) { writeFile(t, path, " \n") },
 			wantErr: ErrInvalidEndpointID,
@@ -350,6 +361,9 @@ func TestValidateEndpointID(t *testing.T) {
 		{"runner\u00a07", false},
 		{"runner\u20287", false},
 		{"runner\x7f7", false},
+		{"\ufeffrunner-7", false},
+		{"runner\u200b7", false},
+		{"runner\u00ad7", false},
 		{"runner\xff7", false},
 	}
 
@@ -370,7 +384,7 @@ func TestValidateEndpointID(t *testing.T) {
 // characters, and no character that a script or a terminal can hide.
 func FuzzValidateEndpointID(f *testing.F) {
 	for _, seed := range []string{
-		"runner-7", "gh:safedep/pmg", "", " ", "a b", "a\n", "\x00", "\xff", "\u00e9", "\u2028",
+		"runner-7", "gh:safedep/pmg", "", " ", "a b", "a\n", "\x00", "\xff", "\u00e9", "\u2028", "\ufeffa", "a\u200bb",
 		strings.Repeat("a", maxEndpointIDLength+1),
 	} {
 		f.Add(seed)
@@ -384,7 +398,9 @@ func FuzzValidateEndpointID(f *testing.F) {
 		for _, r := range id {
 			require.False(t, r <= ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x85 || r == 0xa0 ||
 				r == 0x1680 || (r >= 0x2000 && r <= 0x200a) || r == 0x2028 || r == 0x2029 ||
-				r == 0x202f || r == 0x205f || r == 0x3000, "accepted %q with %U", id, r)
+				r == 0x202f || r == 0x205f || r == 0x3000 ||
+				r == 0xfeff || (r >= 0x200b && r <= 0x200f) || r == 0x00ad || unicode.In(r, unicode.Cf),
+				"accepted %q with %U", id, r)
 		}
 	})
 }

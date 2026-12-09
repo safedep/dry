@@ -63,10 +63,12 @@ const maxEndpointIDLength = 200
 const maxManagedEndpointIDFileSize = 4096
 
 // ValidateEndpointID returns an error that wraps ErrInvalidEndpointID when
-// id is empty, holds white space or a control character, is not valid UTF-8,
-// or is longer than 200 characters. A value with a trailing new line or a
-// space usually comes from a script error. Each such value would name a
-// different endpoint from the one that the operator meant.
+// id is empty, holds white space, a control character or a format character
+// (Unicode category Cf, such as a byte order mark or a zero width space), is
+// not valid UTF-8, or is longer than 200 characters. A value with a trailing
+// new line, a space or an invisible character usually comes from a script or
+// an editor. Each such value would name a different endpoint from the one
+// that the operator meant, and a person cannot see the difference.
 func ValidateEndpointID(id string) error {
 	switch {
 	case id == "":
@@ -75,11 +77,19 @@ func ValidateEndpointID(id string) error {
 		return fmt.Errorf("%w: it is not valid UTF-8", ErrInvalidEndpointID)
 	case utf8.RuneCountInString(id) > maxEndpointIDLength:
 		return fmt.Errorf("%w: it is longer than %d characters", ErrInvalidEndpointID, maxEndpointIDLength)
-	case strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
-		return fmt.Errorf("%w: %q holds white space or a control character", ErrInvalidEndpointID, id)
+	case strings.IndexFunc(id, invisibleRune) >= 0:
+		return fmt.Errorf("%w: %q holds white space, a control character or a format character", ErrInvalidEndpointID, id)
 	}
 	return nil
 }
+
+func invisibleRune(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// utf8BOM is the byte order mark that some Windows tools write at the start
+// of a UTF-8 file, such as Set-Content -Encoding UTF8 of PowerShell 5.1.
+const utf8BOM = "\ufeff"
 
 // EndpointIDOption configures ResolveEndpointID.
 type EndpointIDOption func(*endpointIDConfig)
@@ -194,7 +204,8 @@ func hostedCIEndpointID() string {
 // variable and takes no tool id, so a user cannot move the endpoint or merge
 // it with another.
 //
-// The value of the file is trimmed of white space and must then pass
+// The resolver removes one leading UTF-8 byte order mark and trims white
+// space from the value of the file. The value must then pass
 // ValidateEndpointID. A file that exists but is invalid or cannot be read is
 // an error, not a fall back to the machine id. The file names a machine of a
 // pool whose machines share a cloned machine id, and the machine id would
@@ -210,7 +221,7 @@ func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
 		return ResolvedEndpointID{}, fmt.Errorf("endpointsync: failed to read %s: %w", path, err)
 	}
 
-	id := strings.TrimSpace(string(data))
+	id := strings.TrimSpace(strings.TrimPrefix(string(data), utf8BOM))
 	if err := ValidateEndpointID(id); err != nil {
 		return ResolvedEndpointID{}, fmt.Errorf("%s: %w", path, err)
 	}

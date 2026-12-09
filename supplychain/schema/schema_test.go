@@ -225,3 +225,14 @@ func TestReleaseRecordReadsBackAndRefusesAnUnknownField(t *testing.T) {
 		`"artifacts": {"linux/all": {"url": "https://example.com/x"}}, "artifacts": {`, 1)))
 	assert.ErrorContains(t, err, "duplicate key", "a second artifacts member would merge into the map past the schema")
 }
+
+// The error names the path of the duplicate key, so a person can find it in a large document. The
+// walk reuses one path stack for sibling members, and the path must name the member that failed.
+func TestRejectDuplicateKeysNamesThePathOfTheDuplicate(t *testing.T) {
+	err := rejectDuplicateKeys([]byte(`{"a": [{"x": 1, "z": {"k": 1}}, {"y": 1, "y": 2}], "b": 1}`))
+	require.Error(t, err)
+	assert.Equal(t, "/a/1/y: duplicate key", err.Error())
+
+	assert.NoError(t, rejectDuplicateKeys([]byte(`{"a": {"y": 1}, "b": {"y": 1}, "c": [{"y": 1}, {"y": 1}]}`)),
+		"one key in two different objects is not a duplicate")
+}

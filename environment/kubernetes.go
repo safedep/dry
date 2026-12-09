@@ -1,4 +1,4 @@
-package endpointsync
+package environment
 
 import (
 	"fmt"
@@ -9,8 +9,10 @@ import (
 	"github.com/safedep/dry/log"
 )
 
-// KubernetesContext describes the Kubernetes Pod that the process runs in.
-type KubernetesContext struct {
+// Kubernetes is the Kubernetes Pod that the process runs in. The fields come
+// from the service account mount, the host name and the KUBE_* variables of
+// the Pod spec.
+type Kubernetes struct {
 	Cluster      string
 	Namespace    string
 	WorkloadName string
@@ -36,13 +38,17 @@ var (
 	kubernetesGeneratedPodSuffix = regexp.MustCompile(`^[` + kubernetesGeneratedAlphabet + `]{5}$`)
 )
 
-// DetectKubernetesContext returns the Kubernetes context of the process, or
-// nil outside Kubernetes. The service account namespace file wins over
+// Kind returns HostKindKubernetes.
+func (k Kubernetes) Kind() HostKind { return HostKindKubernetes }
+
+type kubernetesDetector struct{}
+
+// DetectHost finds the Pod. The service account namespace file wins over
 // KUBE_NAMESPACE. KUBE_POD_NAME wins over the host name. KUBE_WORKLOAD_NAME
 // wins over the name that it derives from the Pod name. A namespace alone is
 // not enough to detect Kubernetes, because a person can set KUBE_NAMESPACE
 // for kubectl on a laptop.
-func DetectKubernetesContext() *KubernetesContext {
+func (kubernetesDetector) DetectHost() (Host, bool) {
 	env := func(key string) string {
 		return strings.TrimSpace(os.Getenv(key))
 	}
@@ -60,7 +66,7 @@ func DetectKubernetesContext() *KubernetesContext {
 	explicitContext := namespace != "" &&
 		(env("KUBE_POD_NAME") != "" || env("KUBE_WORKLOAD_NAME") != "")
 	if env("KUBERNETES_SERVICE_HOST") == "" && fileNamespace == "" && !explicitContext {
-		return nil
+		return nil, false
 	}
 
 	podName := env("KUBE_POD_NAME")
@@ -70,72 +76,86 @@ func DetectKubernetesContext() *KubernetesContext {
 		}
 	}
 
+	workloadKind := env("KUBE_WORKLOAD_KIND")
 	workloadName := env("KUBE_WORKLOAD_NAME")
 	if workloadName == "" {
-		derived, stable := kubernetesWorkloadName(podName)
+		derived, stable := kubernetesWorkloadName(podName, workloadKind)
 		workloadName = derived
 		if !stable {
 			log.Warnf("Cannot derive a stable Kubernetes workload name from Pod %q. Set KUBE_WORKLOAD_NAME.", podName)
 		}
 	}
 
-	return &KubernetesContext{
+	return Kubernetes{
 		Cluster:      env("KUBE_CLUSTER_NAME"),
 		Namespace:    namespace,
 		WorkloadName: workloadName,
-		WorkloadKind: env("KUBE_WORKLOAD_KIND"),
+		WorkloadKind: workloadKind,
 		PodName:      podName,
 		PodUID:       env("KUBE_POD_UID"),
-	}
+	}, true
 }
 
-var clusterEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+// kubernetesIDEscaper escapes each part of the endpoint id. The variables
+// KUBE_CLUSTER_NAME, KUBE_NAMESPACE and KUBE_WORKLOAD_NAME are free text, and
+// a "/" in one of them would make two different workloads share one id. The
+// escape also escapes its own "%", so prod/eu and prod%2Feu stay apart. A
+// usual name has neither character and keeps its id.
+var kubernetesIDEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // EndpointID returns "k8s:<cluster>/<namespace>/<workload>", or
 // "k8s:<namespace>/<workload>" with no cluster name. All replicas of one
-// workload share the id, so they show as one endpoint. It returns empty for
-// a nil context or with no namespace or workload, so that the caller falls
-// back to the machine id.
-func (c *KubernetesContext) EndpointID() string {
-	if c == nil || c.Namespace == "" || c.WorkloadName == "" {
+// workload share the id, so they show as one endpoint. It returns empty with
+// no namespace or workload, so that the machine id applies.
+func (k Kubernetes) EndpointID() string {
+	if k.Namespace == "" || k.WorkloadName == "" {
 		return ""
 	}
-	if c.Cluster != "" {
-		// KUBE_CLUSTER_NAME is free text from the operator. A "/" in it
-		// would make the id ambiguous against the form with no cluster.
-		// A namespace and a workload name cannot hold a "/". The escape
-		// keeps two different cluster names apart, such as prod/eu and
-		// prod_eu, and leaves a usual cluster name as it is.
-		return fmt.Sprintf("k8s:%s/%s/%s", clusterEscaper.Replace(c.Cluster), c.Namespace, c.WorkloadName)
+	namespace := kubernetesIDEscaper.Replace(k.Namespace)
+	workload := kubernetesIDEscaper.Replace(k.WorkloadName)
+	if k.Cluster != "" {
+		return fmt.Sprintf("k8s:%s/%s/%s", kubernetesIDEscaper.Replace(k.Cluster), namespace, workload)
 	}
-	return fmt.Sprintf("k8s:%s/%s", c.Namespace, c.WorkloadName)
+	return fmt.Sprintf("k8s:%s/%s", namespace, workload)
 }
 
-// kubernetesWorkloadName derives a stable workload name from a Pod name. It
-// removes generated controller suffixes in a fixed order. The second result
-// reports whether a known suffix was recognized. With no match it returns
-// the full Pod name and false, so that the caller can warn and still make an
-// endpoint id.
+// kubernetesWorkloadName derives a stable workload name from a Pod name and
+// the workload kind. It removes generated controller suffixes in a fixed
+// order. The second result reports whether a known suffix was recognized.
+// With no match it returns the full Pod name and false, so that the caller
+// can warn and still make an endpoint id.
 //
-// The rules for two segments run before the rule for one ordinal. A
-// Deployment Pod is <workload>-<pod-template-hash>-<random5>, and the random
-// suffix can be all digits. The ordinal rule would remove only that suffix
-// and keep the hash, which changes on each rollout. The hash rule needs the
-// random suffix too: a StatefulSet named db-245678 has the Pod db-245678-0,
-// and without that check the StatefulSets db-245678 and db-245679 would
-// both get the workload name db.
+// A DaemonSet Pod is <daemonset>-<random5>. With the kind DaemonSet, only
+// that rule applies. A DaemonSet name can end in a segment that looks like a
+// pod-template hash or a number, such as scanner-bcdfgh or scanner-2026, and
+// the rules for two segments would remove it.
+//
+// With another kind or no kind, the rules for two segments run before the
+// rule for one ordinal. A Deployment Pod is
+// <workload>-<pod-template-hash>-<random5>, and the random suffix can be all
+// digits. The ordinal rule would remove only that suffix and keep the hash,
+// which changes on each rollout. The hash rule needs the random suffix too:
+// a StatefulSet named db-245678 has the Pod db-245678-0, and without that
+// check the StatefulSets db-245678 and db-245679 would both get the workload
+// name db.
 //
 // The rule for an ordinal and a random suffix is for a CronJob Pod
 // <cronjob>-<scheduled time>-<random5> and an indexed Job Pod
-// <job>-<index>-<random5>. A DaemonSet whose name ends in a number, such as
-// scanner-2026, has Pods of the same form, and the Pod name cannot tell the
-// two apart. Such a DaemonSet gets the name scanner and shares it with
-// scanner-2027. It must set KUBE_WORKLOAD_NAME.
-func kubernetesWorkloadName(podName string) (string, bool) {
+// <job>-<index>-<random5>.
+//
+// With no kind, the Pod name of a DaemonSet whose name ends in a hash-like
+// segment or a number has the form of a Deployment Pod or a CronJob Pod.
+// Such a DaemonSet must set KUBE_WORKLOAD_KIND or KUBE_WORKLOAD_NAME.
+func kubernetesWorkloadName(podName, kind string) (string, bool) {
 	segments := strings.Split(podName, "-")
 	last := len(segments) - 1
+	daemonSet := kind == "DaemonSet"
 
 	switch {
+	case daemonSet && len(segments) >= 2 && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
+		return strings.Join(segments[:last], "-"), true
+	case daemonSet:
+		return podName, false
 	case len(segments) >= 3 && kubernetesPodTemplateHash.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
 		return strings.Join(segments[:last-1], "-"), true
 	case len(segments) >= 3 && kubernetesOrdinalPattern.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):

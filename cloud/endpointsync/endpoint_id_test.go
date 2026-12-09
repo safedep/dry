@@ -8,88 +8,57 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/safedep/dry/environment"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// clearEndpointIDEnv clears each variable that ResolveEndpointID reads, so
-// that the values of a CI runner or a Pod that runs the test do not leak in.
-func clearEndpointIDEnv(t *testing.T) {
-	t.Helper()
-	for _, key := range []string{
-		"GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_REPOSITORY", "RUNNER_ENVIRONMENT",
-		"KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE", "KUBE_POD_NAME",
-		"KUBE_WORKLOAD_NAME", "KUBE_CLUSTER_NAME", "KUBE_WORKLOAD_KIND", "KUBE_POD_UID",
-	} {
-		t.Setenv(key, "")
-	}
-	t.Setenv(EndpointIDEnvVar, "")
-	setKubernetesNamespaceFile(t, false, "")
-	setKubernetesHostname(t, "", nil)
+type fixedHost struct {
+	kind environment.HostKind
+	id   string
 }
 
-// setKubernetesNamespaceFile points the resolver at a temp namespace file, or
-// at an absent path when present is false, so that the test does not depend
-// on the service account mount of the host.
-func setKubernetesNamespaceFile(t *testing.T, present bool, content string) {
-	t.Helper()
-	orig := kubernetesNamespacePath
-	t.Cleanup(func() { kubernetesNamespacePath = orig })
-	if !present {
-		kubernetesNamespacePath = filepath.Join(t.TempDir(), "absent")
-		return
+func (h fixedHost) Kind() environment.HostKind { return h.kind }
+func (h fixedHost) EndpointID() string         { return h.id }
+
+type fixedHostDetector struct{ host environment.Host }
+
+func (d fixedHostDetector) DetectHost() (environment.Host, bool) { return d.host, true }
+
+// detectWith returns an environment whose first hosts are hosts, in order.
+// The built-in detectors still run after them, but the first host with an
+// id wins, so a host of the test machine cannot change the result.
+func detectWith(hosts ...environment.Host) *environment.Environment {
+	detectors := make([]environment.HostDetector, 0, len(hosts))
+	for _, h := range hosts {
+		detectors = append(detectors, fixedHostDetector{host: h})
 	}
-	path := filepath.Join(t.TempDir(), "namespace")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	kubernetesNamespacePath = path
+	return environment.Detect(environment.WithHostDetectors(detectors...))
 }
 
-func setKubernetesHostname(t *testing.T, name string, err error) {
-	t.Helper()
-	orig := kubernetesHostname
-	t.Cleanup(func() { kubernetesHostname = orig })
-	kubernetesHostname = func() (string, error) { return name, err }
-}
-
-var hostedRunnerEnv = map[string]string{
-	"GITHUB_ACTIONS":     "true",
-	"GITHUB_RUN_ID":      "12345",
-	"GITHUB_REPOSITORY":  "safedep/pmg",
-	"RUNNER_ENVIRONMENT": "github-hosted",
-}
-
-func withEnv(base map[string]string, extra map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range extra {
-		out[k] = v
-	}
-	return out
-}
+var (
+	ciHost         = fixedHost{kind: environment.HostKindCI, id: "gh:safedep/pmg"}
+	kubernetesHost = fixedHost{kind: environment.HostKindKubernetes, id: "k8s:prod-eu/payments/checkout"}
+	selfHostedCI   = fixedHost{kind: environment.HostKindCI}
+)
 
 // Every SafeDep tool on one endpoint must send the same id, or SafeDep Cloud
 // shows one machine as many endpoints. One variable names the endpoint for
 // every tool, and a tool's own id still wins for that tool.
 func TestResolveEndpointID(t *testing.T) {
-	kubernetesEnv := map[string]string{
-		"KUBE_NAMESPACE":     "payments",
-		"KUBE_WORKLOAD_NAME": "checkout",
-		"KUBE_CLUSTER_NAME":  "prod-eu",
-	}
-
 	cases := []struct {
-		name   string
-		toolID string
-		env    map[string]string
-		want   ResolvedEndpointID
+		name     string
+		toolID   string
+		variable string
+		env      *environment.Environment
+		want     ResolvedEndpointID
 	}{
 		{
-			name:   "the tool id wins over every other source",
-			toolID: "team/service",
-			env:    withEnv(withEnv(hostedRunnerEnv, kubernetesEnv), map[string]string{EndpointIDEnvVar: "runner-7"}),
-			want:   ResolvedEndpointID{ID: "team/service", Source: EndpointIDSourceTool},
+			name:     "the tool id wins over every other source",
+			toolID:   "team/service",
+			variable: "runner-7",
+			env:      detectWith(ciHost, kubernetesHost),
+			want:     ResolvedEndpointID{ID: "team/service", Source: EndpointIDSourceTool},
 		},
 		{
 			name:   "the tool id is used as given",
@@ -97,49 +66,47 @@ func TestResolveEndpointID(t *testing.T) {
 			want:   ResolvedEndpointID{ID: "CICD GHA PMG", Source: EndpointIDSourceTool},
 		},
 		{
-			name: "SAFEDEP_ENDPOINT_ID wins over hosted CI and Kubernetes",
-			env:  withEnv(withEnv(hostedRunnerEnv, kubernetesEnv), map[string]string{EndpointIDEnvVar: "runner-7"}),
-			want: ResolvedEndpointID{ID: "runner-7", Source: EndpointIDSourceEnvironment},
+			name:     "SAFEDEP_ENDPOINT_ID wins over every host",
+			variable: "runner-7",
+			env:      detectWith(ciHost, kubernetesHost),
+			want:     ResolvedEndpointID{ID: "runner-7", Source: EndpointIDSourceVariable},
 		},
 		{
-			name: "a hosted GitHub runner names the repository",
-			env:  withEnv(hostedRunnerEnv, kubernetesEnv),
+			name: "the first host names the endpoint",
+			env:  detectWith(ciHost, kubernetesHost),
 			want: ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI},
 		},
 		{
-			name: "a self-hosted runner keeps the machine id",
-			env:  withEnv(hostedRunnerEnv, map[string]string{"RUNNER_ENVIRONMENT": "self-hosted"}),
-			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
-		},
-		{
-			name: "a hosted runner with no repository keeps the machine id",
-			env:  withEnv(hostedRunnerEnv, map[string]string{"GITHUB_REPOSITORY": ""}),
-			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
-		},
-		{
-			name: "GitHub Actions with no run id is not CI",
-			env:  withEnv(hostedRunnerEnv, map[string]string{"GITHUB_RUN_ID": ""}),
-			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
-		},
-		{
-			name: "a Kubernetes workload names the workload",
-			env:  kubernetesEnv,
+			name: "a host with no id lets the next host apply",
+			env:  detectWith(selfHostedCI, kubernetesHost),
 			want: ResolvedEndpointID{ID: "k8s:prod-eu/payments/checkout", Source: EndpointIDSourceKubernetes},
 		},
 		{
-			name: "no source is the machine id",
+			name: "the host of a tool names its own source",
+			env:  detectWith(fixedHost{kind: "vdi", id: "vdi:pool-7"}),
+			want: ResolvedEndpointID{ID: "vdi:pool-7", Source: "vdi"},
+		},
+		{
+			name: "no host is the machine id",
+			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
+		},
+		{
+			name: "hosts with no id give the machine id",
+			env:  detectWith(selfHostedCI, fixedHost{kind: environment.HostKindKubernetes}),
 			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clearEndpointIDEnv(t)
-			for key, value := range tc.env {
-				t.Setenv(key, value)
+			t.Setenv(EndpointIDEnvVar, tc.variable)
+			// The built-in detectors run after the hosts of the case. Clear the
+			// variables of a CI runner or a Pod that runs the test.
+			for _, key := range []string{"GITHUB_ACTIONS", "KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE"} {
+				t.Setenv(key, "")
 			}
 
-			got, err := ResolveEndpointID(tc.toolID)
+			got, err := ResolveEndpointID(tc.toolID, tc.env)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -152,13 +119,9 @@ func TestResolveEndpointID(t *testing.T) {
 func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	for _, value := range []string{"runner 7", "runner-7\n", " runner-7", "runner\t7", "runner\x1b7"} {
 		t.Run(strings.ToValidUTF8(value, "?"), func(t *testing.T) {
-			clearEndpointIDEnv(t)
-			for key, v := range hostedRunnerEnv {
-				t.Setenv(key, v)
-			}
 			t.Setenv(EndpointIDEnvVar, value)
 
-			got, err := ResolveEndpointID("")
+			got, err := ResolveEndpointID("", detectWith(ciHost))
 			require.ErrorIs(t, err, ErrInvalidEndpointID)
 			assert.ErrorContains(t, err, EndpointIDEnvVar)
 			assert.Equal(t, ResolvedEndpointID{}, got)
@@ -168,34 +131,28 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	// A CI file that maps a CI variable with no value sets the variable to
 	// empty. That must not stop the check-in of every tool.
 	t.Run("an empty variable is the same as an unset one", func(t *testing.T) {
-		clearEndpointIDEnv(t)
-		for key, v := range hostedRunnerEnv {
-			t.Setenv(key, v)
-		}
 		t.Setenv(EndpointIDEnvVar, "")
 
-		got, err := ResolveEndpointID("")
+		got, err := ResolveEndpointID("", detectWith(ciHost))
 		require.NoError(t, err)
 		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI}, got)
 	})
 
 	// KUBE_CLUSTER_NAME is free text from the operator. SafeDep Cloud
 	// rejects an id that is too long, so each sync would fail later with no
-	// name of the cause.
-	t.Run("an invalid Kubernetes id is an error", func(t *testing.T) {
-		for name, cluster := range map[string]string{
-			"too long":      strings.Repeat("c", 200),
-			"holds a space": "prod eu",
+	// name of the cause. The next host or the machine id must not apply.
+	t.Run("an invalid host id is an error", func(t *testing.T) {
+		for name, id := range map[string]string{
+			"too long":      "k8s:" + strings.Repeat("c", 200) + "/payments/checkout",
+			"holds a space": "k8s:prod eu/payments/checkout",
 		} {
 			t.Run(name, func(t *testing.T) {
-				clearEndpointIDEnv(t)
-				t.Setenv("KUBE_NAMESPACE", "payments")
-				t.Setenv("KUBE_WORKLOAD_NAME", "checkout")
-				t.Setenv("KUBE_CLUSTER_NAME", cluster)
+				t.Setenv(EndpointIDEnvVar, "")
+				bad := fixedHost{kind: environment.HostKindKubernetes, id: id}
 
-				got, err := ResolveEndpointID("")
+				got, err := ResolveEndpointID("", detectWith(bad, ciHost))
 				require.ErrorIs(t, err, ErrInvalidEndpointID)
-				assert.ErrorContains(t, err, "KUBE_CLUSTER_NAME")
+				assert.ErrorContains(t, err, "kubernetes endpoint id")
 				assert.ErrorContains(t, err, EndpointIDEnvVar)
 				assert.Equal(t, ResolvedEndpointID{}, got)
 			})
@@ -203,10 +160,9 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	})
 
 	t.Run("a tool id hides an invalid variable", func(t *testing.T) {
-		clearEndpointIDEnv(t)
 		t.Setenv(EndpointIDEnvVar, "runner 7")
 
-		got, err := ResolveEndpointID("pmg-runner")
+		got, err := ResolveEndpointID("pmg-runner", nil)
 		require.NoError(t, err)
 		assert.Equal(t, ResolvedEndpointID{ID: "pmg-runner", Source: EndpointIDSourceTool}, got)
 	})
@@ -268,10 +224,6 @@ func TestResolveManagedEndpointID(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clearEndpointIDEnv(t)
-			for key, value := range hostedRunnerEnv {
-				t.Setenv(key, value)
-			}
 			t.Setenv(EndpointIDEnvVar, "user-chosen")
 			path := setManagedEndpointIDPath(t)
 			tc.setup(t, path)

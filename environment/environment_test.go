@@ -1,0 +1,334 @@
+package environment
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// clearEnv clears each variable that Detect reads, so that the values of a
+// CI runner, a Pod or an agent that runs the test do not leak in.
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_REPOSITORY", "RUNNER_ENVIRONMENT",
+		"GITHUB_HEAD_REF", "GITHUB_REF_NAME", "GITHUB_REF", "GITHUB_SHA", "GITHUB_ACTOR",
+		"GITHUB_WORKFLOW", "GITHUB_JOB", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_NUMBER",
+		"GITHUB_EVENT_NAME", "GITHUB_SERVER_URL",
+		"KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE", "KUBE_POD_NAME",
+		"KUBE_WORKLOAD_NAME", "KUBE_CLUSTER_NAME", "KUBE_WORKLOAD_KIND", "KUBE_POD_UID",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+	} {
+		t.Setenv(key, "")
+	}
+	setKubernetesNamespaceFile(t, false, "")
+	setKubernetesHostname(t, "", nil)
+}
+
+// setKubernetesNamespaceFile points the detector at a temp namespace file,
+// or at an absent path when present is false, so that the test does not
+// depend on the service account mount of the host.
+func setKubernetesNamespaceFile(t *testing.T, present bool, content string) {
+	t.Helper()
+	orig := kubernetesNamespacePath
+	t.Cleanup(func() { kubernetesNamespacePath = orig })
+	if !present {
+		kubernetesNamespacePath = filepath.Join(t.TempDir(), "absent")
+		return
+	}
+	path := filepath.Join(t.TempDir(), "namespace")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	kubernetesNamespacePath = path
+}
+
+func setKubernetesHostname(t *testing.T, name string, err error) {
+	t.Helper()
+	orig := kubernetesHostname
+	t.Cleanup(func() { kubernetesHostname = orig })
+	kubernetesHostname = func() (string, error) { return name, err }
+}
+
+func setEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+}
+
+var hostedRunnerEnv = map[string]string{
+	"GITHUB_ACTIONS":     "true",
+	"GITHUB_RUN_ID":      "12345",
+	"GITHUB_REPOSITORY":  "safedep/pmg",
+	"RUNNER_ENVIRONMENT": "github-hosted",
+}
+
+type fixedHost struct {
+	kind HostKind
+	id   string
+}
+
+func (h fixedHost) Kind() HostKind     { return h.kind }
+func (h fixedHost) EndpointID() string { return h.id }
+
+type hostDetectorFunc func() (Host, bool)
+
+func (f hostDetectorFunc) DetectHost() (Host, bool) { return f() }
+
+type agentDetectorFunc func() (Agent, bool)
+
+func (f agentDetectorFunc) DetectAgent() (Agent, bool) { return f() }
+
+// A CI job can run in a Pod. A tool reads both hosts, and the endpoint id
+// takes the first host in a fixed order, so every tool must see the same
+// order: the tool's detectors, then CI, then Kubernetes.
+func TestDetectKeepsEveryHostInAFixedOrder(t *testing.T) {
+	clearEnv(t)
+	setEnv(t, hostedRunnerEnv)
+	setEnv(t, map[string]string{"KUBE_NAMESPACE": "runners", "KUBE_WORKLOAD_NAME": "arc"})
+	tool := fixedHost{kind: "vdi", id: "vdi:pool-7"}
+
+	env := Detect(WithHostDetectors(
+		hostDetectorFunc(func() (Host, bool) { return tool, true }),
+		hostDetectorFunc(func() (Host, bool) { return nil, false }),
+	))
+
+	hosts := env.Hosts()
+	require.Len(t, hosts, 3)
+	assert.Equal(t, tool, hosts[0])
+	assert.Equal(t, HostKindCI, hosts[1].Kind())
+	assert.Equal(t, HostKindKubernetes, hosts[2].Kind())
+
+	ci, ok := env.CI()
+	require.True(t, ok)
+	assert.Equal(t, "gh:safedep/pmg", ci.EndpointID())
+	k, ok := env.Kubernetes()
+	require.True(t, ok)
+	assert.Equal(t, "k8s:runners/arc", k.EndpointID())
+}
+
+// A tool can add a CI provider that dry does not know. The host is a CI host
+// for the tool, but it has no id prefix in dry, so it names no endpoint.
+func TestDetectFindsTheCIHostOfATool(t *testing.T) {
+	clearEnv(t)
+	gitlab := CI{Provider: "gitlab-ci", Hosted: true, Repository: "group/project"}
+
+	env := Detect(WithHostDetectors(hostDetectorFunc(func() (Host, bool) { return gitlab, true })))
+
+	ci, ok := env.CI()
+	require.True(t, ok)
+	assert.Equal(t, gitlab, ci)
+	assert.Empty(t, ci.EndpointID())
+}
+
+// A tool that does not detect passes a nil environment. It must read as an
+// environment with nothing in it, not panic.
+func TestANilEnvironmentHasNoHostAndNoAgent(t *testing.T) {
+	var env *Environment
+
+	assert.Empty(t, env.Hosts())
+	_, ok := env.CI()
+	assert.False(t, ok)
+	_, ok = env.Kubernetes()
+	assert.False(t, ok)
+	_, ok = env.Agent()
+	assert.False(t, ok)
+}
+
+func TestDetectFindsNothingOutsideAKnownHost(t *testing.T) {
+	clearEnv(t)
+
+	env := Detect()
+
+	assert.Empty(t, env.Hosts())
+	_, ok := env.Agent()
+	assert.False(t, ok)
+}
+
+// SafeDep Cloud shows the run, the commit and the pull request of each CI
+// event. The values must match what pmg sends today, or two tools in one job
+// report two different runs.
+func TestDetectReadsAGitHubActionsJob(t *testing.T) {
+	clearEnv(t)
+	setEnv(t, hostedRunnerEnv)
+	setEnv(t, map[string]string{
+		"GITHUB_HEAD_REF":    "feature",
+		"GITHUB_REF_NAME":    "42/merge",
+		"GITHUB_REF":         "refs/pull/42/merge",
+		"GITHUB_SHA":         "abc123",
+		"GITHUB_ACTOR":       "octocat",
+		"GITHUB_WORKFLOW":    "CI",
+		"GITHUB_JOB":         "test",
+		"GITHUB_RUN_ATTEMPT": "2",
+	})
+	hostname, err := os.Hostname()
+	require.NoError(t, err)
+
+	ci, ok := Detect().CI()
+
+	require.True(t, ok)
+	assert.Equal(t, CI{
+		Provider:   CIProviderGitHubActions,
+		Hosted:     true,
+		RunID:      "12345",
+		Repository: "safedep/pmg",
+		Branch:     "feature",
+		CommitSHA:  "abc123",
+		Actor:      "octocat",
+		PRNumber:   "42",
+		Metadata: map[string]string{
+			"workflow":           "CI",
+			"job":                "test",
+			"run_attempt":        "2",
+			"runner_environment": "github-hosted",
+			"hostname":           hostname,
+		},
+	}, ci)
+}
+
+func TestDetectReadsTheBranchOfAPush(t *testing.T) {
+	clearEnv(t)
+	setEnv(t, hostedRunnerEnv)
+	setEnv(t, map[string]string{"GITHUB_REF_NAME": "main", "GITHUB_REF": "refs/heads/main"})
+
+	ci, ok := Detect().CI()
+
+	require.True(t, ok)
+	assert.Equal(t, "main", ci.Branch)
+	assert.Empty(t, ci.PRNumber)
+}
+
+// The machine id of a hosted runner changes on each job. Only a hosted
+// runner with a repository gets a CI endpoint id. A self-hosted runner is a
+// persistent machine that builds many repositories, and keeps its machine id.
+func TestCIEndpointID(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra map[string]string
+		found bool
+		want  string
+	}{
+		{name: "a hosted runner names the repository", found: true, want: "gh:safedep/pmg"},
+		{name: "the runner environment ignores case", extra: map[string]string{"RUNNER_ENVIRONMENT": "GitHub-Hosted"}, found: true, want: "gh:safedep/pmg"},
+		{name: "a self-hosted runner names no endpoint", extra: map[string]string{"RUNNER_ENVIRONMENT": "self-hosted"}, found: true},
+		{name: "a hosted runner with no repository names no endpoint", extra: map[string]string{"GITHUB_REPOSITORY": ""}, found: true},
+		{name: "GitHub Actions with no run id is not CI", extra: map[string]string{"GITHUB_RUN_ID": ""}},
+		{name: "a run id with no GITHUB_ACTIONS is not CI", extra: map[string]string{"GITHUB_ACTIONS": ""}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			setEnv(t, hostedRunnerEnv)
+			setEnv(t, tc.extra)
+
+			ci, ok := Detect().CI()
+
+			require.Equal(t, tc.found, ok)
+			assert.Equal(t, tc.want, ci.EndpointID())
+		})
+	}
+}
+
+// SafeDep Cloud links the events of one agent session. Claude Code sets
+// CLAUDECODE=1 for each command that it runs.
+func TestDetectFindsClaudeCode(t *testing.T) {
+	cases := []struct {
+		name  string
+		env   map[string]string
+		found bool
+		want  Agent
+	}{
+		{
+			name:  "with a session",
+			env:   map[string]string{"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": " 5f0c-11 "},
+			found: true,
+			want:  Agent{Name: AgentClaudeCode, SessionID: "5f0c-11"},
+		},
+		{
+			name:  "with no session",
+			env:   map[string]string{"CLAUDECODE": "1"},
+			found: true,
+			want:  Agent{Name: AgentClaudeCode},
+		},
+		{name: "a session alone is not Claude Code", env: map[string]string{"CLAUDE_CODE_SESSION_ID": "5f0c-11"}},
+		{name: "another value is not Claude Code", env: map[string]string{"CLAUDECODE": "0"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			setEnv(t, tc.env)
+
+			agent, ok := Detect().Agent()
+
+			assert.Equal(t, tc.found, ok)
+			assert.Equal(t, tc.want, agent)
+		})
+	}
+}
+
+// One process has one agent. An agent can run another agent's tools, and
+// the tool knows best which one started it, so its detector wins.
+func TestDetectKeepsTheAgentOfTheToolFirst(t *testing.T) {
+	clearEnv(t)
+	setEnv(t, map[string]string{"CLAUDECODE": "1"})
+	cursor := Agent{Name: "cursor", SessionID: "s-1"}
+
+	agent, ok := Detect(WithAgentDetectors(
+		agentDetectorFunc(func() (Agent, bool) { return Agent{}, false }),
+		agentDetectorFunc(func() (Agent, bool) { return cursor, true }),
+	)).Agent()
+
+	require.True(t, ok)
+	assert.Equal(t, cursor, agent)
+}
+
+// A tool detector can return a pointer. env.CI() must still find it, or the
+// CI job of the tool is missing from each event with no error.
+func TestDetectFindsAHostThatAToolReturnsAsAPointer(t *testing.T) {
+	clearEnv(t)
+	gitlab := &CI{Provider: "gitlab-ci", RunID: "7"}
+	pod := &Kubernetes{Namespace: "payments", WorkloadName: "checkout"}
+
+	env := Detect(WithHostDetectors(
+		hostDetectorFunc(func() (Host, bool) { return gitlab, true }),
+		hostDetectorFunc(func() (Host, bool) { return pod, true }),
+	))
+
+	ci, ok := env.CI()
+	require.True(t, ok)
+	assert.Equal(t, *gitlab, ci)
+	k, ok := env.Kubernetes()
+	require.True(t, ok)
+	assert.Equal(t, *pod, k)
+}
+
+// The endpoint id takes the first host. A caller that edits the slice that
+// Hosts returns must not change that order for the next caller.
+func TestHostsReturnsACopy(t *testing.T) {
+	clearEnv(t)
+	env := Detect(WithHostDetectors(hostDetectorFunc(func() (Host, bool) {
+		return fixedHost{kind: "vdi", id: "vdi:pool-7"}, true
+	})))
+
+	env.Hosts()[0] = fixedHost{kind: "vdi", id: "vdi:other"}
+
+	assert.Equal(t, "vdi:pool-7", env.Hosts()[0].EndpointID())
+}
+
+// An agent with no name would send an agent context that names no agent.
+// The next detector applies.
+func TestDetectSkipsAnAgentWithNoName(t *testing.T) {
+	clearEnv(t)
+	setEnv(t, map[string]string{"CLAUDECODE": "1"})
+
+	agent, ok := Detect(WithAgentDetectors(
+		agentDetectorFunc(func() (Agent, bool) { return Agent{SessionID: "s-1"}, true }),
+	)).Agent()
+
+	require.True(t, ok)
+	assert.Equal(t, Agent{Name: AgentClaudeCode}, agent)
+}

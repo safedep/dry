@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/safedep/dry/cloud/internal/cachefile"
+	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
 )
 
@@ -25,19 +26,23 @@ const EndpointIDEnvVar = "SAFEDEP_ENDPOINT_ID"
 var ErrInvalidEndpointID = errors.New("endpointsync: invalid endpoint id")
 
 // EndpointIDSource says where an endpoint id comes from. A status report and
-// a check-in show it, so that a person can find the setting to change.
+// a check-in show it, so that a person can find the setting to change. An id
+// from a host has the environment.HostKind of the host as its source, also
+// for a host that a tool detects.
 type EndpointIDSource string
 
 const (
 	// EndpointIDSourceTool is the tool's own id: a flag, a tool variable or
 	// a tool config key.
 	EndpointIDSourceTool EndpointIDSource = "tool"
-	// EndpointIDSourceEnvironment is SAFEDEP_ENDPOINT_ID.
-	EndpointIDSourceEnvironment EndpointIDSource = "environment"
-	// EndpointIDSourceCI is "gh:<repository>" on a hosted CI runner.
-	EndpointIDSourceCI EndpointIDSource = "ci"
-	// EndpointIDSourceKubernetes is "k8s:<cluster>/<namespace>/<workload>".
-	EndpointIDSourceKubernetes EndpointIDSource = "kubernetes"
+	// EndpointIDSourceVariable is SAFEDEP_ENDPOINT_ID.
+	EndpointIDSourceVariable EndpointIDSource = "variable"
+	// EndpointIDSourceCI is a CI host, such as "gh:<repository>" on a hosted
+	// GitHub runner.
+	EndpointIDSourceCI = EndpointIDSource(environment.HostKindCI)
+	// EndpointIDSourceKubernetes is a Kubernetes host, with the id
+	// "k8s:<cluster>/<namespace>/<workload>".
+	EndpointIDSourceKubernetes = EndpointIDSource(environment.HostKindKubernetes)
 	// EndpointIDSourceFile is the endpoint id file of a managed endpoint.
 	EndpointIDSourceFile EndpointIDSource = "file"
 	// EndpointIDSourceMachine is the machine id of the host.
@@ -91,13 +96,16 @@ const utf8BOM = "\ufeff"
 // ResolveEndpointID returns the endpoint id of a SafeDep tool on an endpoint
 // that has no daemon: in user mode, with no cloud link, and in a container
 // image. Every tool on one endpoint must send the same id, so each tool calls
-// this function. The order is:
+// this function with the result of environment.Detect. The order is:
 //
 //  1. toolID, the tool's own id from its flag, variable or config key.
 //  2. SAFEDEP_ENDPOINT_ID.
-//  3. "gh:<repository>" on a GitHub-hosted runner.
-//  4. "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
-//  5. the machine id of the host, with an empty ID.
+//  3. the first host of env whose EndpointID is not empty, such as
+//     "gh:<repository>" on a GitHub-hosted runner, or
+//     "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
+//  4. the machine id of the host, with an empty ID.
+//
+// A nil env has no host.
 //
 // Under a workload credential, SafeDep Cloud replaces the endpoint of each
 // request with the endpoint of the credential. A tool resolves its id the
@@ -114,10 +122,10 @@ const utf8BOM = "\ufeff"
 // back to the machine id would merge the machines of a pool that share a
 // cloned machine id, which is the case that the variable is for.
 //
-// A Kubernetes id that fails ValidateEndpointID is an error for the same
-// reason. A long KUBE_CLUSTER_NAME, namespace and workload name can make it
-// longer than SafeDep Cloud accepts.
-func ResolveEndpointID(toolID string) (ResolvedEndpointID, error) {
+// A host id that fails ValidateEndpointID is an error for the same reason. A
+// long KUBE_CLUSTER_NAME, namespace and workload name can make a Kubernetes
+// id longer than SafeDep Cloud accepts.
+func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEndpointID, error) {
 	if toolID != "" {
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
@@ -130,41 +138,22 @@ func ResolveEndpointID(toolID string) (ResolvedEndpointID, error) {
 		if err := ValidateEndpointID(id); err != nil {
 			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
 		}
-		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceEnvironment}, nil
+		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
 	}
 
-	if id := hostedCIEndpointID(); id != "" {
-		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceCI}, nil
-	}
-
-	if id := DetectKubernetesContext().EndpointID(); id != "" {
-		if err := ValidateEndpointID(id); err != nil {
-			return ResolvedEndpointID{}, fmt.Errorf("kubernetes endpoint id %q: %w. "+
-				"Change KUBE_CLUSTER_NAME, or set %s", id, err, EndpointIDEnvVar)
+	for _, host := range env.Hosts() {
+		id := host.EndpointID()
+		if id == "" {
+			continue
 		}
-		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceKubernetes}, nil
+		if err := ValidateEndpointID(id); err != nil {
+			return ResolvedEndpointID{}, fmt.Errorf("%s endpoint id %q: %w. Set %s to the name of the endpoint",
+				host.Kind(), id, err, EndpointIDEnvVar)
+		}
+		return ResolvedEndpointID{ID: id, Source: EndpointIDSource(host.Kind())}, nil
 	}
 
 	return ResolvedEndpointID{Source: EndpointIDSourceMachine}, nil
-}
-
-// hostedCIEndpointID returns "gh:<repository>" on a GitHub-hosted runner.
-// The machine id of a hosted runner changes on each job, so each job would
-// make a new endpoint. A self-hosted runner gets no CI id: it is a
-// persistent machine with a stable machine id, and it builds many
-// repositories. An ephemeral self-hosted fleet sets SAFEDEP_ENDPOINT_ID.
-func hostedCIEndpointID() string {
-	if os.Getenv("GITHUB_ACTIONS") == "" || os.Getenv("GITHUB_RUN_ID") == "" {
-		return ""
-	}
-	if !strings.EqualFold(os.Getenv("RUNNER_ENVIRONMENT"), "github-hosted") {
-		return ""
-	}
-	repository := os.Getenv("GITHUB_REPOSITORY")
-	if repository == "" {
-		return ""
-	}
-	return "gh:" + repository
 }
 
 // ResolveManagedEndpointID returns the endpoint id of a managed endpoint,

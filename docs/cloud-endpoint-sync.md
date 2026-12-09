@@ -268,16 +268,21 @@ keeps its history. The output is frozen.
 ### One endpoint id for every tool
 
 Every SafeDep tool on one endpoint must send the same endpoint id. Otherwise SafeDep Cloud shows one
-machine as many endpoints. A tool resolves the id with `ResolveEndpointID` and passes it to
+machine as many endpoints. A tool detects its environment with the `environment` package (see
+[environment.md](environment.md)), resolves the id with `ResolveEndpointID`, and passes it to
 `WithEndpointID`:
 
 ```go
-resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID)
+env := environment.Detect()
+resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env)
 if err != nil {
     return err
 }
 identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID(resolved.ID))
 // resolved.Source says where the id comes from, for a status report.
+
+inv := endpointsync.InvocationContext(env) // the CI job, the Kubernetes Pod and the agent
+inv.SetCommand(command)
 ```
 
 `ResolveEndpointID` serves an endpoint with no daemon. It takes the first step that gives an id:
@@ -285,10 +290,16 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
 | Step | Id | Source |
 | --- | --- | --- |
 | 1 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
-| 2 | `SAFEDEP_ENDPOINT_ID` | `environment` |
-| 3 | `gh:<GITHUB_REPOSITORY>` on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`) | `ci` |
-| 4 | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` | `kubernetes` |
-| 5 | empty: the host name and the machine id of the host | `machine` |
+| 2 | `SAFEDEP_ENDPOINT_ID` | `variable` |
+| 3 | the `EndpointID` of the first host of `env` that has one, in the order of `env.Hosts()` | the `Kind` of the host, such as `ci` or `kubernetes` |
+| 4 | empty: the host name and the machine id of the host | `machine` |
+
+The built-in hosts give these ids. [environment.md](environment.md) has the rules.
+
+| Host | Id |
+| --- | --- |
+| GitHub Actions, hosted runner | `gh:<GITHUB_REPOSITORY>` |
+| Kubernetes Pod | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` |
 
 - Under a workload credential, SafeDep Cloud replaces the endpoint of each request with the endpoint
   of the credential (the `endpoint_id` of the token exchange). A tool resolves and sends its own
@@ -303,21 +314,12 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
   resolver writes a debug log line for it. A CI file such as `SAFEDEP_ENDPOINT_ID: ${{ vars.X }}`
   sets it to empty when the CI variable has no value, and that must not stop the check-in of every
   tool.
-- A self-hosted runner gets no CI id. It is a persistent machine that builds many repositories. An
-  ephemeral self-hosted fleet sets `SAFEDEP_ENDPOINT_ID`.
-- `DetectKubernetesContext` finds the Pod from `KUBERNETES_SERVICE_HOST`, the service account
-  namespace file, or `KUBE_NAMESPACE` with `KUBE_POD_NAME` or `KUBE_WORKLOAD_NAME`. With no
-  `KUBE_WORKLOAD_NAME`, it removes the generated suffix of a Deployment, StatefulSet, Job, CronJob or
-  DaemonSet Pod name, so that all replicas share one id.
-- A DaemonSet whose name ends in `-<number>`, such as `scanner-2026`, must set `KUBE_WORKLOAD_NAME`.
-  Its Pod name has the form of a CronJob or indexed Job Pod, so the resolver removes the number, and
-  `scanner-2026` and `scanner-2027` get one id.
-- A `/` in `KUBE_CLUSTER_NAME` becomes `%2F`, and a `%` becomes `%25`. Two different cluster names
-  always give two different ids. A cluster name with neither character stays as it is.
-- The Kubernetes id must pass `ValidateEndpointID`. `KUBE_CLUSTER_NAME` is free text, and a long
-  cluster, namespace and workload name can make the id longer than 200 characters. An invalid id
-  is an error that wraps `ErrInvalidEndpointID` and names `KUBE_CLUSTER_NAME` and
-  `SAFEDEP_ENDPOINT_ID`. The resolver does not skip to the machine id, for the reason above.
+- A host with an empty id, such as a self-hosted runner, lets the next host apply.
+- A host id must pass `ValidateEndpointID`. `KUBE_CLUSTER_NAME` is free text, and a long cluster,
+  namespace and workload name can make the id longer than 200 characters. An invalid id is an
+  error that wraps `ErrInvalidEndpointID` and names the kind of the host and `SAFEDEP_ENDPOINT_ID`.
+  The resolver does not skip to the next host or the machine id, for the reason above.
+- A nil `env` has no host. A tool that does not detect passes nil.
 
 ### The endpoint id of a managed endpoint
 

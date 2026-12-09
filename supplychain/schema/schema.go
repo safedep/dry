@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -109,10 +111,13 @@ func validateJSON(k Kind, data []byte) error {
 func rejectDuplicateKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	return walkJSONValue(dec, "")
+	return walkJSONValue(dec, nil)
 }
 
-func walkJSONValue(dec *json.Decoder, path string) error {
+// walkJSONValue keeps the path as a stack of components and joins it only for the error. A copy of
+// the full path on each call grows with the square of the depth, and a hostile document can nest
+// thousands of levels before the schema check refuses it.
+func walkJSONValue(dec *json.Decoder, path []string) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -127,10 +132,10 @@ func walkJSONValue(dec *json.Decoder, path string) error {
 			}
 			key, _ := keyTok.(string)
 			if seen[key] {
-				return fmt.Errorf("%s/%s: duplicate key", path, key)
+				return fmt.Errorf("/%s: duplicate key", strings.Join(append(path, key), "/"))
 			}
 			seen[key] = true
-			if err := walkJSONValue(dec, path+"/"+key); err != nil {
+			if err := walkJSONValue(dec, append(path, key)); err != nil {
 				return err
 			}
 		}
@@ -138,7 +143,7 @@ func walkJSONValue(dec *json.Decoder, path string) error {
 		return err
 	case json.Delim('['):
 		for i := 0; dec.More(); i++ {
-			if err := walkJSONValue(dec, fmt.Sprintf("%s/%d", path, i)); err != nil {
+			if err := walkJSONValue(dec, append(path, strconv.Itoa(i))); err != nil {
 				return err
 			}
 		}

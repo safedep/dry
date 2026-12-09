@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,8 +117,8 @@ func TestDockerSandboxSetup(t *testing.T) {
 		defer sandbox.Close()
 
 		err = sandbox.Setup(context.Background(), SandboxSetupConfig{})
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "Cannot connect to the Docker daemon")
+		require.Error(t, err)
+		assert.True(t, client.IsErrConnectionFailed(err), err.Error())
 	})
 
 	t.Run("when the image is not present and pull is enabled", func(t *testing.T) {

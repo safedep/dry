@@ -75,6 +75,10 @@ func UserCloudFilePath() (string, error) {
 // caller then fails visibly. It does not guess the storage, because a wrong
 // guess either reads a plaintext file that the user did not choose or hides
 // the credential that the user saved.
+//
+// It does not yet ignore the user cloud file on a managed endpoint, where
+// the shared managed file decides. The reader of the shared managed file
+// takes over that rule.
 func ReadKeyStorage() (KeyStorage, error) {
 	path, err := UserCloudFilePath()
 	if err != nil {

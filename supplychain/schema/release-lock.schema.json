@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/release-lock.schema.json",
+  "title": "release.lock",
+  "description": "For each tool of the next suite: the version and the SHA-256 of each artifact. pkgtool lock add writes it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "tools"],
+  "properties": {
+    "schema": { "const": 1 },
+    "tools": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+      "additionalProperties": { "$ref": "#/$defs/tool" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "fileName": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "commit", "checksums_sha256", "bundle_sha256", "artifacts"],
+      "properties": {
+        "commit": { "$ref": "#/$defs/commit" },
+        "bundle_sha256": { "$ref": "#/$defs/sha256" },
+        "version": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$" },
+        "checksums_sha256": { "$ref": "#/$defs/sha256" },
+        "artifacts": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "enum": ["darwin/all", "linux/amd64", "linux/arm64", "windows/amd64"] },
+          "additionalProperties": { "$ref": "#/$defs/artifact" }
+        },
+        "scripts": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/fileName" },
+          "additionalProperties": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "sha256", "files"],
+      "properties": {
+        "name": { "$ref": "#/$defs/fileName" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  }
+}

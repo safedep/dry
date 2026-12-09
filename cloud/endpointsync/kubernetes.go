@@ -89,6 +89,8 @@ func DetectKubernetesContext() *KubernetesContext {
 	}
 }
 
+var clusterEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+
 // EndpointID returns "k8s:<cluster>/<namespace>/<workload>", or
 // "k8s:<namespace>/<workload>" with no cluster name. All replicas of one
 // workload share the id, so they show as one endpoint. It returns empty for
@@ -101,9 +103,10 @@ func (c *KubernetesContext) EndpointID() string {
 	if c.Cluster != "" {
 		// KUBE_CLUSTER_NAME is free text from the operator. A "/" in it
 		// would make the id ambiguous against the form with no cluster.
-		// A namespace and a workload name cannot hold a "/".
-		cluster := strings.ReplaceAll(c.Cluster, "/", "_")
-		return fmt.Sprintf("k8s:%s/%s/%s", cluster, c.Namespace, c.WorkloadName)
+		// A namespace and a workload name cannot hold a "/". The escape
+		// keeps two different cluster names apart, such as prod/eu and
+		// prod_eu, and leaves a usual cluster name as it is.
+		return fmt.Sprintf("k8s:%s/%s/%s", clusterEscaper.Replace(c.Cluster), c.Namespace, c.WorkloadName)
 	}
 	return fmt.Sprintf("k8s:%s/%s", c.Namespace, c.WorkloadName)
 }
@@ -121,6 +124,13 @@ func (c *KubernetesContext) EndpointID() string {
 // random suffix too: a StatefulSet named db-245678 has the Pod db-245678-0,
 // and without that check the StatefulSets db-245678 and db-245679 would
 // both get the workload name db.
+//
+// The rule for an ordinal and a random suffix is for a CronJob Pod
+// <cronjob>-<scheduled time>-<random5> and an indexed Job Pod
+// <job>-<index>-<random5>. A DaemonSet whose name ends in a number, such as
+// scanner-2026, has Pods of the same form, and the Pod name cannot tell the
+// two apart. Such a DaemonSet gets the name scanner and shares it with
+// scanner-2027. It must set KUBE_WORKLOAD_NAME.
 func kubernetesWorkloadName(podName string) (string, bool) {
 	segments := strings.Split(podName, "-")
 	last := len(segments) - 1

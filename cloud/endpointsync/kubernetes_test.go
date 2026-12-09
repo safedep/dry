@@ -158,6 +158,9 @@ func TestKubernetesWorkloadName(t *testing.T) {
 		{name: "StatefulSet whose name ends in a hash-like segment", podName: "db-245678-0", want: "db-245678", wantStable: true},
 		{name: "CronJob", podName: "cleanup-4111706356-x7p9q", want: "cleanup", wantStable: true},
 		{name: "indexed Job", podName: "worker-12-x7p9q", want: "worker", wantStable: true},
+		// The Pod name cannot tell this DaemonSet from a CronJob scanner. Such a
+		// DaemonSet sets KUBE_WORKLOAD_NAME.
+		{name: "DaemonSet whose name ends in a number", podName: "scanner-2026-x7p9q", want: "scanner", wantStable: true},
 		{name: "DaemonSet", podName: "scanner-x7p9q", want: "scanner", wantStable: true},
 		{name: "bare name", podName: "unusualpod", want: "unusualpod", wantStable: false},
 		{name: "unrecognized suffix", podName: "my-pod", want: "my-pod", wantStable: false},
@@ -219,7 +222,9 @@ func TestKubernetesContextEndpointID(t *testing.T) {
 	}{
 		{"namespace and workload", &KubernetesContext{Namespace: "payments", WorkloadName: "checkout"}, "k8s:payments/checkout"},
 		{"with a cluster", &KubernetesContext{Cluster: "prod-eu", Namespace: "payments", WorkloadName: "checkout"}, "k8s:prod-eu/payments/checkout"},
-		{"a slash in the cluster", &KubernetesContext{Cluster: "prod/eu", Namespace: "payments", WorkloadName: "checkout"}, "k8s:prod_eu/payments/checkout"},
+		{"a slash in the cluster", &KubernetesContext{Cluster: "prod/eu", Namespace: "payments", WorkloadName: "checkout"}, "k8s:prod%2Feu/payments/checkout"},
+		{"an underscore in the cluster stays apart from a slash", &KubernetesContext{Cluster: "prod_eu", Namespace: "payments", WorkloadName: "checkout"}, "k8s:prod_eu/payments/checkout"},
+		{"an escaped slash in the cluster stays apart from a slash", &KubernetesContext{Cluster: "prod%2Feu", Namespace: "payments", WorkloadName: "checkout"}, "k8s:prod%252Feu/payments/checkout"},
 		{"no workload", &KubernetesContext{Namespace: "payments"}, ""},
 		{"no namespace", &KubernetesContext{WorkloadName: "checkout"}, ""},
 		{"nil", nil, ""},

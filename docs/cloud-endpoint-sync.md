@@ -314,6 +314,11 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
   namespace file, or `KUBE_NAMESPACE` with `KUBE_POD_NAME` or `KUBE_WORKLOAD_NAME`. With no
   `KUBE_WORKLOAD_NAME`, it removes the generated suffix of a Deployment, StatefulSet, Job, CronJob or
   DaemonSet Pod name, so that all replicas share one id.
+- A DaemonSet whose name ends in `-<number>`, such as `scanner-2026`, must set `KUBE_WORKLOAD_NAME`.
+  Its Pod name has the form of a CronJob or indexed Job Pod, so the resolver removes the number, and
+  `scanner-2026` and `scanner-2027` get one id.
+- A `/` in `KUBE_CLUSTER_NAME` becomes `%2F`, and a `%` becomes `%25`. Two different cluster names
+  always give two different ids. A cluster name with neither character stays as it is.
 - The Kubernetes id must pass `ValidateEndpointID`. `KUBE_CLUSTER_NAME` is free text, and a long
   cluster, namespace and workload name can make the id longer than 200 characters. An invalid id
   is an error that wraps `ErrInvalidEndpointID` and names `KUBE_CLUSTER_NAME` and

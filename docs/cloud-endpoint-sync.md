@@ -261,9 +261,9 @@ The resolver automatically collects:
 
 With `WithEndpointID`, the Machine ID is `endpointidentity.MachineID(id)`: the hex HMAC-SHA256 of
 the configured ID with the key `safedep`. The `cloud/endpointidentity` package imports only the
-standard library. A server that derives the endpoint ID on its own, for example
-from a verified workload credential, calls the same function to check the client's Machine ID. The
-output is frozen.
+standard library. Under a workload credential, SafeDep Cloud calls the same function to set the
+Machine ID of the credential's endpoint, so an endpoint that an API key created with the same ID
+keeps its history. The output is frozen.
 
 ### One endpoint id for every tool
 
@@ -272,11 +272,7 @@ machine as many endpoints. A tool resolves the id with `ResolveEndpointID` and p
 `WithEndpointID`:
 
 ```go
-opts := []endpointsync.EndpointIDOption{}
-if _, ok := creds.Workload(); ok {
-    opts = append(opts, endpointsync.WithWorkloadCredential())
-}
-resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, opts...)
+resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID)
 if err != nil {
     return err
 }
@@ -288,16 +284,15 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
 
 | Step | Id | Source |
 | --- | --- | --- |
-| 1 | `gh:<GITHUB_REPOSITORY>`, only with `WithWorkloadCredential` | `workload` |
-| 2 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
-| 3 | `SAFEDEP_ENDPOINT_ID` | `environment` |
-| 4 | `gh:<GITHUB_REPOSITORY>` on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`) | `ci` |
-| 5 | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` | `kubernetes` |
-| 6 | empty: the host name and the machine id of the host | `machine` |
+| 1 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
+| 2 | `SAFEDEP_ENDPOINT_ID` | `environment` |
+| 3 | `gh:<GITHUB_REPOSITORY>` on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`) | `ci` |
+| 4 | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` | `kubernetes` |
+| 5 | empty: the host name and the machine id of the host | `machine` |
 
-- Under a workload credential, SafeDep Cloud accepts only the id that it derives from the job. The
-  resolver logs a warning when the tool id or `SAFEDEP_ENDPOINT_ID` names another id. With no
-  `GITHUB_REPOSITORY` it returns an error.
+- Under a workload credential, SafeDep Cloud replaces the endpoint of each request with the endpoint
+  of the credential (the `endpoint_id` of the token exchange). A tool resolves and sends its own
+  id. It needs no rule for the workload, so a new identity provider needs no change in the tools.
 - The tool id is used as given, because a tool already stores its endpoints under that value.
 - `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID` when it is set: valid UTF-8, at most 200
   characters, and no white space, control character or format character (Unicode category `Cf`,

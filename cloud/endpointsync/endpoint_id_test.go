@@ -1,7 +1,6 @@
 package endpointsync
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"unicode"
 
-	drylog "github.com/safedep/dry/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -211,50 +209,6 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 		got, err := ResolveEndpointID("pmg-runner")
 		require.NoError(t, err)
 		assert.Equal(t, ResolvedEndpointID{ID: "pmg-runner", Source: EndpointIDSourceTool}, got)
-	})
-}
-
-// Under a workload credential, SafeDep Cloud accepts only "gh:<repository>"
-// of the job. Another id fails each sync, so the resolver ignores the tool
-// id and the variable, and warns that they have no effect.
-func TestResolveEndpointIDUnderAWorkloadCredential(t *testing.T) {
-	t.Run("the workload id wins on a self-hosted runner", func(t *testing.T) {
-		clearEndpointIDEnv(t)
-		for key, v := range withEnv(hostedRunnerEnv, map[string]string{
-			"RUNNER_ENVIRONMENT": "self-hosted",
-			EndpointIDEnvVar:     "runner-7",
-		}) {
-			t.Setenv(key, v)
-		}
-		var logs bytes.Buffer
-		restore := drylog.SwapGlobalForTest(&logs)
-		defer restore()
-
-		got, err := ResolveEndpointID("pmg-runner", WithWorkloadCredential())
-		require.NoError(t, err)
-		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceWorkload}, got)
-		assert.Contains(t, logs.String(), "pmg-runner")
-		assert.Contains(t, logs.String(), "runner-7")
-	})
-
-	t.Run("an id equal to the workload id does not warn", func(t *testing.T) {
-		clearEndpointIDEnv(t)
-		t.Setenv("GITHUB_REPOSITORY", "safedep/pmg")
-		var logs bytes.Buffer
-		restore := drylog.SwapGlobalForTest(&logs)
-		defer restore()
-
-		got, err := ResolveEndpointID("gh:safedep/pmg", WithWorkloadCredential())
-		require.NoError(t, err)
-		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceWorkload}, got)
-		assert.Empty(t, logs.String())
-	})
-
-	t.Run("no repository is an error", func(t *testing.T) {
-		clearEndpointIDEnv(t)
-
-		_, err := ResolveEndpointID("pmg-runner", WithWorkloadCredential())
-		assert.ErrorContains(t, err, "GITHUB_REPOSITORY")
 	})
 }
 

@@ -29,9 +29,6 @@ var ErrInvalidEndpointID = errors.New("endpointsync: invalid endpoint id")
 type EndpointIDSource string
 
 const (
-	// EndpointIDSourceWorkload is the id that SafeDep Cloud gives the
-	// workload credential of a CI job.
-	EndpointIDSourceWorkload EndpointIDSource = "workload"
 	// EndpointIDSourceTool is the tool's own id: a flag, a tool variable or
 	// a tool config key.
 	EndpointIDSourceTool EndpointIDSource = "tool"
@@ -91,32 +88,20 @@ func invisibleRune(r rune) bool {
 // of a UTF-8 file, such as Set-Content -Encoding UTF8 of PowerShell 5.1.
 const utf8BOM = "\ufeff"
 
-// EndpointIDOption configures ResolveEndpointID.
-type EndpointIDOption func(*endpointIDConfig)
-
-type endpointIDConfig struct {
-	workload bool
-}
-
-// WithWorkloadCredential tells ResolveEndpointID that the process syncs with
-// a workload credential. SafeDep Cloud then fixes the endpoint id to
-// "gh:<repository>" of the job and refuses each other id, so the tool's own
-// id and SAFEDEP_ENDPOINT_ID have no effect.
-func WithWorkloadCredential() EndpointIDOption {
-	return func(c *endpointIDConfig) { c.workload = true }
-}
-
 // ResolveEndpointID returns the endpoint id of a SafeDep tool on an endpoint
 // that has no daemon: in user mode, with no cloud link, and in a container
 // image. Every tool on one endpoint must send the same id, so each tool calls
 // this function. The order is:
 //
-//  1. the workload id "gh:<repository>", with WithWorkloadCredential only.
-//  2. toolID, the tool's own id from its flag, variable or config key.
-//  3. SAFEDEP_ENDPOINT_ID.
-//  4. "gh:<repository>" on a GitHub-hosted runner.
-//  5. "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
-//  6. the machine id of the host, with an empty ID.
+//  1. toolID, the tool's own id from its flag, variable or config key.
+//  2. SAFEDEP_ENDPOINT_ID.
+//  3. "gh:<repository>" on a GitHub-hosted runner.
+//  4. "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
+//  5. the machine id of the host, with an empty ID.
+//
+// Under a workload credential, SafeDep Cloud replaces the endpoint of each
+// request with the endpoint of the credential. A tool resolves its id the
+// same way, and needs no rule for the workload.
 //
 // toolID is used as given, because a tool already stores its endpoints under
 // that value.
@@ -132,16 +117,7 @@ func WithWorkloadCredential() EndpointIDOption {
 // A Kubernetes id that fails ValidateEndpointID is an error for the same
 // reason. A long KUBE_CLUSTER_NAME, namespace and workload name can make it
 // longer than SafeDep Cloud accepts.
-func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpointID, error) {
-	var cfg endpointIDConfig
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-
-	if cfg.workload {
-		return workloadEndpointID(toolID)
-	}
-
+func ResolveEndpointID(toolID string) (ResolvedEndpointID, error) {
 	if toolID != "" {
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
@@ -170,29 +146,6 @@ func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpoin
 	}
 
 	return ResolvedEndpointID{Source: EndpointIDSourceMachine}, nil
-}
-
-// workloadEndpointID returns the id that SafeDep Cloud derives from the job
-// of a workload credential. It warns when a configured id differs, because
-// the operator expects that id in SafeDep Cloud.
-func workloadEndpointID(toolID string) (ResolvedEndpointID, error) {
-	repository := os.Getenv("GITHUB_REPOSITORY")
-	if repository == "" {
-		return ResolvedEndpointID{}, errors.New("endpointsync: GITHUB_REPOSITORY is not set, " +
-			"so the endpoint id of the workload credential is not known")
-	}
-	id := "gh:" + repository
-
-	for _, configured := range []struct{ name, value string }{
-		{"the endpoint id of the tool", toolID},
-		{EndpointIDEnvVar, os.Getenv(EndpointIDEnvVar)},
-	} {
-		if configured.value != "" && configured.value != id {
-			log.Warnf("endpointsync: the workload credential names the endpoint %s, so %s (%s) has no effect",
-				id, configured.name, configured.value)
-		}
-	}
-	return ResolvedEndpointID{ID: id, Source: EndpointIDSourceWorkload}, nil
 }
 
 // hostedCIEndpointID returns "gh:<repository>" on a GitHub-hosted runner.

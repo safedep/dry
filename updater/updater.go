@@ -57,10 +57,12 @@ type UpdateResult struct {
 	ReleaseNotes string `json:"release_notes,omitempty"`
 }
 
-// Checker checks for newer versions of a project using GitHub releases.
+// Checker checks for newer versions of a project. NewChecker reads GitHub
+// releases, and NewManifestChecker reads the tool manifest.
 type Checker struct {
 	config Config
 	client *http.Client
+	latest func(ctx context.Context, etag string) (latestRelease, error)
 }
 
 // NewChecker creates a new update checker for the given project config.
@@ -88,7 +90,9 @@ func NewChecker(config Config) (*Checker, error) {
 		client = &http.Client{Timeout: config.Timeout}
 	}
 
-	return &Checker{config: config, client: client}, nil
+	c := &Checker{config: config, client: client}
+	c.latest = c.fetchGitHub
+	return c, nil
 }
 
 type githubRelease struct {
@@ -117,6 +121,10 @@ func (c *Checker) Check(ctx context.Context, currentVersion string) (*UpdateResu
 }
 
 func (c *Checker) fetchLatest(ctx context.Context, etag string) (latestRelease, error) {
+	return c.latest(ctx, etag)
+}
+
+func (c *Checker) fetchGitHub(ctx context.Context, etag string) (latestRelease, error) {
 	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest",
 		strings.TrimRight(c.config.BaseURL, "/"), c.config.Owner, c.config.Repo)
 

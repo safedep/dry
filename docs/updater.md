@@ -1,7 +1,8 @@
 # updater
 
-Package `updater` tells a tool that a newer release exists on GitHub. It reads
-`/repos/<owner>/<repo>/releases/latest`, which leaves out drafts and prereleases.
+Package `updater` tells a tool that a newer release exists. `NewChecker` reads GitHub
+`/repos/<owner>/<repo>/releases/latest`, which leaves out drafts and prereleases. `NewManifestChecker`
+reads the tool manifest.
 
 ```go
 import "github.com/safedep/dry/updater"
@@ -13,8 +14,36 @@ checker, err := updater.NewChecker(updater.Config{Owner: "safedep", Repo: "pmg"}
 result, err := checker.Check(ctx, version.Version)
 ```
 
-`Check` and `CheckAsync` also return `ReleaseNotes`, the Markdown body of the release. An agent can
-read the notes and decide whether the update matters. `CachedChecker` does not save them, so
+## Read the tool manifest
+
+GitHub `releases/latest` leaves out prereleases, so a tool that releases only prereleases, such as
+vet v2 on its edge channel, never learns of a newer release from it. `NewManifestChecker` reads the
+version that the tool manifest of pkg.safedep.io names instead, with no call to the GitHub API.
+
+```go
+import "github.com/safedep/dry/updater"
+
+checker, err := updater.NewManifestChecker(updater.ManifestConfig{
+	Tool: "vet",
+	// Return a manifest that supplychain/verifier verified, for example the
+	// one that the tool stored at its last sync.
+	Manifest: func(ctx context.Context) (schema.Manifest, error) { return loadVerifiedManifest(ctx) },
+})
+```
+
+- The checker does not fetch or verify the manifest. It trusts the manifest that `Manifest`
+  returns, so the caller verifies it first. The caller also decides where the manifest comes from: a
+  file on disk, or a fetch that it already makes for installs.
+- `LatestVersion` is the version of the manifest, with no `v` prefix. The result has no `ReleaseURL`
+  and no `ReleaseNotes`.
+- A manifest that cannot be read, or that has no entry for the tool, gives an error. A
+  `CachedChecker` treats the error as no answer and tries again after `RetryInterval`.
+- `CachedChecker` works with both checkers. A manifest checker ignores the saved ETag.
+
+## Release notes
+
+`Check` and `CheckAsync` of a GitHub checker also return `ReleaseNotes`, the Markdown body of the
+release. An agent can read the notes and decide whether the update matters. `CachedChecker` does not save them, so
 `Cached` and `DueNotice` return no notes.
 
 The notes are untrusted data:

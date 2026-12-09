@@ -58,10 +58,9 @@ func TestVerifyManifestAcceptsTheSignatureOfPublishOnMain(t *testing.T) {
 	assert.Equal(t, uint64(413), m.Serial)
 }
 
-// A client that forgets the time or the channel of the check must get an error. The zero time is
-// before every expiry, and an empty channel matches every manifest, so without the error the client
-// would accept an expired manifest, or the manifest of another channel.
-func TestVerifyManifestRequiresTheTimeAndTheChannel(t *testing.T) {
+// A client that forgets the time of the check must get an error. The zero time is before every
+// expiry, so without the error the client would accept an expired manifest.
+func TestVerifyManifestRequiresTheTime(t *testing.T) {
 	s, v := newSigstore(t)
 	expired := freshManifest(t, 413, time.Now().Add(-30*24*time.Hour))
 	bundleJSON, err := s.Sign(expired, publishCert, true)
@@ -74,22 +73,12 @@ func TestVerifyManifestRequiresTheTimeAndTheChannel(t *testing.T) {
 	}{
 		{
 			name:    "no time",
-			policy:  ManifestPolicy{Channel: "stable"},
+			policy:  ManifestPolicy{Channel: schema.ChannelStable},
 			wantErr: "manifest policy: the time of the check is required",
 		},
 		{
-			name:    "no channel",
-			policy:  ManifestPolicy{Now: time.Now()},
-			wantErr: "manifest policy: the channel is required",
-		},
-		{
-			name:    "no channel, for the resign job",
-			policy:  ManifestPolicy{AllowExpired: true},
-			wantErr: "manifest policy: the channel is required",
-		},
-		{
 			name:   "no time, for the resign job",
-			policy: ManifestPolicy{Channel: "stable", AllowExpired: true},
+			policy: ManifestPolicy{Channel: schema.ChannelStable, AllowExpired: true},
 		},
 	}
 	for _, tt := range tests {
@@ -103,6 +92,35 @@ func TestVerifyManifestRequiresTheTimeAndTheChannel(t *testing.T) {
 			assert.Equal(t, uint64(413), m.Serial)
 		})
 	}
+}
+
+// A client that sets no channel reads stable. It must still refuse the manifest of edge: an empty
+// channel that matched every manifest would let an edge manifest replace the stable one.
+func TestVerifyManifestReadsStableWhenTheChannelIsEmpty(t *testing.T) {
+	s, v := newSigstore(t)
+	sign := func(channel string) ([]byte, []byte) {
+		m := sampleManifest(413)
+		m.Channel = channel
+		m.IssuedAt = time.Now().UTC().Truncate(time.Second)
+		m.ExpiresAt = m.IssuedAt.Add(14 * 24 * time.Hour)
+		data := marshal(t, m)
+		bundleJSON, err := s.Sign(data, publishCert, true)
+		require.NoError(t, err)
+		return data, bundleJSON
+	}
+
+	stable, stableBundle := sign(schema.ChannelStable)
+	m, err := v.VerifyManifest(stable, stableBundle, ManifestPolicy{Now: time.Now()})
+	require.NoError(t, err)
+	assert.Equal(t, schema.ChannelStable, m.Channel)
+
+	edge, edgeBundle := sign(schema.ChannelEdge)
+	_, err = v.VerifyManifest(edge, edgeBundle, ManifestPolicy{Now: time.Now()})
+	assert.EqualError(t, err, "manifest channel is edge, want stable")
+
+	m, err = v.VerifyManifest(edge, edgeBundle, ManifestPolicy{Channel: schema.ChannelEdge, Now: time.Now()})
+	require.NoError(t, err)
+	assert.Equal(t, schema.ChannelEdge, m.Channel)
 }
 
 // VerifyManifest fixes the order of the checks: the signature and its Rekor inclusion proof come

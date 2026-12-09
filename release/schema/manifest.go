@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// The channels of the tool manifest.
+const (
+	ChannelStable = "stable"
+	ChannelEdge   = "edge"
+)
+
 // Manifest is the tool manifest of one channel.
 type Manifest struct {
 	Schema        int                     `json:"schema"`

@@ -23,7 +23,7 @@ type Stored struct {
 
 // ManifestPolicy holds what a reader knows before it reads a manifest.
 type ManifestPolicy struct {
-	// Channel is the channel that the reader asked for. It is required.
+	// Channel is the channel that the reader asked for. An empty Channel is schema.ChannelStable.
 	Channel string
 	// Now is the time of the check. It is required unless AllowExpired is set.
 	Now time.Time
@@ -82,17 +82,22 @@ func (v *Verifier) VerifyManifest(manifestJSON, bundleJSON []byte, p ManifestPol
 	return checkManifest(manifestJSON, p)
 }
 
-// validate refuses a policy that would skip a check. The zero time is before every expiry, and an
-// empty channel matches every manifest. A caller that forgets either field would accept an expired
-// manifest, or the manifest of another channel, with no error.
+// validate refuses a policy that would skip the expiry check. The zero time is before every expiry, so a
+// caller that forgets Now would accept an expired manifest with no error.
 func (p ManifestPolicy) validate() error {
-	if p.Channel == "" {
-		return errors.New("manifest policy: the channel is required")
-	}
 	if p.Now.IsZero() && !p.AllowExpired {
 		return errors.New("manifest policy: the time of the check is required")
 	}
 	return nil
+}
+
+// channel returns the channel to check. An empty Channel is stable, so a reader that sets no channel
+// still checks it and refuses the manifest of edge.
+func (p ManifestPolicy) channel() string {
+	if p.Channel == "" {
+		return schema.ChannelStable
+	}
+	return p.Channel
 }
 
 // checkManifest runs steps 3 and 4 on manifest bytes whose signature VerifyManifest verified.
@@ -101,8 +106,8 @@ func checkManifest(manifestJSON []byte, p ManifestPolicy) (schema.Manifest, erro
 	if err != nil {
 		return schema.Manifest{}, err
 	}
-	if m.Channel != p.Channel {
-		return schema.Manifest{}, fmt.Errorf("manifest channel is %s, want %s", m.Channel, p.Channel)
+	if want := p.channel(); m.Channel != want {
+		return schema.Manifest{}, fmt.Errorf("manifest channel is %s, want %s", m.Channel, want)
 	}
 	if p.Stored != nil {
 		if m.Serial < p.Stored.Serial {

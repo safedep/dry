@@ -1,6 +1,6 @@
-# release
+# Release
 
-The packages under `release` check the SafeDep tool releases that pkg.safedep.io serves, such as
+The packages under `release` check the SafeDep tool releases that `pkg.safedep.io` serves, such as
 pmg, vet and the SafeDep CLI. They do not check the open source packages that a user of the tools
 installs. `pkgtool` in `safedep/packages` uses them to publish a release, and a client uses them to
 install one. Both use the same rules, so a file that `pkgtool` publishes is a file that a client
@@ -15,13 +15,12 @@ accepts.
 ```go
 import "github.com/safedep/dry/release/verifier"
 
-tr, err := verifier.FetchTrustedRoot("")      // the public-good trusted root, through TUF
+tr, err := verifier.FetchTrustedRoot() // the public-good trusted root, through TUF
 v := verifier.New(tr)
 
 m, err := v.VerifyManifest(manifestJSON, bundleJSON, verifier.ManifestPolicy{
-	Channel: "stable",
-	Now:     time.Now(),
-	Stored:  stored, // the highest serial that this reader saw, or nil
+	Now:    time.Now(),
+	Stored: stored, // the highest serial that this reader saw, or nil
 })
 
 archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/amd64", pmgPin, fetcher)
@@ -30,7 +29,8 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
 ## Rules
 
 - The verifier checks offline, from bytes. It fetches only through the `Fetcher` that the caller
-  gives, and `FetchTrustedRoot` is the only call that uses the network on its own.
+  gives. `FetchTrustedRoot` and `FetchTrustedRootWithCacheDir` are the only calls that use the network
+  on their own. `FetchTrustedRootWithCacheDir` keeps the TUF cache in a folder that the caller names.
 - The verifier matches each field of the signing certificate exactly: the Subject Alternative Name,
   the issuer, the Source Repository Identifier, the Source Repository Ref and the Source Repository
   Digest. It uses no regular expression.
@@ -42,8 +42,10 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
 - `VerifyManifest` checks, in this order: the signature, the Rekor inclusion proof, the channel, the
   serial against the stored serial, and the expiry.
 - A manifest whose serial equals the stored serial passes only with the same digest.
-- `ManifestPolicy` needs `Channel`, and `Now` unless `AllowExpired` is set. `VerifyManifest` refuses
-  a policy without them, because the zero values would skip the channel check and the expiry check.
+- An empty `ManifestPolicy.Channel` is `stable`. A reader of `edge` sets `Channel: schema.ChannelEdge`.
+  The channel check always runs, so a reader that sets no channel refuses the manifest of `edge`.
+- `ManifestPolicy` needs `Now` unless `AllowExpired` is set. `VerifyManifest` refuses a policy
+  without it, because the zero time would skip the expiry check.
 - Each loader of `schema` checks the document against its JSON Schema first. A field that the schema
   does not name fails the load.
 - A change to the JSON Schemas or to the checks changes what every client accepts. Change them in

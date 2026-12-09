@@ -22,15 +22,24 @@ func New(trusted root.TrustedMaterial) *Verifier {
 	return &Verifier{trusted: trusted}
 }
 
-// FetchTrustedRoot fetches the Sigstore public-good trusted root through TUF. sigstore-go embeds the TUF
-// root.json, which only starts the chain of trust. The trusted root itself comes from the TUF
-// repository, so a new Fulcio key or Rekor shard needs no new release of a program that uses this
-// package. cacheDir overrides the default TUF cache folder when it is not empty.
-func FetchTrustedRoot(cacheDir string) (*root.TrustedRoot, error) {
-	opts := tuf.DefaultOptions()
-	if cacheDir != "" {
-		opts = opts.WithCachePath(cacheDir)
+// FetchTrustedRoot fetches the Sigstore public-good trusted root through TUF, with the default TUF
+// cache folder. sigstore-go embeds the TUF root.json, which only starts the chain of trust. The trusted
+// root itself comes from the TUF repository, so a new Fulcio key or Rekor shard needs no new release of
+// a program that uses this package.
+func FetchTrustedRoot() (*root.TrustedRoot, error) {
+	return fetchTrustedRoot(tuf.DefaultOptions())
+}
+
+// FetchTrustedRootWithCacheDir is FetchTrustedRoot with the TUF cache in cacheDir, for a program that
+// keeps its state in a folder of its own. An empty cacheDir is an error.
+func FetchTrustedRootWithCacheDir(cacheDir string) (*root.TrustedRoot, error) {
+	if cacheDir == "" {
+		return nil, errors.New("fetch the Sigstore trusted root: the TUF cache folder is empty")
 	}
+	return fetchTrustedRoot(tuf.DefaultOptions().WithCachePath(cacheDir))
+}
+
+func fetchTrustedRoot(opts *tuf.Options) (*root.TrustedRoot, error) {
 	tr, err := root.FetchTrustedRootWithOptions(opts)
 	if err != nil {
 		return nil, fmt.Errorf("fetch the Sigstore trusted root through TUF: %w", err)

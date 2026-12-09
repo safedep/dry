@@ -11,6 +11,9 @@
 //		log.Infof("Running in %s for %s", ci.Provider, ci.Repository)
 //	}
 //
+// On a laptop, a desktop or a server that is no known host, Detect finds no
+// host, and the endpoint id falls back to the machine id.
+//
 // A tool can add a host or an agent that dry does not know with
 // WithHostDetectors and WithAgentDetectors. The detectors of the tool run
 // before the built-in detectors.
@@ -74,8 +77,9 @@ type AgentDetector interface {
 	DetectAgent() (Agent, bool)
 }
 
-// Environment is the result of Detect. A nil *Environment is an environment
-// with no host and no agent, for a tool that does not detect.
+// Environment is the result of Detect. An Environment with no host is a plain
+// machine. A nil *Environment is an environment with no host and no agent,
+// for a tool that does not detect.
 type Environment struct {
 	hosts []Host
 	agent *Agent

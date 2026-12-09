@@ -195,3 +195,11 @@ func TestParseChecksums(t *testing.T) {
 		})
 	}
 }
+
+// An empty cache folder would make TUF write its cache into the working directory of the caller. The
+// call refuses it before any network call.
+func TestFetchTrustedRootWithCacheDirRefusesAnEmptyFolder(t *testing.T) {
+	tr, err := FetchTrustedRootWithCacheDir("")
+	assert.Nil(t, tr)
+	assert.EqualError(t, err, "fetch the Sigstore trusted root: the TUF cache folder is empty")
+}

@@ -58,40 +58,30 @@ func TestVerifyManifestAcceptsTheSignatureOfPublishOnMain(t *testing.T) {
 	assert.Equal(t, uint64(413), m.Serial)
 }
 
-// A client that forgets the time of the check must get an error. The zero time is before every
-// expiry, so without the error the client would accept an expired manifest.
-func TestVerifyManifestRequiresTheTime(t *testing.T) {
+// A client that sets no time checks the expiry against the current time. The zero time is before
+// every expiry, so a zero time that reached the check would accept an expired manifest.
+func TestVerifyManifestChecksTheExpiryAtTheCurrentTimeWhenTheTimeIsZero(t *testing.T) {
 	s, v := newSigstore(t)
-	expired := freshManifest(t, 413, time.Now().Add(-30*24*time.Hour))
-	bundleJSON, err := s.Sign(expired, publishCert, true)
-	require.NoError(t, err)
+	sign := func(issuedAt time.Time) ([]byte, []byte) {
+		data := freshManifest(t, 413, issuedAt)
+		bundleJSON, err := s.Sign(data, publishCert, true)
+		require.NoError(t, err)
+		return data, bundleJSON
+	}
+	expired, expiredBundle := sign(time.Now().Add(-30 * 24 * time.Hour))
+	fresh, freshBundle := sign(time.Now())
 
-	tests := []struct {
-		name    string
-		policy  ManifestPolicy
-		wantErr string
-	}{
-		{
-			name:    "no time",
-			policy:  ManifestPolicy{Channel: schema.ChannelStable},
-			wantErr: "manifest policy: the time of the check is required",
-		},
-		{
-			name:   "no time, for the resign job",
-			policy: ManifestPolicy{Channel: schema.ChannelStable, AllowExpired: true},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m, err := v.VerifyManifest(expired, bundleJSON, tt.policy)
-			if tt.wantErr != "" {
-				assert.EqualError(t, err, tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, uint64(413), m.Serial)
-		})
-	}
+	_, err := v.VerifyManifest(expired, expiredBundle, ManifestPolicy{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "manifest expired at")
+
+	m, err := v.VerifyManifest(fresh, freshBundle, ManifestPolicy{})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(413), m.Serial)
+
+	m, err = v.VerifyManifest(expired, expiredBundle, ManifestPolicy{AllowExpired: true})
+	require.NoError(t, err, "the resign job reads an expired manifest")
+	assert.Equal(t, uint64(413), m.Serial)
 }
 
 // A client that sets no channel reads stable. It must still refuse the manifest of edge: an empty

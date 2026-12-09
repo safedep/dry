@@ -18,8 +18,8 @@ import "github.com/safedep/dry/release/verifier"
 tr, err := verifier.FetchTrustedRoot() // the public-good trusted root, through TUF
 v := verifier.New(tr)
 
+// The zero policy reads stable at the current time.
 m, err := v.VerifyManifest(manifestJSON, bundleJSON, verifier.ManifestPolicy{
-	Now:    time.Now(),
 	Stored: stored, // the highest serial that this reader saw, or nil
 })
 
@@ -44,8 +44,8 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
 - A manifest whose serial equals the stored serial passes only with the same digest.
 - An empty `ManifestPolicy.Channel` is `stable`. A reader of `edge` sets `Channel: schema.ChannelEdge`.
   The channel check always runs, so a reader that sets no channel refuses the manifest of `edge`.
-- `ManifestPolicy` needs `Now` unless `AllowExpired` is set. `VerifyManifest` refuses a policy
-  without it, because the zero time would skip the expiry check.
+- A zero `ManifestPolicy.Now` is the current time. The expiry check always runs unless `AllowExpired`
+  is set, and only the resign job sets it.
 - Each loader of `schema` checks the document against its JSON Schema first. A field that the schema
   does not name fails the load.
 - A change to the JSON Schemas or to the checks changes what every client accepts. Change them in

@@ -25,7 +25,7 @@ type Stored struct {
 type ManifestPolicy struct {
 	// Channel is the channel that the reader asked for. An empty Channel is schema.ChannelStable.
 	Channel string
-	// Now is the time of the check. It is required unless AllowExpired is set.
+	// Now is the time of the check. A zero Now is the current time.
 	Now time.Time
 	// Stored is the highest serial that the reader saw, or nil when it saw none.
 	Stored *Stored
@@ -69,9 +69,6 @@ func BundleURL(manifestURL string, manifestJSON []byte) (string, error) {
 //
 // Step 5, the digest and the bundle of each artifact, is VerifyArtifact.
 func (v *Verifier) VerifyManifest(manifestJSON, bundleJSON []byte, p ManifestPolicy) (schema.Manifest, error) {
-	if err := p.validate(); err != nil {
-		return schema.Manifest{}, err
-	}
 	id, err := ManifestIdentity()
 	if err != nil {
 		return schema.Manifest{}, err
@@ -82,13 +79,13 @@ func (v *Verifier) VerifyManifest(manifestJSON, bundleJSON []byte, p ManifestPol
 	return checkManifest(manifestJSON, p)
 }
 
-// validate refuses a policy that would skip the expiry check. The zero time is before every expiry, so a
-// caller that forgets Now would accept an expired manifest with no error.
-func (p ManifestPolicy) validate() error {
-	if p.Now.IsZero() && !p.AllowExpired {
-		return errors.New("manifest policy: the time of the check is required")
+// now returns the time of the check. A zero Now is the current time, so a reader that sets no time
+// still checks the expiry. The zero time is before every expiry and would accept any manifest.
+func (p ManifestPolicy) now() time.Time {
+	if p.Now.IsZero() {
+		return time.Now()
 	}
-	return nil
+	return p.Now
 }
 
 // channel returns the channel to check. An empty Channel is stable, so a reader that sets no channel
@@ -117,7 +114,7 @@ func checkManifest(manifestJSON []byte, p ManifestPolicy) (schema.Manifest, erro
 			return schema.Manifest{}, fmt.Errorf("manifest serial %d equals the stored serial with a different digest", m.Serial)
 		}
 	}
-	if !p.AllowExpired && !p.Now.Before(m.ExpiresAt) {
+	if !p.AllowExpired && !p.now().Before(m.ExpiresAt) {
 		return schema.Manifest{}, fmt.Errorf("manifest expired at %s", m.ExpiresAt.Format(time.RFC3339))
 	}
 	return m, nil

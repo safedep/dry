@@ -196,11 +196,17 @@ read the key when they open the keychain:
 
 - `WithKeychainHandle` wins. The user cloud file is then not read.
 - A file that exists but is not a regular file, is larger than 1 MiB, does not parse, or cannot be
-  read is an error. The tool does not guess where the credential is.
+  read is an error that wraps `ErrInvalidUserCloudFile`. The tool does not guess where the
+  credential is.
 - The reader ignores the other keys of the file, such as the tenant.
 - With no user config directory, for example with no `HOME`, the storage is `keychain`.
-- `NewDefaultCredentialResolver` does not fail on the error. `Resolve` reports it, as for any
-  keychain that cannot open, when the environment has no credentials.
+- `NewDefaultCredentialResolver` does not fail on the error. Credentials in the environment
+  (`SAFEDEP_API_KEY` and `SAFEDEP_TENANT_ID`, or a workload identity) do not depend on the file, so
+  they still win. With no credentials in the environment, `Resolve` returns an error that matches
+  `ErrInvalidUserCloudFile` and does not match `ErrMissingCredentials`.
+- A caller must show an `ErrInvalidUserCloudFile` error to the user. It is a setup error, not a
+  missing sign-in. Do not report it as "not logged in" and do not run anonymously without a
+  warning.
 - `cloud.ReadKeyStorage()` returns the value for a status report. `cloud.UserCloudFilePath()`
   returns the path. dry does not write the file. The CLI owns its other keys.
 

@@ -25,9 +25,11 @@ const (
 	KeyStorageFile KeyStorage = "file"
 )
 
-// ErrInvalidUserCloudFile is returned when the user cloud file is not a
-// regular file, is too large, does not parse, or holds an unknown
-// cloud.key_storage.
+// ErrInvalidUserCloudFile is returned when the user cloud file exists but
+// cannot be read, is not a regular file, is too large, does not parse, or
+// holds an unknown cloud.key_storage. It does not wrap
+// ErrMissingCredentials: the caller must show it, not treat it as a missing
+// sign-in.
 var ErrInvalidUserCloudFile = errors.New("cloud: invalid user cloud file")
 
 const (
@@ -69,9 +71,10 @@ func UserCloudFilePath() (string, error) {
 // credential stays in the OS keychain.
 //
 // A file that exists but cannot be read, or that holds a value other than
-// "keychain" or "file", is an error. The caller then fails visibly. It does
-// not guess the storage, because a wrong guess either reads a plaintext file
-// that the user did not choose or hides the credential that the user saved.
+// "keychain" or "file", is an error that wraps ErrInvalidUserCloudFile. The
+// caller then fails visibly. It does not guess the storage, because a wrong
+// guess either reads a plaintext file that the user did not choose or hides
+// the credential that the user saved.
 func ReadKeyStorage() (KeyStorage, error) {
 	path, err := UserCloudFilePath()
 	if err != nil {
@@ -111,7 +114,7 @@ func readUserCloudFile(path string) ([]byte, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("cloud: failed to read %s: %w", path, err)
+		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInvalidUserCloudFile, path)
@@ -119,13 +122,13 @@ func readUserCloudFile(path string) ([]byte, error) {
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("cloud: failed to read %s: %w", path, err)
+		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxUserCloudFileSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("cloud: failed to read %s: %w", path, err)
+		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
 	if len(data) > maxUserCloudFileSize {
 		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidUserCloudFile, path, maxUserCloudFileSize)

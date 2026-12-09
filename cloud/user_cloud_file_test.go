@@ -200,6 +200,45 @@ func TestDefaultCredentialResolverFollowsKeyStorage(t *testing.T) {
 	}
 }
 
+// A broken user cloud file is a setup error. If it matched
+// ErrMissingCredentials, vet would run anonymously with no warning and the
+// CLI would say "not logged in". Credentials in the environment do not
+// depend on the file, so they still win.
+func TestDefaultCredentialResolverReportsAnInvalidUserCloudFile(t *testing.T) {
+	cases := []struct {
+		name      string
+		cloudFile string
+	}{
+		{"an unknown key_storage", "cloud:\n  key_storage: plaintext\n"},
+		{"a file that does not parse", "cloud: [\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cloudFile := isolateUserDirs(t)
+			clearCredentialEnv(t)
+			writeUserCloudFile(t, cloudFile, tc.cloudFile)
+			fakeOSKeychain(t, newMemKeychain(nil))
+
+			r, err := NewDefaultCredentialResolver(CredentialTypeAPIKey)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, r.Close()) }()
+
+			creds, err := r.Resolve()
+			require.ErrorIs(t, err, ErrInvalidUserCloudFile)
+			assert.NotErrorIs(t, err, ErrMissingCredentials)
+			assert.ErrorContains(t, err, cloudFile)
+			assert.Nil(t, creds)
+
+			t.Setenv(apiKeyEnvVar, "sk-env")
+			t.Setenv(tenantEnvVar, "env.safedep.io")
+			creds, err = r.Resolve()
+			require.NoError(t, err)
+			assert.Equal(t, CredentialSourceEnvironment, creds.Source())
+		})
+	}
+}
+
 // A tool that saves a key, such as a login, must write it where the
 // resolvers of the other tools read it.
 func TestKeychainCredentialStoreSavesToTheFileUnderFileStorage(t *testing.T) {
@@ -291,6 +330,17 @@ func TestReadKeyStorage(t *testing.T) {
 		{
 			name:    "a file that does not parse",
 			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud: [\n") },
+			wantErr: ErrInvalidUserCloudFile,
+		},
+		{
+			name: "a path that cannot be read",
+			setup: func(t *testing.T, path string) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Windows reports a file in the parent path as a missing path")
+				}
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Dir(path), nil, 0o600))
+			},
 			wantErr: ErrInvalidUserCloudFile,
 		},
 		{

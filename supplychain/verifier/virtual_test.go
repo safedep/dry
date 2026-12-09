@@ -58,6 +58,53 @@ func TestVerifyManifestAcceptsTheSignatureOfPublishOnMain(t *testing.T) {
 	assert.Equal(t, uint64(413), m.Serial)
 }
 
+// A client that forgets the time or the channel of the check must get an error. The zero time is
+// before every expiry, and an empty channel matches every manifest, so without the error the client
+// would accept an expired manifest, or the manifest of another channel.
+func TestVerifyManifestRequiresTheTimeAndTheChannel(t *testing.T) {
+	s, v := newSigstore(t)
+	expired := freshManifest(t, 413, time.Now().Add(-30*24*time.Hour))
+	bundleJSON, err := s.Sign(expired, publishCert, true)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		policy  ManifestPolicy
+		wantErr string
+	}{
+		{
+			name:    "no time",
+			policy:  ManifestPolicy{Channel: "stable"},
+			wantErr: "manifest policy: the time of the check is required",
+		},
+		{
+			name:    "no channel",
+			policy:  ManifestPolicy{Now: time.Now()},
+			wantErr: "manifest policy: the channel is required",
+		},
+		{
+			name:    "no channel, for the resign job",
+			policy:  ManifestPolicy{AllowExpired: true},
+			wantErr: "manifest policy: the channel is required",
+		},
+		{
+			name:   "no time, for the resign job",
+			policy: ManifestPolicy{Channel: "stable", AllowExpired: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := v.VerifyManifest(expired, bundleJSON, tt.policy)
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, uint64(413), m.Serial)
+		})
+	}
+}
+
 // VerifyManifest fixes the order of the checks: the signature and its Rekor inclusion proof come
 // before any field of the manifest is trusted, then the serial, then the expiry. A reader that checked
 // the serial first would act on bytes that nobody signed.
@@ -85,25 +132,25 @@ func TestVerifyManifestRunsTheChecksInOrder(t *testing.T) {
 		{
 			name:    "a signature from another branch fails before the serial and the expiry",
 			bundle:  sign(otherBranch, true),
-			policy:  ManifestPolicy{Now: now, Stored: stored},
+			policy:  ManifestPolicy{Channel: "stable", Now: now, Stored: stored},
 			wantErr: "manifest signature",
 		},
 		{
 			name:    "a signature with no inclusion proof fails before the serial and the expiry",
 			bundle:  sign(publishCert, false),
-			policy:  ManifestPolicy{Now: now, Stored: stored},
+			policy:  ManifestPolicy{Channel: "stable", Now: now, Stored: stored},
 			wantErr: "inclusion proof",
 		},
 		{
 			name:    "a signed manifest below the stored serial fails before the expiry",
 			bundle:  sign(publishCert, true),
-			policy:  ManifestPolicy{Now: now, Stored: stored},
+			policy:  ManifestPolicy{Channel: "stable", Now: now, Stored: stored},
 			wantErr: "below the stored serial",
 		},
 		{
 			name:    "a signed manifest above the stored serial fails on the expiry",
 			bundle:  sign(publishCert, true),
-			policy:  ManifestPolicy{Now: now, Stored: &Stored{Serial: 1, Digest: "x"}},
+			policy:  ManifestPolicy{Channel: "stable", Now: now, Stored: &Stored{Serial: 1, Digest: "x"}},
 			wantErr: "expired",
 		},
 	}

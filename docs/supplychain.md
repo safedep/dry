@@ -40,6 +40,8 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
 - `VerifyManifest` checks, in this order: the signature, the Rekor inclusion proof, the channel, the
   serial against the stored serial, and the expiry.
 - A manifest whose serial equals the stored serial passes only with the same digest.
+- `ManifestPolicy` needs `Channel`, and `Now` unless `AllowExpired` is set. `VerifyManifest` refuses
+  a policy without them, because the zero values would skip the channel check and the expiry check.
 - Each loader of `schema` checks the document against its JSON Schema first. A field that the schema
   does not name fails the load.
 - A change to the JSON Schemas or to the checks changes what every client accepts. Change them in

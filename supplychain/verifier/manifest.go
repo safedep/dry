@@ -23,9 +23,9 @@ type Stored struct {
 
 // ManifestPolicy holds what a reader knows before it reads a manifest.
 type ManifestPolicy struct {
-	// Channel is the channel that the reader asked for.
+	// Channel is the channel that the reader asked for. It is required.
 	Channel string
-	// Now is the time of the check.
+	// Now is the time of the check. It is required unless AllowExpired is set.
 	Now time.Time
 	// Stored is the highest serial that the reader saw, or nil when it saw none.
 	Stored *Stored
@@ -69,6 +69,9 @@ func BundleURL(manifestURL string, manifestJSON []byte) (string, error) {
 //
 // Step 5, the digest and the bundle of each artifact, is VerifyArtifact.
 func (v *Verifier) VerifyManifest(manifestJSON, bundleJSON []byte, p ManifestPolicy) (schema.Manifest, error) {
+	if err := p.validate(); err != nil {
+		return schema.Manifest{}, err
+	}
 	id, err := ManifestIdentity()
 	if err != nil {
 		return schema.Manifest{}, err
@@ -79,13 +82,26 @@ func (v *Verifier) VerifyManifest(manifestJSON, bundleJSON []byte, p ManifestPol
 	return checkManifest(manifestJSON, p)
 }
 
+// validate refuses a policy that would skip a check. The zero time is before every expiry, and an
+// empty channel matches every manifest. A caller that forgets either field would accept an expired
+// manifest, or the manifest of another channel, with no error.
+func (p ManifestPolicy) validate() error {
+	if p.Channel == "" {
+		return errors.New("manifest policy: the channel is required")
+	}
+	if p.Now.IsZero() && !p.AllowExpired {
+		return errors.New("manifest policy: the time of the check is required")
+	}
+	return nil
+}
+
 // checkManifest runs steps 3 and 4 on manifest bytes whose signature VerifyManifest verified.
 func checkManifest(manifestJSON []byte, p ManifestPolicy) (schema.Manifest, error) {
 	m, err := schema.ParseManifest(manifestJSON)
 	if err != nil {
 		return schema.Manifest{}, err
 	}
-	if p.Channel != "" && m.Channel != p.Channel {
+	if m.Channel != p.Channel {
 		return schema.Manifest{}, fmt.Errorf("manifest channel is %s, want %s", m.Channel, p.Channel)
 	}
 	if p.Stored != nil {

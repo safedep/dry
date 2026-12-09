@@ -97,30 +97,30 @@ func TestCheckManifestRefusesAReplayAndAnExpiredManifest(t *testing.T) {
 		{
 			name:   "the stored manifest again",
 			data:   current,
-			policy: ManifestPolicy{Now: issued.Add(time.Hour), Stored: &Stored{Serial: 412, Digest: SHA256Hex(current)}},
+			policy: ManifestPolicy{Channel: "stable", Now: issued.Add(time.Hour), Stored: &Stored{Serial: 412, Digest: SHA256Hex(current)}},
 		},
 		{
 			name:    "a lower serial",
 			data:    current,
-			policy:  ManifestPolicy{Now: issued.Add(time.Hour), Stored: &Stored{Serial: 413, Digest: "x"}},
+			policy:  ManifestPolicy{Channel: "stable", Now: issued.Add(time.Hour), Stored: &Stored{Serial: 413, Digest: "x"}},
 			wantErr: "below the stored serial",
 		},
 		{
 			name:    "the stored serial with other content",
 			data:    other,
-			policy:  ManifestPolicy{Now: issued.Add(time.Hour), Stored: &Stored{Serial: 412, Digest: SHA256Hex(current)}},
+			policy:  ManifestPolicy{Channel: "stable", Now: issued.Add(time.Hour), Stored: &Stored{Serial: 412, Digest: SHA256Hex(current)}},
 			wantErr: "different digest",
 		},
 		{
 			name:    "expired",
 			data:    current,
-			policy:  ManifestPolicy{Now: issued.Add(14 * 24 * time.Hour)},
+			policy:  ManifestPolicy{Channel: "stable", Now: issued.Add(14 * 24 * time.Hour)},
 			wantErr: "expired",
 		},
 		{
 			name:   "expired, for the resign job",
 			data:   current,
-			policy: ManifestPolicy{Now: issued.Add(30 * 24 * time.Hour), AllowExpired: true},
+			policy: ManifestPolicy{Channel: "stable", Now: issued.Add(30 * 24 * time.Hour), AllowExpired: true},
 		},
 		{
 			name:    "another channel",
@@ -131,7 +131,7 @@ func TestCheckManifestRefusesAReplayAndAnExpiredManifest(t *testing.T) {
 		{
 			name:    "a field that the schema does not name",
 			data:    []byte(`{"schema":1,"extra":true}`),
-			policy:  ManifestPolicy{Now: issued},
+			policy:  ManifestPolicy{Channel: "stable", Now: issued},
 			wantErr: "manifest.schema.json",
 		},
 	}
@@ -153,7 +153,7 @@ func TestCheckManifestRefusesAReplayAndAnExpiredManifest(t *testing.T) {
 // when the bundle is a valid Sigstore signature of the bytes.
 func TestVerifyManifestRefusesASignatureFromAnotherIdentity(t *testing.T) {
 	v := testVerifier(t)
-	_, err := v.VerifyManifest(readFixture(t, "checksums.txt"), readFixture(t, "checksums.txt.sigstore.json"), ManifestPolicy{Now: issued})
+	_, err := v.VerifyManifest(readFixture(t, "checksums.txt"), readFixture(t, "checksums.txt.sigstore.json"), ManifestPolicy{Channel: "stable", Now: issued})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "manifest signature")
 	assert.Contains(t, err.Error(), "https://github.com/safedep/packages/.github/workflows/publish.yml@refs/heads/main")

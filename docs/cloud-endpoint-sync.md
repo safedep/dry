@@ -265,6 +265,72 @@ standard library. A server that derives the endpoint ID on its own, for example
 from a verified workload credential, calls the same function to check the client's Machine ID. The
 output is frozen.
 
+### One endpoint id for every tool
+
+Every SafeDep tool on one endpoint must send the same endpoint id. Otherwise SafeDep Cloud shows one
+machine as many endpoints. A tool resolves the id with `ResolveEndpointID` and passes it to
+`WithEndpointID`:
+
+```go
+opts := []endpointsync.EndpointIDOption{}
+if _, ok := creds.Workload(); ok {
+    opts = append(opts, endpointsync.WithWorkloadCredential())
+}
+resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, opts...)
+if err != nil {
+    return err
+}
+identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID(resolved.ID))
+// resolved.Source says where the id comes from, for a status report.
+```
+
+`ResolveEndpointID` serves an endpoint with no daemon. It takes the first step that gives an id:
+
+| Step | Id | Source |
+| --- | --- | --- |
+| 1 | `gh:<GITHUB_REPOSITORY>`, only with `WithWorkloadCredential` | `workload` |
+| 2 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
+| 3 | `SAFEDEP_ENDPOINT_ID` | `environment` |
+| 4 | `gh:<GITHUB_REPOSITORY>` on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`) | `ci` |
+| 5 | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` | `kubernetes` |
+| 6 | empty: the host name and the machine id of the host | `machine` |
+
+- Under a workload credential, SafeDep Cloud accepts only the id that it derives from the job. The
+  resolver logs a warning when the tool id or `SAFEDEP_ENDPOINT_ID` names another id. With no
+  `GITHUB_REPOSITORY` it returns an error.
+- The tool id is used as given, because a tool already stores its endpoints under that value.
+- `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID`: not empty, valid UTF-8, at most 200
+  characters, and no white space or control character. The resolver does not trim it. An invalid
+  value, an empty value included, is an error that wraps `ErrInvalidEndpointID`. The resolver does
+  not skip to the next step, because the machine id would merge a pool of machines that share a
+  cloned machine id. Unset the variable to use the next step.
+- A self-hosted runner gets no CI id. It is a persistent machine that builds many repositories. An
+  ephemeral self-hosted fleet sets `SAFEDEP_ENDPOINT_ID`.
+- `DetectKubernetesContext` finds the Pod from `KUBERNETES_SERVICE_HOST`, the service account
+  namespace file, or `KUBE_NAMESPACE` with `KUBE_POD_NAME` or `KUBE_WORKLOAD_NAME`. With no
+  `KUBE_WORKLOAD_NAME`, it removes the generated suffix of a Deployment, StatefulSet, Job, CronJob or
+  DaemonSet Pod name, so that all replicas share one id.
+
+### The endpoint id of a managed endpoint
+
+On a managed endpoint, only the daemon checks in. It calls `ResolveManagedEndpointID`, which reads
+the endpoint id file and else uses the machine id. It reads no variable and no tool id, so a user
+cannot move the endpoint or merge it with another.
+
+| OS | Endpoint id file (`ManagedEndpointIDFilePath`) |
+| --- | --- |
+| Linux | `/etc/safedep/endpoint-id` |
+| macOS | `/Library/Application Support/safedep/endpoint-id` |
+| Windows | `%ProgramData%\safedep\endpoint-id`, with the folder from the shell, not from the variable |
+
+- No file: the machine id, with the source `machine`.
+- The resolver trims white space from the value, then checks it with `ValidateEndpointID`.
+- A file that is invalid, is a symlink or not a regular file, is larger than 4 KiB, or cannot be
+  read is an error. The resolver does not fall back to the machine id, because the file names one
+  machine of a pool that shares a cloned machine id.
+- dry does not write the file. The SafeDep CLI writes it at install, and checks the value with
+  `ValidateEndpointID`.
+
 ## Error Handling
 
 | Error | Meaning | Action |

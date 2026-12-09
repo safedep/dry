@@ -128,6 +128,10 @@ func WithWorkloadCredential() EndpointIDOption {
 // ValidateEndpointID. An invalid value is an error and not a skip. A fall
 // back to the machine id would merge the machines of a pool that share a
 // cloned machine id, which is the case that the variable is for.
+//
+// A Kubernetes id that fails ValidateEndpointID is an error for the same
+// reason. A long KUBE_CLUSTER_NAME, namespace and workload name can make it
+// longer than SafeDep Cloud accepts.
 func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpointID, error) {
 	var cfg endpointIDConfig
 	for _, opt := range opts {
@@ -158,6 +162,10 @@ func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpoin
 	}
 
 	if id := DetectKubernetesContext().EndpointID(); id != "" {
+		if err := ValidateEndpointID(id); err != nil {
+			return ResolvedEndpointID{}, fmt.Errorf("Kubernetes endpoint id %q: %w. "+
+				"Change KUBE_CLUSTER_NAME, or set %s", id, err, EndpointIDEnvVar)
+		}
 		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceKubernetes}, nil
 	}
 

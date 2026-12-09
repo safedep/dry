@@ -181,6 +181,29 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI}, got)
 	})
 
+	// KUBE_CLUSTER_NAME is free text from the operator. SafeDep Cloud
+	// rejects an id that is too long, so each sync would fail later with no
+	// name of the cause.
+	t.Run("an invalid Kubernetes id is an error", func(t *testing.T) {
+		for name, cluster := range map[string]string{
+			"too long":      strings.Repeat("c", 200),
+			"holds a space": "prod eu",
+		} {
+			t.Run(name, func(t *testing.T) {
+				clearEndpointIDEnv(t)
+				t.Setenv("KUBE_NAMESPACE", "payments")
+				t.Setenv("KUBE_WORKLOAD_NAME", "checkout")
+				t.Setenv("KUBE_CLUSTER_NAME", cluster)
+
+				got, err := ResolveEndpointID("")
+				require.ErrorIs(t, err, ErrInvalidEndpointID)
+				assert.ErrorContains(t, err, "KUBE_CLUSTER_NAME")
+				assert.ErrorContains(t, err, EndpointIDEnvVar)
+				assert.Equal(t, ResolvedEndpointID{}, got)
+			})
+		}
+	})
+
 	t.Run("a tool id hides an invalid variable", func(t *testing.T) {
 		clearEndpointIDEnv(t)
 		t.Setenv(EndpointIDEnvVar, "runner 7")

@@ -142,7 +142,11 @@ func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpoin
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
 
-	if id := os.Getenv(EndpointIDEnvVar); id != "" {
+	id, set := os.LookupEnv(EndpointIDEnvVar)
+	if set && id == "" {
+		log.Debugf("endpointsync: %s is empty, so the next source applies", EndpointIDEnvVar)
+	}
+	if id != "" {
 		if err := ValidateEndpointID(id); err != nil {
 			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
 		}

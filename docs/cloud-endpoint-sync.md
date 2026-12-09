@@ -299,14 +299,15 @@ identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID
   resolver logs a warning when the tool id or `SAFEDEP_ENDPOINT_ID` names another id. With no
   `GITHUB_REPOSITORY` it returns an error.
 - The tool id is used as given, because a tool already stores its endpoints under that value.
-- `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID`: not empty, valid UTF-8, at most 200
+- `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID` when it is set: valid UTF-8, at most 200
   characters, and no white space, control character or format character (Unicode category `Cf`,
   such as a byte order mark or a zero width space). The resolver does not trim it. An invalid
   value is an error that wraps `ErrInvalidEndpointID`. The resolver does not skip to the next
   step, because the machine id would merge a pool of machines that share a cloned machine id.
-- An empty `SAFEDEP_ENDPOINT_ID` is the same as an unset one, and the next step applies. A CI file
-  such as `SAFEDEP_ENDPOINT_ID: ${{ vars.X }}` sets it to empty when the CI variable has no value,
-  and that must not stop the check-in of every tool.
+- An empty `SAFEDEP_ENDPOINT_ID` is the same as an unset one, and the next step applies. The
+  resolver writes a debug log line for it. A CI file such as `SAFEDEP_ENDPOINT_ID: ${{ vars.X }}`
+  sets it to empty when the CI variable has no value, and that must not stop the check-in of every
+  tool.
 - A self-hosted runner gets no CI id. It is a persistent machine that builds many repositories. An
   ephemeral self-hosted fleet sets `SAFEDEP_ENDPOINT_ID`.
 - `DetectKubernetesContext` finds the Pod from `KUBERNETES_SERVICE_HOST`, the service account

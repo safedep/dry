@@ -50,14 +50,14 @@ func TestResolveEndpointID(t *testing.T) {
 		name     string
 		toolID   string
 		variable string
-		env      *environment.Environment
+		hosts    []environment.Host
 		want     ResolvedEndpointID
 	}{
 		{
 			name:     "the tool id wins over every other source",
 			toolID:   "team/service",
 			variable: "runner-7",
-			env:      detectWith(ciHost, kubernetesHost),
+			hosts:    []environment.Host{ciHost, kubernetesHost},
 			want:     ResolvedEndpointID{ID: "team/service", Source: EndpointIDSourceTool},
 		},
 		{
@@ -68,32 +68,32 @@ func TestResolveEndpointID(t *testing.T) {
 		{
 			name:     "SAFEDEP_ENDPOINT_ID wins over every host",
 			variable: "runner-7",
-			env:      detectWith(ciHost, kubernetesHost),
+			hosts:    []environment.Host{ciHost, kubernetesHost},
 			want:     ResolvedEndpointID{ID: "runner-7", Source: EndpointIDSourceVariable},
 		},
 		{
-			name: "the first host names the endpoint",
-			env:  detectWith(ciHost, kubernetesHost),
-			want: ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI},
+			name:  "the first host names the endpoint",
+			hosts: []environment.Host{ciHost, kubernetesHost},
+			want:  ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI},
 		},
 		{
-			name: "a host with no id lets the next host apply",
-			env:  detectWith(selfHostedCI, kubernetesHost),
-			want: ResolvedEndpointID{ID: "k8s:prod-eu/payments/checkout", Source: EndpointIDSourceKubernetes},
+			name:  "a host with no id lets the next host apply",
+			hosts: []environment.Host{selfHostedCI, kubernetesHost},
+			want:  ResolvedEndpointID{ID: "k8s:prod-eu/payments/checkout", Source: EndpointIDSourceKubernetes},
 		},
 		{
-			name: "the host of a tool names its own source",
-			env:  detectWith(fixedHost{kind: "vdi", id: "vdi:pool-7"}),
-			want: ResolvedEndpointID{ID: "vdi:pool-7", Source: "vdi"},
+			name:  "the host of a tool names its own source",
+			hosts: []environment.Host{fixedHost{kind: "vdi", id: "vdi:pool-7"}},
+			want:  ResolvedEndpointID{ID: "vdi:pool-7", Source: "vdi"},
 		},
 		{
 			name: "no host is the machine id",
 			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
 		},
 		{
-			name: "hosts with no id give the machine id",
-			env:  detectWith(selfHostedCI, fixedHost{kind: environment.HostKindKubernetes}),
-			want: ResolvedEndpointID{Source: EndpointIDSourceMachine},
+			name:  "hosts with no id give the machine id",
+			hosts: []environment.Host{selfHostedCI, fixedHost{kind: environment.HostKindKubernetes}},
+			want:  ResolvedEndpointID{Source: EndpointIDSourceMachine},
 		},
 	}
 
@@ -101,12 +101,16 @@ func TestResolveEndpointID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EndpointIDEnvVar, tc.variable)
 			// The built-in detectors run after the hosts of the case. Clear the
-			// variables of a CI runner or a Pod that runs the test.
+			// variables of a CI runner or a Pod that runs the test before Detect.
 			for _, key := range []string{"GITHUB_ACTIONS", "KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE"} {
 				t.Setenv(key, "")
 			}
+			var env *environment.Environment
+			if tc.hosts != nil {
+				env = detectWith(tc.hosts...)
+			}
 
-			got, err := ResolveEndpointID(tc.toolID, tc.env)
+			got, err := ResolveEndpointID(tc.toolID, env)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})

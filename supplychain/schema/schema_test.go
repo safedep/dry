@@ -184,6 +184,10 @@ func FuzzParseManifest(f *testing.F) {
 	f.Add([]byte(strings.Replace(string(valid), `"version": "2.4.0",
           "record"`, `"version": "2.4.1",
           "record"`, 1)))
+	// The schema check keeps the last "tools", but encoding/json merges both into one map. The tool
+	// ghost then skips the schema, and the write and read fail.
+	f.Add([]byte(strings.Replace(string(valid), `"tools": {`,
+		`"tools": {"ghost": {"version": "1.0.0", "min_version": "1.0.0", "allowed": [{"version": "1.0.0"}]}}, "tools": {`, 1)))
 	f.Add([]byte(`{"schema":1}`))
 	f.Add([]byte(`[]`))
 	f.Add([]byte(``))
@@ -217,4 +221,7 @@ func TestReleaseRecordReadsBackAndRefusesAnUnknownField(t *testing.T) {
 	assert.Error(t, err)
 	_, err = ParseReleaseRecord([]byte(strings.Replace(string(data), `"source_commit": "`, `"source_commit": "x`, 1)))
 	assert.Error(t, err, "the artifact definition of the manifest schema applies")
+	_, err = ParseReleaseRecord([]byte(strings.Replace(string(data), `"artifacts": {`,
+		`"artifacts": {"linux/all": {"url": "https://example.com/x"}}, "artifacts": {`, 1)))
+	assert.ErrorContains(t, err, "duplicate key", "a second artifacts member would merge into the map past the schema")
 }

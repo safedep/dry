@@ -89,12 +89,61 @@ func validateJSON(k Kind, data []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := rejectDuplicateKeys(data); err != nil {
+		return fmt.Errorf("parse JSON: %w", err)
+	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("parse JSON: %w", err)
 	}
 	if err := all[k].Validate(doc); err != nil {
 		return fmt.Errorf("%s: %w", k, err)
+	}
+	return nil
+}
+
+// rejectDuplicateKeys fails when an object of data names one key twice. The schema check keeps the
+// last member, but encoding/json merges two objects into one map. Without this check a document could
+// pass the schema and still decode to a value that the schema did not check. yaml.v3 already refuses
+// a duplicate key.
+func rejectDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return walkJSONValue(dec, "")
+}
+
+func walkJSONValue(dec *json.Decoder, path string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyTok.(string)
+			if seen[key] {
+				return fmt.Errorf("%s/%s: duplicate key", path, key)
+			}
+			seen[key] = true
+			if err := walkJSONValue(dec, path+"/"+key); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case json.Delim('['):
+		for i := 0; dec.More(); i++ {
+			if err := walkJSONValue(dec, fmt.Sprintf("%s/%d", path, i)); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
 	}
 	return nil
 }

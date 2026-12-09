@@ -73,6 +73,20 @@ func TestWriteFileSetsTheMode(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 }
 
+// A file system allows a name of 255 bytes. The temporary name must fit in
+// the same limit, or the write of a valid target fails.
+func TestWriteFileReplacesATargetWithALongName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("a", 255))
+
+	require.NoError(t, WriteFile(path, []byte("x"), 0o600))
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "x", string(got))
+	assert.Empty(t, tempFiles(t, dir))
+}
+
 // An installer checks the digest of the bytes that it copied. A failed check
 // must keep the working file in place and leave no temporary file.
 func TestWriteFileFromKeepsTheOldFileWhenTheCheckFails(t *testing.T) {
@@ -143,6 +157,8 @@ func TestMkdirPrivate(t *testing.T) {
 	link := filepath.Join(base, "link")
 	symlink(t, t.TempDir(), link)
 	_, err = MkdirPrivate(link)
+	assert.ErrorAs(t, err, &unsafe)
+	_, err = MkdirPrivate(link + string(filepath.Separator))
 	assert.ErrorAs(t, err, &unsafe)
 }
 

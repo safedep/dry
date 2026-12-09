@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -217,9 +218,10 @@ func (c *CachedChecker) refresh(ctx context.Context, etag string) error {
 		entry.ReleaseURL = latest.release.HTMLURL
 		entry.ETag = latest.etag
 	}
-	// A saved answer can name the version that the manifest now revokes.
-	// The notice must not send the user to an update that fails.
-	if revoked != nil && entry.LatestVersion == revoked.version {
+	// A saved answer can name a version that the manifest now revokes, also
+	// one other than its current version. The notice must not send the user
+	// to an update that fails.
+	if revoked != nil && slices.Contains(revoked.revoked, entry.LatestVersion) {
 		entry.LatestVersion = ""
 		entry.ReleaseURL = ""
 	}

@@ -15,6 +15,9 @@ import (
 // A symbolic link or a file at path gives an *UnsafeFileError, so a caller
 // never writes through a link that someone planted.
 func MkdirPrivate(path string) (bool, error) {
+	// Lstat follows a link when the path ends in a separator, so "link/"
+	// would read as the folder that the link points to.
+	path = filepath.Clean(path)
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.IsDir() {

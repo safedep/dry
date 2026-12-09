@@ -57,16 +57,18 @@ func (c ManifestConfig) latest(ctx context.Context, _ string) (latestRelease, er
 	// release/verifier refuses to install a revoked version. Offering it
 	// would send the user to an update that fails.
 	if slices.Contains(m.Revoked[c.Tool], tool.Version) {
-		return latestRelease{}, &revokedError{tool: c.Tool, version: tool.Version}
+		return latestRelease{}, &revokedError{tool: c.Tool, version: tool.Version, revoked: m.Revoked[c.Tool]}
 	}
 	return latestRelease{release: githubRelease{TagName: tool.Version}}, nil
 }
 
 // revokedError is a manifest that names a revoked version. It is an answer,
-// not a failed read, so CachedChecker drops a saved offer of that version.
+// not a failed read, so CachedChecker drops a saved offer of a version in
+// revoked, the full list of revoked versions of the tool.
 type revokedError struct {
 	tool    string
 	version string
+	revoked []string
 }
 
 func (e *revokedError) Error() string {

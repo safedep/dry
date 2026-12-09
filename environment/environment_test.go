@@ -1,8 +1,10 @@
 package environment
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +27,7 @@ func clearEnv(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	setKubernetesNamespaceFile(t, false, "")
-	setKubernetesHostname(t, "", nil)
+	setHostname(t, "", nil)
 }
 
 // setKubernetesNamespaceFile points the detector at a temp namespace file,
@@ -44,11 +46,11 @@ func setKubernetesNamespaceFile(t *testing.T, present bool, content string) {
 	kubernetesNamespacePath = path
 }
 
-func setKubernetesHostname(t *testing.T, name string, err error) {
+func setHostname(t *testing.T, name string, err error) {
 	t.Helper()
-	orig := kubernetesHostname
-	t.Cleanup(func() { kubernetesHostname = orig })
-	kubernetesHostname = func() (string, error) { return name, err }
+	orig := hostname
+	t.Cleanup(func() { hostname = orig })
+	hostname = func() (string, error) { return name, err }
 }
 
 func setEnv(t *testing.T, env map[string]string) {
@@ -83,7 +85,7 @@ func (f agentDetectorFunc) DetectAgent() (Agent, bool) { return f() }
 
 // A CI job can run in a Pod. A tool reads both hosts, and the endpoint id
 // takes the first host in a fixed order, so every tool must see the same
-// order: the tool's detectors, then CI, then Kubernetes.
+// order: the tool's detectors, then CI, then Kubernetes, then the machine.
 func TestDetectKeepsEveryHostInAFixedOrder(t *testing.T) {
 	clearEnv(t)
 	setEnv(t, hostedRunnerEnv)
@@ -96,10 +98,12 @@ func TestDetectKeepsEveryHostInAFixedOrder(t *testing.T) {
 	))
 
 	hosts := env.Hosts()
-	require.Len(t, hosts, 3)
+	require.Len(t, hosts, 4)
 	assert.Equal(t, tool, hosts[0])
 	assert.Equal(t, HostKindCI, hosts[1].Kind())
 	assert.Equal(t, HostKindKubernetes, hosts[2].Kind())
+	assert.Equal(t, HostKindMachine, hosts[3].Kind())
+	assert.Equal(t, tool, env.Host())
 
 	ci, ok := env.CI()
 	require.True(t, ok)
@@ -123,28 +127,51 @@ func TestDetectFindsTheCIHostOfATool(t *testing.T) {
 	assert.Empty(t, ci.EndpointID())
 }
 
-// A tool that does not detect passes a nil environment. It must read as an
-// environment with nothing in it, not panic.
-func TestANilEnvironmentHasNoHostAndNoAgent(t *testing.T) {
-	var env *Environment
+// A tool that does not detect passes a nil environment. It must read as the
+// machine alone, not panic, so that Host never returns nil.
+func TestANilEnvironmentIsTheMachineAlone(t *testing.T) {
+	setHostname(t, "build-7", nil)
+	want := Machine{Hostname: "build-7", OS: runtime.GOOS, Arch: runtime.GOARCH}
 
-	assert.Empty(t, env.Hosts())
-	_, ok := env.CI()
-	assert.False(t, ok)
-	_, ok = env.Kubernetes()
-	assert.False(t, ok)
-	_, ok = env.Agent()
-	assert.False(t, ok)
+	for name, env := range map[string]*Environment{"nil": nil, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, []Host{want}, env.Hosts())
+			assert.Equal(t, want, env.Host())
+			_, ok := env.CI()
+			assert.False(t, ok)
+			_, ok = env.Kubernetes()
+			assert.False(t, ok)
+			_, ok = env.Agent()
+			assert.False(t, ok)
+		})
+	}
 }
 
-func TestDetectFindsNothingOutsideAKnownHost(t *testing.T) {
+// On a laptop, a desktop or a server, the machine is the only host. A tool
+// switches on env.Host().Kind() and must get the machine, with the host
+// name, the operating system and the architecture.
+func TestDetectFindsOnlyTheMachineOutsideAKnownHost(t *testing.T) {
 	clearEnv(t)
+	setHostname(t, " dev-laptop\n", nil)
 
 	env := Detect()
 
-	assert.Empty(t, env.Hosts())
+	want := Machine{Hostname: "dev-laptop", OS: runtime.GOOS, Arch: runtime.GOARCH}
+	assert.Equal(t, []Host{want}, env.Hosts())
+	assert.Equal(t, want, env.Host())
+	assert.Equal(t, HostKindMachine, env.Host().Kind())
+	assert.Empty(t, env.Host().EndpointID())
 	_, ok := env.Agent()
 	assert.False(t, ok)
+}
+
+// A machine with no host name is still a machine. The host name is only a
+// label, and an error from the operating system must not drop the host.
+func TestDetectKeepsTheMachineWhenTheHostNameFails(t *testing.T) {
+	clearEnv(t)
+	setHostname(t, "", errors.New("no host name"))
+
+	assert.Equal(t, Machine{OS: runtime.GOOS, Arch: runtime.GOARCH}, Detect().Host())
 }
 
 // SafeDep Cloud shows the run, the commit and the pull request of each CI
@@ -163,8 +190,7 @@ func TestDetectReadsAGitHubActionsJob(t *testing.T) {
 		"GITHUB_JOB":         "test",
 		"GITHUB_RUN_ATTEMPT": "2",
 	})
-	hostname, err := os.Hostname()
-	require.NoError(t, err)
+	setHostname(t, "runner-3", nil)
 
 	ci, ok := Detect().CI()
 
@@ -183,7 +209,7 @@ func TestDetectReadsAGitHubActionsJob(t *testing.T) {
 			"job":                "test",
 			"run_attempt":        "2",
 			"runner_environment": "github-hosted",
-			"hostname":           hostname,
+			"hostname":           "runner-3",
 		},
 	}, ci)
 }

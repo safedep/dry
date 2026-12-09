@@ -55,7 +55,7 @@ func TestDetectFindsKubernetes(t *testing.T) {
 				t.Setenv(key, value)
 			}
 			setKubernetesNamespaceFile(t, tc.hasNSFile, tc.nsFile)
-			setKubernetesHostname(t, "host-pod", nil)
+			setHostname(t, "host-pod", nil)
 
 			_, found := Detect().Kubernetes()
 			if tc.wantNil {
@@ -77,7 +77,7 @@ func TestDetectReadsKubernetesSourcesInOrder(t *testing.T) {
 	t.Setenv("KUBE_POD_NAME", " checkout-explicit ")
 	t.Setenv("KUBE_POD_UID", " pod-uid ")
 	setKubernetesNamespaceFile(t, true, " file-namespace\n")
-	setKubernetesHostname(t, "hostname-pod", nil)
+	setHostname(t, "hostname-pod", nil)
 
 	ctx, found := Detect().Kubernetes()
 	require.True(t, found)
@@ -98,7 +98,7 @@ func TestDetectUsesKubernetesFallbacks(t *testing.T) {
 		t.Setenv("KUBE_NAMESPACE", "payments")
 		t.Setenv("KUBE_WORKLOAD_NAME", "api")
 		setKubernetesNamespaceFile(t, false, "")
-		setKubernetesHostname(t, "api-host", nil)
+		setHostname(t, "api-host", nil)
 
 		ctx, found := Detect().Kubernetes()
 		require.True(t, found)
@@ -110,7 +110,7 @@ func TestDetectUsesKubernetesFallbacks(t *testing.T) {
 		t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 		t.Setenv("KUBE_WORKLOAD_NAME", "api")
 		setKubernetesNamespaceFile(t, true, "payments")
-		setKubernetesHostname(t, "api-host", nil)
+		setHostname(t, "api-host", nil)
 
 		ctx, found := Detect().Kubernetes()
 		require.True(t, found)
@@ -122,7 +122,7 @@ func TestDetectUsesKubernetesFallbacks(t *testing.T) {
 		t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 		t.Setenv("KUBE_WORKLOAD_NAME", "api")
 		setKubernetesNamespaceFile(t, true, "payments")
-		setKubernetesHostname(t, "", errors.New("hostname unavailable"))
+		setHostname(t, "", errors.New("hostname unavailable"))
 
 		ctx, found := Detect().Kubernetes()
 		require.True(t, found)
@@ -133,7 +133,7 @@ func TestDetectUsesKubernetesFallbacks(t *testing.T) {
 		clearEnv(t)
 		t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 		setKubernetesNamespaceFile(t, true, "payments")
-		setKubernetesHostname(t, "checkout-75d84f5bdf-x7p9q", nil)
+		setHostname(t, "checkout-75d84f5bdf-x7p9q", nil)
 
 		ctx, found := Detect().Kubernetes()
 		require.True(t, found)
@@ -146,7 +146,7 @@ func TestDetectUsesKubernetesFallbacks(t *testing.T) {
 		t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 		t.Setenv("KUBE_WORKLOAD_KIND", "DaemonSet")
 		setKubernetesNamespaceFile(t, true, "payments")
-		setKubernetesHostname(t, "scanner-bcdfgh-x7p9q", nil)
+		setHostname(t, "scanner-bcdfgh-x7p9q", nil)
 
 		ctx, found := Detect().Kubernetes()
 		require.True(t, found)

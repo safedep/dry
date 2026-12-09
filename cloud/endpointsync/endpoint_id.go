@@ -45,8 +45,9 @@ const (
 	EndpointIDSourceKubernetes = EndpointIDSource(environment.HostKindKubernetes)
 	// EndpointIDSourceFile is the endpoint id file of a managed endpoint.
 	EndpointIDSourceFile EndpointIDSource = "file"
-	// EndpointIDSourceMachine is the machine id of the host.
-	EndpointIDSourceMachine EndpointIDSource = "machine"
+	// EndpointIDSourceMachine is the machine id of the host. It is the
+	// environment.Machine host, which is the last host of every environment.
+	EndpointIDSourceMachine = EndpointIDSource(environment.HostKindMachine)
 )
 
 // ResolvedEndpointID is the endpoint id of a process and its source. With
@@ -103,9 +104,10 @@ const utf8BOM = "\ufeff"
 //  3. the first host of env whose EndpointID is not empty, such as
 //     "gh:<repository>" on a GitHub-hosted runner, or
 //     "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
-//  4. the machine id of the host, with an empty ID.
+//  4. the machine id of the host, with an empty ID. The last host of env is
+//     always the environment.Machine, whose EndpointID is empty.
 //
-// A nil env has no host.
+// A nil env is the Machine alone.
 //
 // Under a workload credential, SafeDep Cloud replaces the endpoint of each
 // request with the endpoint of the credential. A tool resolves its id the

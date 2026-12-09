@@ -21,11 +21,8 @@ type Kubernetes struct {
 	PodUID       string
 }
 
-// Kubernetes runtime seams. Tests point them at temp files and fixed names.
-var (
-	kubernetesNamespacePath = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubernetesHostname      = os.Hostname
-)
+// kubernetesNamespacePath is a seam. Tests point it at a temp file.
+var kubernetesNamespacePath = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 // Kubernetes builds the pod-template hash and the five-character Pod suffix
 // from one reduced alphabet with no vowels and no 0, 1 or 3, so a random
@@ -71,8 +68,8 @@ func (kubernetesDetector) DetectHost() (Host, bool) {
 
 	podName := env("KUBE_POD_NAME")
 	if podName == "" {
-		if hostname, err := kubernetesHostname(); err == nil {
-			podName = strings.TrimSpace(hostname)
+		if name, err := hostname(); err == nil {
+			podName = strings.TrimSpace(name)
 		}
 	}
 

@@ -108,8 +108,8 @@ func readGitHubActions() (CI, bool) {
 		}
 	}
 	// The host name of a hosted runner names the runner of the job.
-	if hostname, err := os.Hostname(); err == nil && hostname != "" {
-		metadata["hostname"] = hostname
+	if name, err := hostname(); err == nil && name != "" {
+		metadata["hostname"] = name
 	}
 
 	return CI{

@@ -292,7 +292,7 @@ inv.SetCommand(command)
 | 1 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
 | 2 | `SAFEDEP_ENDPOINT_ID` | `variable` |
 | 3 | the `EndpointID` of the first host of `env` that has one, in the order of `env.Hosts()` | the `Kind` of the host, such as `ci` or `kubernetes` |
-| 4 | empty: the host name and the machine id of the host | `machine` |
+| 4 | empty: the host name and the machine id of the host. The machine is the last host of `env.Hosts()`, and its `EndpointID` is empty | `machine` |
 
 The built-in hosts give these ids. [environment.md](environment.md) has the rules.
 

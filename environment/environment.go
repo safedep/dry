@@ -11,8 +11,8 @@
 //		log.Infof("Running in %s for %s", ci.Provider, ci.Repository)
 //	}
 //
-// On a laptop, a desktop or a server that is no known host, Detect finds no
-// host, and the endpoint id falls back to the machine id.
+// The last host is always the Machine. On a laptop, a desktop or a server,
+// it is the only host, and the endpoint id is the machine id.
 //
 // A tool can add a host or an agent that dry does not know with
 // WithHostDetectors and WithAgentDetectors. The detectors of the tool run
@@ -26,9 +26,9 @@ package environment
 import "slices"
 
 // HostKind names a kind of host. It is also the source of an endpoint id
-// that comes from a host, so a status report can show it. A tool must not
-// use a source name of cloud/endpointsync for its host: "tool", "variable",
-// "file" or "machine".
+// that comes from a host, so a status report can show it. A new host type
+// of a tool must not use a built-in kind or a source name of
+// cloud/endpointsync: "tool", "variable" or "file".
 type HostKind string
 
 const (
@@ -77,9 +77,8 @@ type AgentDetector interface {
 	DetectAgent() (Agent, bool)
 }
 
-// Environment is the result of Detect. An Environment with no host is a plain
-// machine. A nil *Environment is an environment with no host and no agent,
-// for a tool that does not detect.
+// Environment is the result of Detect. A nil or zero *Environment, for a
+// tool that does not detect, is the Machine alone with no agent.
 type Environment struct {
 	hosts []Host
 	agent *Agent
@@ -108,8 +107,10 @@ func WithAgentDetectors(d ...AgentDetector) Option {
 }
 
 // Detect runs each host detector and keeps every host that it finds, in this
-// order: the detectors of the tool, the CI providers, Kubernetes. A CI job
-// can run in a Kubernetes Pod, and both hosts are then in the result.
+// order: the detectors of the tool, the CI providers, Kubernetes, the
+// Machine. A CI job can run in a Kubernetes Pod, and both hosts are then in
+// the result. The Machine is always last, so the first host is the most
+// specific one. A tool detector must not return a Machine.
 //
 // Detect keeps the first agent that it finds: the detectors of the tool,
 // then Claude Code. One process has one agent.
@@ -128,6 +129,7 @@ func Detect(opts ...Option) *Environment {
 			env.hosts = append(env.hosts, h)
 		}
 	}
+	env.hosts = append(env.hosts, detectMachine())
 	for _, d := range agentDetectors {
 		if a, ok := d.DetectAgent(); ok && a.Name != "" {
 			env.agent = &a
@@ -145,12 +147,19 @@ func builtinAgentDetectors() []AgentDetector {
 	return []AgentDetector{claudeCodeDetector{}}
 }
 
-// Hosts returns a copy of the hosts in the order that Detect found them.
+// Hosts returns a copy of the hosts in the order that Detect found them. The
+// last host is the Machine.
 func (e *Environment) Hosts() []Host {
-	if e == nil {
-		return nil
+	if e == nil || len(e.hosts) == 0 {
+		return []Host{detectMachine()}
 	}
 	return slices.Clone(e.hosts)
+}
+
+// Host returns the most specific host: the first host that Detect found, or
+// the Machine when Detect found no other host. It never returns nil.
+func (e *Environment) Host() Host {
+	return e.Hosts()[0]
 }
 
 // CI returns the first CI host. A tool detector can return a CI or a *CI.

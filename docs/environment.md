@@ -20,6 +20,10 @@ if ci, ok := env.CI(); ok {
 if k, ok := env.Kubernetes(); ok {
     log.Infof("Running in Pod %s of %s", k.PodName, k.WorkloadName)
 }
+switch h := env.Host().(type) { // the most specific host, never nil
+case environment.Machine:
+    log.Infof("Running on %s (%s/%s)", h.Hostname, h.OS, h.Arch)
+}
 if agent, ok := env.Agent(); ok {
     log.Infof("Started by %s", agent.Name)
 }
@@ -29,8 +33,8 @@ id, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env)
 inv := endpointsync.InvocationContext(env)
 ```
 
-Call `Detect` once at the start of a command and pass the result on. A nil `*Environment` has no
-host and no agent.
+Call `Detect` once at the start of a command and pass the result on. A nil `*Environment` is the
+machine alone, with no agent.
 
 ## Hosts
 
@@ -44,8 +48,19 @@ type Host interface {
 ```
 
 `Detect` keeps every host that it finds, in this order: the detectors of the tool, the CI
-providers, Kubernetes. A CI job can run in a Pod, and both hosts are then in `env.Hosts()`.
+providers, Kubernetes, the machine. A CI job can run in a Pod, and both hosts are then in
+`env.Hosts()`. `env.Host()` returns the first host, which is the most specific one.
 `ResolveEndpointID` takes the id of the first host whose `EndpointID` is not empty.
+
+### Machine
+
+The machine (`machine`) is always the last host. On a laptop, a desktop or a server it is the only
+host. It holds the host name, `runtime.GOOS` and `runtime.GOARCH`. Its `EndpointID` is empty, so the
+endpoint id falls back to the machine id, which `cloud/endpointidentity` reads.
+
+`machine` means "no more specific host", not "a workstation". A CI runner or a Pod that no detector
+knows is also the machine alone. SafeDep Cloud does not get the kind: the invocation context of an
+event has no field for it.
 
 ### CI
 
@@ -129,8 +144,10 @@ func (vdiDetector) DetectHost() (environment.Host, bool) {
 env := environment.Detect(environment.WithHostDetectors(vdiDetector{}))
 ```
 
-`ResolveEndpointID` reports the `Kind` of the host as the source of the id, here `vdi`. Do not use a
-source name of `endpointsync` as a kind: `tool`, `variable`, `file` or `machine`. A detector returns
+`ResolveEndpointID` reports the `Kind` of the host as the source of the id, here `vdi`. A new host
+type must not use a built-in kind or a source name of `endpointsync`: `ci`, `kubernetes`, `machine`,
+`tool`, `variable` or `file`. A detector can return the `CI` or the `Kubernetes` type, but not a
+`Machine`, because `Detect` adds the machine. A detector returns
 `nil, false` when it finds no host, and `env.CI()` and `env.Kubernetes()` find a `CI` or a `*CI`. Move a
 detector into dry when a second tool needs it, so that every tool reads it in one way.
 

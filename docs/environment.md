@@ -109,6 +109,11 @@ cluster. All replicas of one workload share the id.
   characters, which is the form of a DaemonSet Pod.
 - With `KUBE_WORKLOAD_KIND=StatefulSet`, the detector removes only the ordinal. The StatefulSet
   `db-245678` with the Pod `db-245678-24567` keeps its whole name.
+- With no `KUBE_WORKLOAD_KIND`, a StatefulSet whose name ends in a segment of 6 to 10 characters of
+  the generated alphabet or a number, such as `db-245678`, must set `KUBE_WORKLOAD_KIND` or
+  `KUBE_WORKLOAD_NAME`. An ordinal of five characters from the generated alphabet, such as `24567`,
+  has the form of the random suffix of a Deployment Pod. The Pod `db-245678-24567` then gives `db`,
+  and the Pod `db-245678-24570` gives `db-245678`, so the replicas get two ids.
 - With `KUBE_WORKLOAD_KIND=Pod`, the workload name is the Pod name. Two bare Pods `worker-1` and
   `worker-2` get two ids.
 - With no `KUBE_WORKLOAD_KIND`, a DaemonSet whose name ends in `-<number>`, such as `scanner-2026`,

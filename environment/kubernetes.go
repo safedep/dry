@@ -146,8 +146,10 @@ func (k Kubernetes) EndpointID() string {
 // <job>-<index>-<random5>.
 //
 // With no kind, the Pod name of a DaemonSet whose name ends in a hash-like
-// segment or a number has the form of a Deployment Pod or a CronJob Pod.
-// Such a DaemonSet must set KUBE_WORKLOAD_KIND or KUBE_WORKLOAD_NAME.
+// segment or a number has the form of a Deployment Pod or a CronJob Pod. So
+// has a Pod of a StatefulSet with such a name when its ordinal has five
+// characters of the generated alphabet. Such a workload must set
+// KUBE_WORKLOAD_KIND or KUBE_WORKLOAD_NAME.
 func kubernetesWorkloadName(podName, kind string) (string, bool) {
 	segments := strings.Split(podName, "-")
 	last := len(segments) - 1

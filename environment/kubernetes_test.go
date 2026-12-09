@@ -183,6 +183,7 @@ func TestKubernetesWorkloadName(t *testing.T) {
 		{name: "Deployment with its kind", podName: "checkout-75d84f5bdf-x7p9q", kind: "Deployment", want: "checkout", wantStable: true},
 		// With no kind, the hash rule takes the StatefulSet name apart.
 		{name: "StatefulSet whose name ends in a hash-like segment and a high ordinal, with no kind", podName: "db-245678-24567", want: "db", wantStable: true},
+		{name: "StatefulSet whose name ends in a hash-like segment and an ordinal with a 0, with no kind", podName: "db-245678-24570", want: "db-245678", wantStable: true},
 		{name: "StatefulSet whose name ends in a hash-like segment and a high ordinal", podName: "db-245678-24567", kind: "StatefulSet", want: "db-245678", wantStable: true},
 		{name: "StatefulSet Pod with no ordinal", podName: "db", kind: "StatefulSet", want: "db", wantStable: false},
 		{name: "bare Pod", podName: "worker-1", kind: "Pod", want: "worker-1", wantStable: true},

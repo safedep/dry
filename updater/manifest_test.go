@@ -137,3 +137,29 @@ func TestCachedCheckerSavesTheManifestVersion(t *testing.T) {
 	assert.Empty(t, result.ReleaseURL)
 	assert.Equal(t, int32(1), reads.Load(), "the second refresh is inside the check interval")
 }
+
+// A notice that offers a revoked version sends the user to an update that
+// release/verifier refuses. When a later manifest revokes the saved version,
+// the cache must stop the offer.
+func TestCachedCheckerDropsASavedVersionThatTheManifestRevokes(t *testing.T) {
+	manifest := manifestWith(map[string]string{"vet": "2.0.0-alpha.5"})
+	checker, err := NewManifestChecker(ManifestConfig{
+		Tool:     "vet",
+		Manifest: func(context.Context) (schema.Manifest, error) { return manifest, nil },
+	})
+	require.NoError(t, err)
+	cached, err := NewCachedChecker(checker, CacheConfig{Path: filepath.Join(t.TempDir(), "update-check.json")})
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	cached.now = func() time.Time { return now }
+	require.NoError(t, refresh(t, cached))
+	_, ok := cached.DueNotice("2.0.0-alpha.4")
+	require.True(t, ok)
+
+	manifest.Revoked = map[string][]string{"vet": {"2.0.0-alpha.5"}}
+	now = now.Add(48 * time.Hour)
+	assert.EqualError(t, refresh(t, cached), "refresh update check: the tool manifest revokes version 2.0.0-alpha.5 of vet")
+
+	_, ok = cached.DueNotice("2.0.0-alpha.4")
+	assert.False(t, ok)
+}

@@ -36,6 +36,10 @@ inv := endpointsync.InvocationContext(env)
 Call `Detect` once at the start of a command and pass the result on. A nil `*Environment` is the
 machine alone, with no agent.
 
+A test builds the environment that it needs with `environment.New(hosts...)`. `New` runs no
+detector. It keeps the given hosts in order, adds the machine last and has no agent, so the test
+gives the same result on a laptop, on a CI runner and in a Kubernetes Pod.
+
 ## Hosts
 
 A host is a place that a tool runs on. It implements `Host`:

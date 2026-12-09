@@ -25,17 +25,6 @@ type fixedHostDetector struct{ host environment.Host }
 
 func (d fixedHostDetector) DetectHost() (environment.Host, bool) { return d.host, true }
 
-// detectWith returns an environment whose first hosts are hosts, in order.
-// The built-in detectors still run after them, but the first host with an
-// id wins, so a host of the test machine cannot change the result.
-func detectWith(hosts ...environment.Host) *environment.Environment {
-	detectors := make([]environment.HostDetector, 0, len(hosts))
-	for _, h := range hosts {
-		detectors = append(detectors, fixedHostDetector{host: h})
-	}
-	return environment.Detect(environment.WithHostDetectors(detectors...))
-}
-
 var (
 	ciHost         = fixedHost{kind: environment.HostKindCI, id: "gh:safedep/pmg"}
 	kubernetesHost = fixedHost{kind: environment.HostKindKubernetes, id: "k8s:prod-eu/payments/checkout"}
@@ -100,14 +89,9 @@ func TestResolveEndpointID(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EndpointIDEnvVar, tc.variable)
-			// The built-in detectors run after the hosts of the case. Clear the
-			// variables of a CI runner or a Pod that runs the test before Detect.
-			for _, key := range []string{"GITHUB_ACTIONS", "KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE"} {
-				t.Setenv(key, "")
-			}
 			var env *environment.Environment
 			if tc.hosts != nil {
-				env = detectWith(tc.hosts...)
+				env = environment.New(tc.hosts...)
 			}
 
 			got, err := ResolveEndpointID(tc.toolID, env)
@@ -125,7 +109,7 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 		t.Run(strings.ToValidUTF8(value, "?"), func(t *testing.T) {
 			t.Setenv(EndpointIDEnvVar, value)
 
-			got, err := ResolveEndpointID("", detectWith(ciHost))
+			got, err := ResolveEndpointID("", environment.New(ciHost))
 			require.ErrorIs(t, err, ErrInvalidEndpointID)
 			assert.ErrorContains(t, err, EndpointIDEnvVar)
 			assert.Equal(t, ResolvedEndpointID{}, got)
@@ -137,7 +121,7 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	t.Run("an empty variable is the same as an unset one", func(t *testing.T) {
 		t.Setenv(EndpointIDEnvVar, "")
 
-		got, err := ResolveEndpointID("", detectWith(ciHost))
+		got, err := ResolveEndpointID("", environment.New(ciHost))
 		require.NoError(t, err)
 		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI}, got)
 	})
@@ -154,7 +138,7 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 				t.Setenv(EndpointIDEnvVar, "")
 				bad := fixedHost{kind: environment.HostKindKubernetes, id: id}
 
-				got, err := ResolveEndpointID("", detectWith(bad, ciHost))
+				got, err := ResolveEndpointID("", environment.New(bad, ciHost))
 				require.ErrorIs(t, err, ErrInvalidEndpointID)
 				assert.ErrorContains(t, err, "kubernetes endpoint id")
 				assert.ErrorContains(t, err, EndpointIDEnvVar)

@@ -139,6 +139,21 @@ func Detect(opts ...Option) *Environment {
 	return env
 }
 
+// New returns an environment with the given hosts in order and the Machine
+// last, and with no agent. It runs no detector. A test uses it to get the
+// same result on a laptop, on a CI runner and in a Kubernetes Pod. New skips
+// a nil host. The hosts must not include a Machine.
+func New(hosts ...Host) *Environment {
+	env := &Environment{}
+	for _, h := range hosts {
+		if h != nil {
+			env.hosts = append(env.hosts, h)
+		}
+	}
+	env.hosts = append(env.hosts, detectMachine())
+	return env
+}
+
 func builtinHostDetectors() []HostDetector {
 	return []HostDetector{ciDetector{}, kubernetesDetector{}}
 }

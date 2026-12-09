@@ -147,6 +147,29 @@ func TestANilEnvironmentIsTheMachineAlone(t *testing.T) {
 	}
 }
 
+// A tool test builds the environment it needs with New. Detection must not
+// add a host or an agent of the machine that runs the test, or the test
+// gives one result on a laptop and another in a CI job or a Pod.
+func TestNewKeepsTheGivenHostsAndDetectsNothing(t *testing.T) {
+	setEnv(t, map[string]string{
+		"GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "1", "GITHUB_REPOSITORY": "safedep/pmg",
+		"KUBERNETES_SERVICE_HOST": "10.0.0.1", "KUBE_NAMESPACE": "payments", "KUBE_POD_NAME": "checkout-0",
+		"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "session-1",
+	})
+	setHostname(t, "build-7", nil)
+	vdi := fixedHost{kind: "vdi", id: "vdi:pool-7"}
+	selfHosted := CI{Provider: CIProviderGitHubActions}
+
+	env := New(vdi, nil, selfHosted)
+
+	machine := Machine{Hostname: "build-7", OS: runtime.GOOS, Arch: runtime.GOARCH}
+	assert.Equal(t, []Host{vdi, selfHosted, machine}, env.Hosts())
+	_, ok := env.Kubernetes()
+	assert.False(t, ok)
+	_, ok = env.Agent()
+	assert.False(t, ok)
+}
+
 // On a laptop, a desktop or a server, the machine is the only host. A tool
 // switches on env.Host().Kind() and must get the machine, with the host
 // name, the operating system and the architecture.

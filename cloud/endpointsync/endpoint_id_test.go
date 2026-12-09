@@ -16,8 +16,6 @@ import (
 
 // clearEndpointIDEnv clears each variable that ResolveEndpointID reads, so
 // that the values of a CI runner or a Pod that runs the test do not leak in.
-// SAFEDEP_ENDPOINT_ID is unset, not empty, because an empty value is an
-// error.
 func clearEndpointIDEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
@@ -27,15 +25,9 @@ func clearEndpointIDEnv(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
-	unsetEnv(t, EndpointIDEnvVar)
+	t.Setenv(EndpointIDEnvVar, "")
 	setKubernetesNamespaceFile(t, false, "")
 	setKubernetesHostname(t, "", nil)
-}
-
-func unsetEnv(t *testing.T, key string) {
-	t.Helper()
-	t.Setenv(key, "")
-	require.NoError(t, os.Unsetenv(key))
 }
 
 // setKubernetesNamespaceFile points the resolver at a temp namespace file, or
@@ -160,7 +152,7 @@ func TestResolveEndpointID(t *testing.T) {
 // the machine id would merge a pool of machines with a cloned machine id
 // into one endpoint, so the resolver fails and names the variable.
 func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
-	for _, value := range []string{"", "runner 7", "runner-7\n", " runner-7", "runner\t7", "runner\x1b7"} {
+	for _, value := range []string{"runner 7", "runner-7\n", " runner-7", "runner\t7", "runner\x1b7"} {
 		t.Run(strings.ToValidUTF8(value, "?"), func(t *testing.T) {
 			clearEndpointIDEnv(t)
 			for key, v := range hostedRunnerEnv {
@@ -174,6 +166,20 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 			assert.Equal(t, ResolvedEndpointID{}, got)
 		})
 	}
+
+	// A CI file that maps a CI variable with no value sets the variable to
+	// empty. That must not stop the check-in of every tool.
+	t.Run("an empty variable is the same as an unset one", func(t *testing.T) {
+		clearEndpointIDEnv(t)
+		for key, v := range hostedRunnerEnv {
+			t.Setenv(key, v)
+		}
+		t.Setenv(EndpointIDEnvVar, "")
+
+		got, err := ResolveEndpointID("")
+		require.NoError(t, err)
+		assert.Equal(t, ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI}, got)
+	})
 
 	t.Run("a tool id hides an invalid variable", func(t *testing.T) {
 		clearEndpointIDEnv(t)

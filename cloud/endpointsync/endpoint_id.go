@@ -119,11 +119,15 @@ func WithWorkloadCredential() EndpointIDOption {
 //  6. the machine id of the host, with an empty ID.
 //
 // toolID is used as given, because a tool already stores its endpoints under
-// that value. SAFEDEP_ENDPOINT_ID must pass ValidateEndpointID. An invalid
-// value, an empty value included, is an error and not a skip. A fall back to
-// the machine id would merge the machines of a pool that share a cloned
-// machine id, which is the case that the variable is for. Unset the variable
-// to use the next step.
+// that value.
+//
+// An empty SAFEDEP_ENDPOINT_ID is the same as an unset one, and the next
+// step applies. A CI file such as "SAFEDEP_ENDPOINT_ID: ${{ vars.X }}" sets
+// it to empty when the CI variable has no value, and that must not stop the
+// check-in of every tool. A value that is not empty must pass
+// ValidateEndpointID. An invalid value is an error and not a skip. A fall
+// back to the machine id would merge the machines of a pool that share a
+// cloned machine id, which is the case that the variable is for.
 func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpointID, error) {
 	var cfg endpointIDConfig
 	for _, opt := range opts {
@@ -138,7 +142,7 @@ func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpoin
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
 
-	if id, ok := os.LookupEnv(EndpointIDEnvVar); ok {
+	if id := os.Getenv(EndpointIDEnvVar); id != "" {
 		if err := ValidateEndpointID(id); err != nil {
 			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
 		}

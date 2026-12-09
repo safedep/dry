@@ -117,13 +117,16 @@ func (c *KubernetesContext) EndpointID() string {
 // The rules for two segments run before the rule for one ordinal. A
 // Deployment Pod is <workload>-<pod-template-hash>-<random5>, and the random
 // suffix can be all digits. The ordinal rule would remove only that suffix
-// and keep the hash, which changes on each rollout.
+// and keep the hash, which changes on each rollout. The hash rule needs the
+// random suffix too: a StatefulSet named db-245678 has the Pod db-245678-0,
+// and without that check the StatefulSets db-245678 and db-245679 would
+// both get the workload name db.
 func kubernetesWorkloadName(podName string) (string, bool) {
 	segments := strings.Split(podName, "-")
 	last := len(segments) - 1
 
 	switch {
-	case len(segments) >= 3 && kubernetesPodTemplateHash.MatchString(segments[last-1]):
+	case len(segments) >= 3 && kubernetesPodTemplateHash.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
 		return strings.Join(segments[:last-1], "-"), true
 	case len(segments) >= 3 && kubernetesOrdinalPattern.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
 		return strings.Join(segments[:last-1], "-"), true

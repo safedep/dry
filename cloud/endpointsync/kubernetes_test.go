@@ -133,7 +133,7 @@ func TestDetectKubernetesContextUsesFallbacks(t *testing.T) {
 		clearEndpointIDEnv(t)
 		t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 		setKubernetesNamespaceFile(t, true, "payments")
-		setKubernetesHostname(t, "checkout-75d84f5bdf-abc12", nil)
+		setKubernetesHostname(t, "checkout-75d84f5bdf-x7p9q", nil)
 
 		ctx := DetectKubernetesContext()
 		require.NotNil(t, ctx)
@@ -151,10 +151,11 @@ func TestKubernetesWorkloadName(t *testing.T) {
 		want       string
 		wantStable bool
 	}{
-		{name: "Deployment", podName: "checkout-75d84f5bdf-abc12", want: "checkout", wantStable: true},
+		{name: "Deployment", podName: "checkout-75d84f5bdf-x7p9q", want: "checkout", wantStable: true},
 		{name: "Deployment all-numeric suffix", podName: "checkout-75d84f5bdf-24567", want: "checkout", wantStable: true},
 		{name: "StatefulSet", podName: "database-2", want: "database", wantStable: true},
 		{name: "StatefulSet hyphenated", podName: "user-db-2", want: "user-db", wantStable: true},
+		{name: "StatefulSet whose name ends in a hash-like segment", podName: "db-245678-0", want: "db-245678", wantStable: true},
 		{name: "CronJob", podName: "cleanup-4111706356-x7p9q", want: "cleanup", wantStable: true},
 		{name: "indexed Job", podName: "worker-12-x7p9q", want: "worker", wantStable: true},
 		{name: "DaemonSet", podName: "scanner-x7p9q", want: "scanner", wantStable: true},
@@ -182,7 +183,7 @@ func TestDetectKubernetesContextWarns(t *testing.T) {
 		wantWarning  bool
 	}{
 		{name: "full pod-name fallback warns and names KUBE_WORKLOAD_NAME", podName: "my-pod", wantWorkload: "my-pod", wantWarning: true},
-		{name: "recognized suffix does not warn", podName: "checkout-75d84f5bdf-abc12", wantWorkload: "checkout"},
+		{name: "recognized suffix does not warn", podName: "checkout-75d84f5bdf-x7p9q", wantWorkload: "checkout"},
 		{name: "explicit workload does not warn", podName: "my-pod", workloadName: "checkout", wantWorkload: "checkout"},
 	}
 

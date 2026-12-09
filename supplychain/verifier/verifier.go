@@ -24,8 +24,8 @@ func New(trusted root.TrustedMaterial) *Verifier {
 
 // FetchTrustedRoot fetches the Sigstore public-good trusted root through TUF. sigstore-go embeds the TUF
 // root.json, which only starts the chain of trust. The trusted root itself comes from the TUF
-// repository, so a new Fulcio key or Rekor shard needs no new pkgtool release. cacheDir overrides the
-// default TUF cache folder when it is not empty.
+// repository, so a new Fulcio key or Rekor shard needs no new release of a program that uses this
+// package. cacheDir overrides the default TUF cache folder when it is not empty.
 func FetchTrustedRoot(cacheDir string) (*root.TrustedRoot, error) {
 	opts := tuf.DefaultOptions()
 	if cacheDir != "" {

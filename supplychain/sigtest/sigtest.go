@@ -1,7 +1,10 @@
 // Package sigtest signs blobs for tests with a private Sigstore: a Fulcio CA, a Rekor log and a
 // timestamp authority that exist only in the test process. It writes real bundles with a GitHub
 // Actions certificate and a Rekor inclusion proof, so a test runs the full verifier against an identity
-// that no public bundle has. Only tests import it.
+// that no public bundle has.
+//
+// Only test code may import this package. Its trusted material trusts a CA whose key is in the test
+// process, so a program that verifies with it accepts any signature that the test makes.
 package sigtest
 
 import (

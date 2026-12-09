@@ -181,6 +181,13 @@ func TestKubernetesWorkloadName(t *testing.T) {
 		{name: "DaemonSet whose name ends in a hash-like segment", podName: "scanner-bcdfgh-x7p9q", kind: "DaemonSet", want: "scanner-bcdfgh", wantStable: true},
 		{name: "DaemonSet Pod with no generated suffix", podName: "scanner", kind: "DaemonSet", want: "scanner", wantStable: false},
 		{name: "Deployment with its kind", podName: "checkout-75d84f5bdf-x7p9q", kind: "Deployment", want: "checkout", wantStable: true},
+		// With no kind, the hash rule takes the StatefulSet name apart.
+		{name: "StatefulSet whose name ends in a hash-like segment and a high ordinal, with no kind", podName: "db-245678-24567", want: "db", wantStable: true},
+		{name: "StatefulSet whose name ends in a hash-like segment and a high ordinal", podName: "db-245678-24567", kind: "StatefulSet", want: "db-245678", wantStable: true},
+		{name: "StatefulSet Pod with no ordinal", podName: "db", kind: "StatefulSet", want: "db", wantStable: false},
+		{name: "bare Pod", podName: "worker-1", kind: "Pod", want: "worker-1", wantStable: true},
+		{name: "bare Pod with a generated-looking suffix", podName: "worker-x7p9q", kind: "Pod", want: "worker-x7p9q", wantStable: true},
+		{name: "bare Pod with no name", podName: "", kind: "Pod", want: "", wantStable: false},
 		{name: "bare name", podName: "unusualpod", want: "unusualpod", wantStable: false},
 		{name: "unrecognized suffix", podName: "my-pod", want: "my-pod", wantStable: false},
 		{name: "vowel word suffix stays whole", podName: "redis-cache", want: "redis-cache", wantStable: false},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/safedep/dry/release/schema"
 )
@@ -26,6 +27,11 @@ type ManifestConfig struct {
 //
 // The result has no ReleaseURL and no ReleaseNotes, because the manifest has
 // neither. LatestVersion is the manifest version, which has no "v" prefix.
+// The check fails when the manifest revokes the version that it names.
+//
+// CachedChecker does not record which checker wrote an answer. A tool that
+// moves from NewChecker to NewManifestChecker gives CacheConfig.Path a new
+// file, or it shows the GitHub answer until the next check.
 func NewManifestChecker(config ManifestConfig) (*Checker, error) {
 	if config.Tool == "" {
 		return nil, errors.New("tool is required")
@@ -46,6 +52,12 @@ func (c ManifestConfig) latest(ctx context.Context, _ string) (latestRelease, er
 	tool, ok := m.Tools[c.Tool]
 	if !ok {
 		return latestRelease{}, fmt.Errorf("the tool manifest has no tool %s", c.Tool)
+	}
+	// The schema lets a manifest name a revoked version as current, and
+	// release/verifier refuses to install a revoked version. Offering it
+	// would send the user to an update that fails.
+	if slices.Contains(m.Revoked[c.Tool], tool.Version) {
+		return latestRelease{}, fmt.Errorf("the tool manifest revokes version %s of %s", tool.Version, c.Tool)
 	}
 	return latestRelease{release: githubRelease{TagName: tool.Version}}, nil
 }

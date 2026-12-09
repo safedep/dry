@@ -127,6 +127,11 @@ func (k Kubernetes) EndpointID() string {
 // pod-template hash or a number, such as scanner-bcdfgh or scanner-2026, and
 // the rules for two segments would remove it.
 //
+// A StatefulSet Pod is <statefulset>-<ordinal>. With the kind StatefulSet,
+// only the ordinal rule applies, so the StatefulSet db-245678 with the Pod
+// db-245678-24567 keeps its whole name. A bare Pod has no controller, and
+// with the kind Pod the Pod name is the workload name.
+//
 // With another kind or no kind, the rules for two segments run before the
 // rule for one ordinal. A Deployment Pod is
 // <workload>-<pod-template-hash>-<random5>, and the random suffix can be all
@@ -146,13 +151,23 @@ func (k Kubernetes) EndpointID() string {
 func kubernetesWorkloadName(podName, kind string) (string, bool) {
 	segments := strings.Split(podName, "-")
 	last := len(segments) - 1
-	daemonSet := kind == "DaemonSet"
+
+	switch kind {
+	case "Pod":
+		return podName, podName != ""
+	case "DaemonSet":
+		if len(segments) >= 2 && kubernetesGeneratedPodSuffix.MatchString(segments[last]) {
+			return strings.Join(segments[:last], "-"), true
+		}
+		return podName, false
+	case "StatefulSet":
+		if len(segments) >= 2 && kubernetesOrdinalPattern.MatchString(segments[last]) {
+			return strings.Join(segments[:last], "-"), true
+		}
+		return podName, false
+	}
 
 	switch {
-	case daemonSet && len(segments) >= 2 && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
-		return strings.Join(segments[:last], "-"), true
-	case daemonSet:
-		return podName, false
 	case len(segments) >= 3 && kubernetesPodTemplateHash.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):
 		return strings.Join(segments[:last-1], "-"), true
 	case len(segments) >= 3 && kubernetesOrdinalPattern.MatchString(segments[last-1]) && kubernetesGeneratedPodSuffix.MatchString(segments[last]):

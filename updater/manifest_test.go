@@ -79,6 +79,15 @@ func TestManifestCheckerFailsWithoutTheVersionOfTheTool(t *testing.T) {
 			},
 			wantErr: "the tool manifest has no tool vet",
 		},
+		{
+			name: "the manifest revokes the version that it names",
+			manifest: func(context.Context) (schema.Manifest, error) {
+				m := manifestWith(map[string]string{"vet": "2.0.0-alpha.5"})
+				m.Revoked = map[string][]string{"vet": {"2.0.0-alpha.5"}}
+				return m, nil
+			},
+			wantErr: "the tool manifest revokes version 2.0.0-alpha.5 of vet",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

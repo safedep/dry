@@ -103,6 +103,10 @@ cluster. All replicas of one workload share the id.
   StatefulSet, Job, CronJob or DaemonSet Pod name. It logs a warning when it finds no known suffix.
 - With `KUBE_WORKLOAD_KIND=DaemonSet`, the detector removes only the random suffix of five
   characters, which is the form of a DaemonSet Pod.
+- With `KUBE_WORKLOAD_KIND=StatefulSet`, the detector removes only the ordinal. The StatefulSet
+  `db-245678` with the Pod `db-245678-24567` keeps its whole name.
+- With `KUBE_WORKLOAD_KIND=Pod`, the workload name is the Pod name. Two bare Pods `worker-1` and
+  `worker-2` get two ids.
 - With no `KUBE_WORKLOAD_KIND`, a DaemonSet whose name ends in `-<number>`, such as `scanner-2026`,
   or in a segment of 6 to 10 characters of the generated alphabet, such as `scanner-bcdfgh`, must
   set `KUBE_WORKLOAD_KIND` or `KUBE_WORKLOAD_NAME`. Its Pod name has the form of a CronJob Pod or a

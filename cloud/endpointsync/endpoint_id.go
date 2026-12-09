@@ -10,9 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/safedep/dry/cloud/internal/cachefile"
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
+	"github.com/safedep/dry/safefile"
 )
 
 // EndpointIDEnvVar names the variable that names the endpoint for every
@@ -204,7 +204,7 @@ var managedEndpointIDPath = managedEndpointIDFile
 // readManagedEndpointIDFile reads a regular file and refuses a symlink, as
 // the other root-owned files of dry do.
 func readManagedEndpointIDFile(path string) ([]byte, error) {
-	f, _, err := cachefile.OpenRegular(path)
+	f, _, err := safefile.OpenRegular(path)
 	if err != nil {
 		return nil, err
 	}

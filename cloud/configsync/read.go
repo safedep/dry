@@ -6,7 +6,7 @@ import (
 	"io"
 	"path/filepath"
 
-	"github.com/safedep/dry/cloud/internal/cachefile"
+	"github.com/safedep/dry/safefile"
 )
 
 const (
@@ -26,9 +26,9 @@ const (
 // the folders above it.
 func readCacheFile(dir, name string, limit int64) ([]byte, error) {
 	path := filepath.Join(dir, name)
-	f, info, err := cachefile.OpenRegular(path)
+	f, info, err := safefile.OpenRegular(path)
 	if err != nil {
-		var unsafe *cachefile.UnsafeFileError
+		var unsafe *safefile.UnsafeFileError
 		if errors.As(err, &unsafe) {
 			return nil, fmt.Errorf("%w: %w", ErrUnsafeFile, err)
 		}

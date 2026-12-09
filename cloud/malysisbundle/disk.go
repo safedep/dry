@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/safedep/dry/cloud/internal/cachefile"
+	"github.com/safedep/dry/safefile"
 )
 
 const stateName = "state.json"
@@ -35,7 +35,7 @@ func validDigest(digest string) bool {
 
 func readState(dir string) (diskState, error) {
 	var st diskState
-	f, _, err := cachefile.OpenRegular(filepath.Join(dir, stateName))
+	f, _, err := safefile.OpenRegular(filepath.Join(dir, stateName))
 	if err != nil {
 		return diskState{}, err
 	}
@@ -173,7 +173,7 @@ func replaceDurably(temp, dest string) error {
 	if err != nil {
 		return err
 	}
-	return cachefile.SyncDir(dir)
+	return safefile.SyncDir(dir)
 }
 
 // ensureCacheDir flushes the name of each new directory in its parent before

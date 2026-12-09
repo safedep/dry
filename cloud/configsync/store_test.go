@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/safedep/dry/safefile"
 )
 
 func TestStoreLoad(t *testing.T) {
@@ -301,12 +303,12 @@ func TestStore_CommitRemovesOldTempFiles(t *testing.T) {
 	f := newFixture(t)
 	f.commit(policyA, 1)
 
-	old := filepath.Join(f.dir, tempPrefix+"old")
+	old := filepath.Join(f.dir, safefile.TempPrefix+"old")
 	require.NoError(t, os.WriteFile(old, []byte("part"), defaultFileMode))
 	past := time.Now().Add(-2 * tempFileMinAge)
 	require.NoError(t, os.Chtimes(old, past, past))
 
-	young := filepath.Join(f.dir, tempPrefix+"young")
+	young := filepath.Join(f.dir, safefile.TempPrefix+"young")
 	require.NoError(t, os.WriteFile(young, []byte("part"), defaultFileMode))
 
 	other := filepath.Join(f.dir, "notes.txt")

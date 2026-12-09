@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/safedep/dry/log"
+	"github.com/safedep/dry/safefile"
 )
 
 const (
@@ -272,19 +273,8 @@ func (c *CachedChecker) write(entry cacheFile) error {
 		return fmt.Errorf("encode the cache: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".update-check-*")
-	if err != nil {
-		return fmt.Errorf("create the cache: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("write the cache: %w", err), tmp.Close(), os.Remove(tmpPath))
-	}
-	if err := tmp.Close(); err != nil {
-		return errors.Join(fmt.Errorf("close the cache: %w", err), os.Remove(tmpPath))
-	}
-	if err := os.Rename(tmpPath, c.config.Path); err != nil {
-		return errors.Join(fmt.Errorf("replace the cache: %w", err), os.Remove(tmpPath))
+	if err := safefile.WriteFile(c.config.Path, data, 0o600); err != nil {
+		return fmt.Errorf("write the cache: %w", err)
 	}
 	return nil
 }

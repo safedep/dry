@@ -74,7 +74,7 @@ kc, err := keychain.New(keychain.Config{
 })
 ```
 
-A warning is logged when the file provider is used.
+A warning is logged when `New` falls back to the file provider.
 
 To use only the file, set `InsecureFileOnly`. `New` then never opens the OS keychain:
 
@@ -85,7 +85,8 @@ kc, err := keychain.New(keychain.Config{
 })
 ```
 
-Use it when the secrets are known to be in the file. With `InsecureFileFallback`, a machine that
+Use it when the secrets are known to be in the file. `New` then logs the path at debug level, not
+as a warning, because the user chose the file. With `InsecureFileFallback`, a machine that
 gets an OS keychain later, for example when a desktop session starts a D-Bus session bus, reads the
 empty OS keychain and misses the secrets in the file.
 
@@ -195,6 +196,11 @@ read the key when they open the keychain:
 | any other value | none. The constructor returns an error that wraps `ErrInvalidUserCloudFile` |
 
 - `WithKeychainHandle` wins. The user cloud file is then not read.
+- A caller that sets `key_storage: file` must write the user cloud file before it opens the
+  credential store. Otherwise, on a machine with an OS keychain, `WithInsecureFileFallback` saves
+  the key in the OS keychain, and the other tools look for it in the file.
+- With `key_storage: file`, the keychain logs the path of the file at debug level. The warning is
+  only for the fallback of `WithInsecureFileFallback`.
 - A file that exists but is not a regular file, is larger than 1 MiB, does not parse, or cannot be
   read is an error that wraps `ErrInvalidUserCloudFile`. The tool does not guess where the
   credential is.

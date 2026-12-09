@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/safedep/dry/log"
 )
 
 var ErrNotFound = errors.New("keychain: secret not found")
@@ -24,7 +26,9 @@ type Config struct {
 	InsecureFileFallback bool
 
 	// InsecureFileOnly stores secrets only in the plaintext JSON file and
-	// never opens the OS keychain. It wins over InsecureFileFallback. A
+	// never opens the OS keychain. It wins over InsecureFileFallback. New
+	// logs the path of the file at debug level, not as a warning, because
+	// the user chose the file. A
 	// machine that keeps its secrets in the file can get an OS keychain
 	// later, for example when a desktop session starts a D-Bus session bus.
 	// The fallback would then read the empty OS keychain and miss the
@@ -75,6 +79,15 @@ func New(config Config) (Keychain, error) {
 	fp, err := newFileProvider(config.AppName, config.FilePath)
 	if err != nil {
 		return nil, fmt.Errorf("keychain: failed to create file provider: %w", err)
+	}
+
+	// A fallback is a surprise to the user, so it warns. InsecureFileOnly is a
+	// choice that the user already made, and a tool that opens the keychain on
+	// each run would repeat the warning on each run.
+	if config.InsecureFileOnly {
+		log.Debugf("keychain: using the plaintext credential file at %s", fp.filePath)
+	} else {
+		log.Warnf("Using insecure plaintext credential storage at %s", fp.filePath)
 	}
 
 	return &keychainImpl{p: fp}, nil

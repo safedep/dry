@@ -53,6 +53,12 @@ type keychainCredentialStore struct {
 }
 
 // NewKeychainCredentialStore creates a credential store backed by the keychain.
+//
+// It reads cloud.key_storage of the user cloud file when it opens the
+// keychain. A caller that sets key_storage to "file" must write the user
+// cloud file before it opens the store. Otherwise, on a machine with an OS
+// keychain, WithInsecureFileFallback saves the key in the OS keychain, and
+// the resolvers of the other tools then look for it in the file.
 func NewKeychainCredentialStore(opts ...KeychainOption) (CredentialStore, error) {
 	cfg := buildKeychainConfig(opts)
 

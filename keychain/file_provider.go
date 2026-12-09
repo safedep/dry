@@ -38,8 +38,6 @@ func newFileProvider(appName, filePath string) (*fileProvider, error) {
 		}
 	}
 
-	log.Warnf("Using insecure plaintext credential storage at %s", filePath)
-
 	return &fileProvider{
 		filePath: filePath,
 	}, nil

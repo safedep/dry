@@ -163,7 +163,7 @@ func ResolveEndpointID(toolID string, opts ...EndpointIDOption) (ResolvedEndpoin
 
 	if id := DetectKubernetesContext().EndpointID(); id != "" {
 		if err := ValidateEndpointID(id); err != nil {
-			return ResolvedEndpointID{}, fmt.Errorf("Kubernetes endpoint id %q: %w. "+
+			return ResolvedEndpointID{}, fmt.Errorf("kubernetes endpoint id %q: %w. "+
 				"Change KUBE_CLUSTER_NAME, or set %s", id, err, EndpointIDEnvVar)
 		}
 		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceKubernetes}, nil

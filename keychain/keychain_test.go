@@ -2,6 +2,7 @@ package keychain
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -132,4 +133,21 @@ func TestKeychainInterfaceThroughFileProvider(t *testing.T) {
 	s2, err = kc.Get(ctx, "key2")
 	require.NoError(t, err)
 	assert.Equal(t, "val2", s2.Value)
+}
+
+// A machine that keeps its secrets in the plaintext file must use the file
+// with no fallback flag, and must keep using it when an OS keychain becomes
+// reachable later.
+func TestNewWithInsecureFileOnlyUsesOnlyTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "creds.json")
+
+	kc, err := New(Config{AppName: "safedep-test-file-only", InsecureFileOnly: true, FilePath: path})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kc.Close()) }()
+
+	require.NoError(t, kc.Set(context.Background(), "key", &Secret{Value: "in-the-file"}))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"in-the-file"`)
 }

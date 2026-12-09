@@ -23,6 +23,14 @@ type Config struct {
 	// when the OS keychain is unavailable.
 	InsecureFileFallback bool
 
+	// InsecureFileOnly stores secrets only in the plaintext JSON file and
+	// never opens the OS keychain. It wins over InsecureFileFallback. A
+	// machine that keeps its secrets in the file can get an OS keychain
+	// later, for example when a desktop session starts a D-Bus session bus.
+	// The fallback would then read the empty OS keychain and miss the
+	// secrets in the file.
+	InsecureFileOnly bool
+
 	// FilePath overrides the default file path for the insecure
 	// file provider. Defaults to <state dir>/<AppName>/creds.json: an
 	// absolute $XDG_STATE_HOME, else ~/.local/state on Linux and macOS,
@@ -53,13 +61,15 @@ func New(config Config) (Keychain, error) {
 		return nil, fmt.Errorf("keychain: AppName is required")
 	}
 
-	p, err := newKeyringProvider(config.AppName)
-	if err == nil {
-		return &keychainImpl{p: p}, nil
-	}
+	if !config.InsecureFileOnly {
+		p, err := newKeyringProvider(config.AppName)
+		if err == nil {
+			return &keychainImpl{p: p}, nil
+		}
 
-	if !config.InsecureFileFallback {
-		return nil, fmt.Errorf("keychain: OS keychain unavailable: %w", err)
+		if !config.InsecureFileFallback {
+			return nil, fmt.Errorf("keychain: OS keychain unavailable: %w", err)
+		}
 	}
 
 	fp, err := newFileProvider(config.AppName, config.FilePath)

@@ -1,0 +1,338 @@
+package cloud
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/safedep/dry/keychain"
+)
+
+// isolateUserDirs points the user config and state directories of every OS
+// at a temp dir, so that a test never reads or writes the files of the
+// person who runs it. It returns the path of the user cloud file.
+func isolateUserDirs(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("APPDATA", filepath.Join(root, "appdata"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "localappdata"))
+
+	path, err := UserCloudFilePath()
+	require.NoError(t, err)
+	return path
+}
+
+func writeUserCloudFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+// fakeOSKeychain stands in for the OS keychain of the machine. A nil
+// osKeychain means that the machine has none, as on headless Linux. The
+// plaintext file of dry/keychain stays real.
+func fakeOSKeychain(t *testing.T, osKeychain keychain.Keychain) {
+	t.Helper()
+	orig := newKeychain
+	t.Cleanup(func() { newKeychain = orig })
+
+	newKeychain = func(cfg keychain.Config) (keychain.Keychain, error) {
+		switch {
+		case cfg.InsecureFileOnly:
+			return orig(cfg)
+		case osKeychain != nil:
+			return osKeychain, nil
+		case cfg.InsecureFileFallback:
+			cfg.InsecureFileOnly = true
+			return orig(cfg)
+		default:
+			return nil, errors.New("keychain: OS keychain unavailable")
+		}
+	}
+}
+
+// saveToPlaintextFile saves an API key into the default plaintext file of
+// dry/keychain, as `setup install --insecure-keychain-fallback` does on a
+// machine with no keychain.
+func saveToPlaintextFile(t *testing.T, apiKey, tenant string) {
+	t.Helper()
+	kc, err := keychain.New(keychain.Config{AppName: DefaultAppName, InsecureFileOnly: true})
+	require.NoError(t, err)
+	store, err := NewKeychainCredentialStore(WithKeychainHandle(kc))
+	require.NoError(t, err)
+	require.NoError(t, store.SaveAPIKeyCredential(apiKey, tenant))
+	require.NoError(t, store.Close())
+	require.NoError(t, kc.Close())
+}
+
+func clearCredentialEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(apiKeyEnvVar, "")
+	t.Setenv(tenantEnvVar, "")
+	t.Setenv(ProfileEnvVar, "")
+}
+
+// On a machine with no keychain, the CLI saves the key in the plaintext file
+// and writes cloud.key_storage: file. pmg, vet and the CLI then find the key
+// with no flag or setting of their own. With keychain storage, a tool must
+// never read the plaintext file, or a stale or foreign key in it would
+// silently select another tenant.
+func TestDefaultCredentialResolverFollowsKeyStorage(t *testing.T) {
+	const fileKey, fileTenant = "sk-file", "file.safedep.io"
+	const osKey, osTenant = "sk-os", "os.safedep.io"
+
+	osKeychainWithKey := func() keychain.Keychain {
+		return newMemKeychain(map[string]string{
+			DefaultProfile + "/" + fieldAPIKey:       osKey,
+			DefaultProfile + "/" + fieldTenantDomain: osTenant,
+		})
+	}
+
+	cases := []struct {
+		name       string
+		cloudFile  string // empty means no user cloud file
+		osKeychain func() keychain.Keychain
+		opts       []KeychainOption
+		wantKey    string
+		wantTenant string
+		wantErr    error
+	}{
+		{
+			name: "file storage with no OS keychain returns the key of the file",
+			cloudFile: "version: 1\ntenant: acme.safedep.io\nuse_cases: [packages]\n" +
+				"cloud:\n  key_storage: file\n  tenant: acme.safedep.io\n",
+			wantKey:    fileKey,
+			wantTenant: fileTenant,
+		},
+		{
+			name:       "file storage reads the file even when an OS keychain is present",
+			cloudFile:  "cloud:\n  key_storage: file\n",
+			osKeychain: osKeychainWithKey,
+			wantKey:    fileKey,
+			wantTenant: fileTenant,
+		},
+		{
+			name:       "keychain storage reads the OS keychain",
+			cloudFile:  "cloud:\n  key_storage: keychain\n",
+			osKeychain: osKeychainWithKey,
+			wantKey:    osKey,
+			wantTenant: osTenant,
+		},
+		{
+			name:       "keychain storage never reads the file when the OS keychain has no key",
+			cloudFile:  "cloud:\n  key_storage: keychain\n",
+			osKeychain: func() keychain.Keychain { return newMemKeychain(nil) },
+			wantErr:    ErrMissingCredentials,
+		},
+		{
+			name:      "keychain storage never reads the file when there is no OS keychain",
+			cloudFile: "cloud:\n  key_storage: keychain\n",
+			wantErr:   ErrMissingCredentials,
+		},
+		{
+			name:    "no user cloud file is keychain storage",
+			wantErr: ErrMissingCredentials,
+		},
+		{
+			name:       "a user cloud file with no key_storage is keychain storage",
+			cloudFile:  "cloud:\n  tenant: acme.safedep.io\n",
+			osKeychain: osKeychainWithKey,
+			wantKey:    osKey,
+			wantTenant: osTenant,
+		},
+		{
+			name:       "an explicit fallback option still reads the file when there is no OS keychain",
+			opts:       []KeychainOption{WithInsecureFileFallback()},
+			wantKey:    fileKey,
+			wantTenant: fileTenant,
+		},
+		{
+			name:       "an unknown key_storage fails and reads neither store",
+			cloudFile:  "cloud:\n  key_storage: plaintext\n",
+			osKeychain: osKeychainWithKey,
+			wantErr:    ErrInvalidUserCloudFile,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cloudFile := isolateUserDirs(t)
+			clearCredentialEnv(t)
+			saveToPlaintextFile(t, fileKey, fileTenant)
+			if tc.cloudFile != "" {
+				writeUserCloudFile(t, cloudFile, tc.cloudFile)
+			}
+			var osKeychain keychain.Keychain
+			if tc.osKeychain != nil {
+				osKeychain = tc.osKeychain()
+			}
+			fakeOSKeychain(t, osKeychain)
+
+			r, err := NewDefaultCredentialResolver(CredentialTypeAPIKey, tc.opts...)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, r.Close()) }()
+
+			creds, err := r.Resolve()
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, creds)
+				return
+			}
+			require.NoError(t, err)
+			apiKey, err := creds.GetAPIKey()
+			require.NoError(t, err)
+			tenant, err := creds.GetTenantDomain()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantKey, apiKey)
+			assert.Equal(t, tc.wantTenant, tenant)
+			assert.Equal(t, CredentialSourceKeychain, creds.Source())
+		})
+	}
+}
+
+// A tool that saves a key, such as a login, must write it where the
+// resolvers of the other tools read it.
+func TestKeychainCredentialStoreSavesToTheFileUnderFileStorage(t *testing.T) {
+	cloudFile := isolateUserDirs(t)
+	writeUserCloudFile(t, cloudFile, "cloud:\n  key_storage: file\n")
+	osKeychain := newMemKeychain(nil)
+	fakeOSKeychain(t, osKeychain)
+
+	store, err := NewKeychainCredentialStore()
+	require.NoError(t, err)
+	require.NoError(t, store.SaveAPIKeyCredential("sk-saved", "acme.safedep.io"))
+	require.NoError(t, store.Close())
+
+	assert.Empty(t, osKeychain.secrets)
+
+	kc, err := keychain.New(keychain.Config{AppName: DefaultAppName, InsecureFileOnly: true})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kc.Close()) }()
+	secret, err := kc.Get(context.Background(), DefaultProfile+"/"+fieldAPIKey)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-saved", secret.Value)
+}
+
+// The CLI writes the user cloud file at this path, and every tool must read
+// the same path.
+func TestUserCloudFilePath(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
+	t.Setenv("APPDATA", filepath.Join(root, "appdata"))
+
+	want := map[string]string{
+		"linux":   filepath.Join(root, "xdg", "safedep", "cloud.yml"),
+		"darwin":  filepath.Join(home, "Library", "Application Support", "safedep", "cloud.yml"),
+		"windows": filepath.Join(root, "appdata", "safedep", "cloud.yml"),
+	}[runtime.GOOS]
+	if want == "" {
+		t.Skipf("no user cloud file path is defined for %s", runtime.GOOS)
+	}
+
+	got, err := UserCloudFilePath()
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+// A missing or partial file must not move the credential out of the OS
+// keychain. A file that the reader cannot trust must fail, so that a tool
+// does not guess where the credential is.
+func TestReadKeyStorage(t *testing.T) {
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T, path string)
+		want    KeyStorage
+		wantErr error
+	}{
+		{
+			name:  "missing file is keychain",
+			setup: func(*testing.T, string) {},
+			want:  KeyStorageKeychain,
+		},
+		{
+			name:  "empty file is keychain",
+			setup: func(t *testing.T, path string) { writeUserCloudFile(t, path, "") },
+			want:  KeyStorageKeychain,
+		},
+		{
+			name:  "keychain",
+			setup: func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  key_storage: keychain\n") },
+			want:  KeyStorageKeychain,
+		},
+		{
+			name: "file, with keys that this reader does not know",
+			setup: func(t *testing.T, path string) {
+				writeUserCloudFile(t, path, "version: 1\nfuture: {a: b}\ncloud:\n  key_storage: file\n  link: on\n")
+			},
+			want: KeyStorageFile,
+		},
+		{
+			name:    "a value in another case is unknown",
+			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  key_storage: File\n") },
+			wantErr: ErrInvalidUserCloudFile,
+		},
+		{
+			name:    "a key_storage that is not a string",
+			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  key_storage: [file]\n") },
+			wantErr: ErrInvalidUserCloudFile,
+		},
+		{
+			name:    "a file that does not parse",
+			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud: [\n") },
+			wantErr: ErrInvalidUserCloudFile,
+		},
+		{
+			name:    "a directory at the path",
+			setup:   func(t *testing.T, path string) { require.NoError(t, os.MkdirAll(path, 0o700)) },
+			wantErr: ErrInvalidUserCloudFile,
+		},
+		{
+			name: "a file larger than the limit",
+			setup: func(t *testing.T, path string) {
+				writeUserCloudFile(t, path, "cloud:\n  key_storage: file\n#"+strings.Repeat("x", maxUserCloudFileSize))
+			},
+			wantErr: ErrInvalidUserCloudFile,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := isolateUserDirs(t)
+			tc.setup(t, path)
+
+			got, err := ReadKeyStorage()
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.ErrorContains(t, err, path)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A process with no user config directory, such as a service with no HOME,
+// cannot have a user cloud file. It keeps the OS keychain, so it works as it
+// does with no file.
+func TestReadKeyStorageWithNoUserConfigDirIsKeychain(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPDATA", "")
+
+	got, err := ReadKeyStorage()
+	require.NoError(t, err)
+	assert.Equal(t, KeyStorageKeychain, got)
+}

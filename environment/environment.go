@@ -57,11 +57,30 @@ type HostDetector interface {
 }
 
 // AgentName names an AI agent. The values are the agent names of the
-// SafeDep API.
+// SafeDep API. They are also the agent names of gryph, so that both tools
+// send one name for one agent.
 type AgentName string
 
-// AgentClaudeCode is Claude Code.
-const AgentClaudeCode AgentName = "claude-code"
+const (
+	// AgentClaudeCode is Claude Code.
+	AgentClaudeCode AgentName = "claude-code"
+	// AgentCursor is the Cursor agent.
+	AgentCursor AgentName = "cursor"
+	// AgentCodex is OpenAI Codex.
+	AgentCodex AgentName = "codex"
+	// AgentGemini is Gemini CLI.
+	AgentGemini AgentName = "gemini"
+	// AgentOpenCode is OpenCode.
+	AgentOpenCode AgentName = "opencode"
+	// AgentDevin is Devin.
+	AgentDevin AgentName = "devin"
+	// AgentOpenClaw is OpenClaw.
+	AgentOpenClaw AgentName = "openclaw"
+	// AgentPiAgent is the pi coding agent.
+	AgentPiAgent AgentName = "pi-agent"
+	// AgentCommandCode is Command Code.
+	AgentCommandCode AgentName = "command-code"
+)
 
 // Agent is the AI agent that started the process.
 type Agent struct {
@@ -113,7 +132,10 @@ func WithAgentDetectors(d ...AgentDetector) Option {
 // specific one. A tool detector must not return a Machine.
 //
 // Detect keeps the first agent that it finds: the detectors of the tool,
-// then Claude Code. One process has one agent.
+// then the built-in detectors in a fixed order. One process has one agent.
+// When an agent starts another agent, the process has the markers of both.
+// The built-in order then gives Claude Code first, the other terminal agents
+// next and Cursor last (see docs/environment.md).
 func Detect(opts ...Option) *Environment {
 	c := config{}
 	for _, opt := range opts {
@@ -159,7 +181,11 @@ func builtinHostDetectors() []HostDetector {
 }
 
 func builtinAgentDetectors() []AgentDetector {
-	return []AgentDetector{claudeCodeDetector{}}
+	detectors := make([]AgentDetector, 0, len(builtinAgents))
+	for _, a := range builtinAgents {
+		detectors = append(detectors, a)
+	}
+	return detectors
 }
 
 // Hosts returns a copy of the hosts in the order that Detect found them. The

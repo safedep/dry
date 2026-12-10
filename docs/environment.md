@@ -127,13 +127,58 @@ cluster. All replicas of one workload share the id.
 ## Agents
 
 An agent is the AI agent that started the process. `Detect` keeps the first agent that it finds:
-the detectors of the tool, then the built-in ones. One process has one agent.
+the detectors of the tool, then the built-in ones in the order of the table. One process has one
+agent.
 
-| Agent | Detected when | Session |
-| --- | --- | --- |
-| Claude Code (`claude-code`) | `CLAUDECODE=1` | `CLAUDE_CODE_SESSION_ID` |
+| Agent | Detected when | Session | Source of the marker |
+| --- | --- | --- | --- |
+| Claude Code (`claude-code`) | `CLAUDECODE=1` | `CLAUDE_CODE_SESSION_ID` | Claude Code |
+| Codex (`codex`) | `CODEX_SESSION_ID` or `CODEX_THREAD_ID` is set | `CODEX_SESSION_ID`, else `CODEX_THREAD_ID` | Codex source, `codex-rs/core/src/exec_env.rs` |
+| Gemini CLI (`gemini`) | `GEMINI_CLI=1` | `GEMINI_SESSION_ID`, hooks only | [Shell tool](https://geminicli.com/docs/tools/shell/) |
+| OpenCode (`opencode`) | `OPENCODE=1` and no `KILO_PID` | `OPENCODE_SESSION_ID` | OpenCode source, `packages/core/src/tool/plugin/shell.ts` |
+| pi (`pi-agent`) | `PI_CODING_AGENT=true` | `PI_SESSION_ID` | [Environment variables](https://pi.dev/docs/latest/environment-variables) |
+| OpenClaw (`openclaw`) | `OPENCLAW_SHELL=exec` | none | [Exec tool](https://docs.openclaw.ai/tools/exec) |
+| Command Code (`command-code`) | `COMMANDCODE_SCRATCHPAD` is set | `COMMANDCODE_SESSION_ID`, hooks only | Command Code docs, `reference/sessions.md` and `reference/hooks.md` |
+| Devin (`devin`) | `AI_AGENT=devin_<version>_agent` | none | [Devin CLI changelog](https://docs.devin.ai/cli/changelog/stable) |
+| Cursor (`cursor`) | `CURSOR_AGENT` is set | none | [Agent terminal](https://cursor.com/docs/agent/tools/terminal) |
 
-The agent names are the agent names of the SafeDep API.
+The agent names are the agent names of the SafeDep API and of gryph, so that both tools send one
+name for one agent.
+
+- A marker must be one that the agent documents or that its source code sets for the commands that
+  it runs. A variable that a terminal app sets for each shell, such as `TERM_PROGRAM` or
+  `CURSOR_TRACE_ID`, marks the terminal and not an agent run. `Detect` does not read it.
+- OpenClaw sets `OPENCLAW_SHELL=tui-local` for a command that a person types. Only `exec` is the
+  agent.
+- Kilo Code is a fork of OpenCode and also sets `OPENCODE=1`. It sets `KILO_PID`, so `Detect` does
+  not report it as OpenCode.
+- Command Code has no marker when its scratchpad is turned off (`disableScratchpad`), and `Detect`
+  then finds no agent.
+- Devin does not set `AI_AGENT` when another agent set it before. Devin in another agent then gives
+  that agent or no agent.
+
+### Two agents
+
+An agent can start another agent, and the process then has the markers of both. The environment
+does not show which agent started the other, so the order of the table decides:
+
+- Claude Code is first. SafeDep Cloud already stores `claude-code` for a Claude Code run, and a
+  marker that the run inherits from another agent must not change it.
+- Cursor is last. The Cursor agent starts terminal agents, such as Claude Code or Codex, in its agent
+  shell, and the agent of the terminal is the innermost one. A terminal agent does not start the
+  Cursor editor.
+- Two terminal agents in one process give the first one in the table. For Claude Code that runs
+  Codex, the result is Claude Code, which is the outer agent.
+
+A tool that knows which agent started it passes its own detector, which runs first.
+
+### Agents with no marker
+
+- Windsurf (`windsurf`) has no built-in detector. Windsurf documents no variable for the commands
+  of Cascade. Other detectors read `CODEIUM_EDITOR_APP_ROOT` or `WINDSURF_SESSION`, which mark the
+  editor and its terminals, not an agent run. Windsurf is now Devin Desktop. Devin Desktop removed
+  Cascade, and its agent is Devin Local. When Devin Local sets the `AI_AGENT` value of Devin,
+  `Detect` reports `devin`.
 
 ## A host or an agent of a tool
 

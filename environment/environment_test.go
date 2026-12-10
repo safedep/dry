@@ -22,7 +22,10 @@ func clearEnv(t *testing.T) {
 		"GITHUB_EVENT_NAME", "GITHUB_SERVER_URL",
 		"KUBERNETES_SERVICE_HOST", "KUBE_NAMESPACE", "KUBE_POD_NAME",
 		"KUBE_WORKLOAD_NAME", "KUBE_CLUSTER_NAME", "KUBE_WORKLOAD_KIND", "KUBE_POD_UID",
-		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CURSOR_AGENT", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+		"GEMINI_CLI", "GEMINI_SESSION_ID", "OPENCODE", "OPENCODE_SESSION_ID", "KILO_PID",
+		"PI_CODING_AGENT", "PI_SESSION_ID", "OPENCLAW_SHELL", "COMMANDCODE_SCRATCHPAD",
+		"COMMANDCODE_SESSION_ID", "AI_AGENT",
 	} {
 		t.Setenv(key, "")
 	}
@@ -281,9 +284,10 @@ func TestCIEndpointID(t *testing.T) {
 	}
 }
 
-// SafeDep Cloud links the events of one agent session. Claude Code sets
-// CLAUDECODE=1 for each command that it runs.
-func TestDetectFindsClaudeCode(t *testing.T) {
+// SafeDep Cloud links the events of one agent session. Each agent sets a
+// marker in the environment of the commands that it runs, and some also set
+// the session id. A wrong marker records a run by a person as an agent run.
+func TestDetectFindsEachAgent(t *testing.T) {
 	cases := []struct {
 		name  string
 		env   map[string]string
@@ -291,19 +295,78 @@ func TestDetectFindsClaudeCode(t *testing.T) {
 		want  Agent
 	}{
 		{
-			name:  "with a session",
+			name:  "Claude Code",
 			env:   map[string]string{"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": " 5f0c-11 "},
 			found: true,
 			want:  Agent{Name: AgentClaudeCode, SessionID: "5f0c-11"},
 		},
 		{
-			name:  "with no session",
+			name:  "Claude Code with no session",
 			env:   map[string]string{"CLAUDECODE": "1"},
 			found: true,
 			want:  Agent{Name: AgentClaudeCode},
 		},
+		{
+			name:  "Cursor",
+			env:   map[string]string{"CURSOR_AGENT": "1"},
+			found: true,
+			want:  Agent{Name: AgentCursor},
+		},
+		{
+			name:  "Codex",
+			env:   map[string]string{"CODEX_SESSION_ID": "019a-root", "CODEX_THREAD_ID": "019a-thread"},
+			found: true,
+			want:  Agent{Name: AgentCodex, SessionID: "019a-root"},
+		},
+		{
+			name:  "Codex with only the thread",
+			env:   map[string]string{"CODEX_THREAD_ID": "019a-thread"},
+			found: true,
+			want:  Agent{Name: AgentCodex, SessionID: "019a-thread"},
+		},
+		{
+			name:  "Gemini CLI",
+			env:   map[string]string{"GEMINI_CLI": "1", "GEMINI_SESSION_ID": "g-7"},
+			found: true,
+			want:  Agent{Name: AgentGemini, SessionID: "g-7"},
+		},
+		{
+			name:  "OpenCode",
+			env:   map[string]string{"OPENCODE": "1", "OPENCODE_SESSION_ID": "ses_1"},
+			found: true,
+			want:  Agent{Name: AgentOpenCode, SessionID: "ses_1"},
+		},
+		{
+			name:  "pi",
+			env:   map[string]string{"PI_CODING_AGENT": "true", "PI_SESSION_ID": "pi-3"},
+			found: true,
+			want:  Agent{Name: AgentPiAgent, SessionID: "pi-3"},
+		},
+		{
+			name:  "OpenClaw",
+			env:   map[string]string{"OPENCLAW_SHELL": "exec"},
+			found: true,
+			want:  Agent{Name: AgentOpenClaw},
+		},
+		{
+			name:  "Command Code",
+			env:   map[string]string{"COMMANDCODE_SCRATCHPAD": "/tmp/commandcode-501/app/s-9/scratchpad", "COMMANDCODE_SESSION_ID": "s-9"},
+			found: true,
+			want:  Agent{Name: AgentCommandCode, SessionID: "s-9"},
+		},
+		{
+			name:  "Devin",
+			env:   map[string]string{"AI_AGENT": "devin_2026.11.4_agent"},
+			found: true,
+			want:  Agent{Name: AgentDevin},
+		},
+		{name: "no marker"},
 		{name: "a session alone is not Claude Code", env: map[string]string{"CLAUDE_CODE_SESSION_ID": "5f0c-11"}},
 		{name: "another value is not Claude Code", env: map[string]string{"CLAUDECODE": "0"}},
+		{name: "a session alone is not OpenCode", env: map[string]string{"OPENCODE_SESSION_ID": "ses_1"}},
+		{name: "Kilo Code is not OpenCode", env: map[string]string{"OPENCODE": "1", "KILO_PID": "4242"}},
+		{name: "a command that a person types in OpenClaw", env: map[string]string{"OPENCLAW_SHELL": "tui-local"}},
+		{name: "another agent in AI_AGENT is not Devin", env: map[string]string{"AI_AGENT": "amp"}},
 	}
 
 	for _, tc := range cases {
@@ -314,6 +377,46 @@ func TestDetectFindsClaudeCode(t *testing.T) {
 			agent, ok := Detect().Agent()
 
 			assert.Equal(t, tc.found, ok)
+			assert.Equal(t, tc.want, agent)
+		})
+	}
+}
+
+// An agent can start another agent, and the process then has the markers of
+// both. The environment does not show the order, so a fixed order decides.
+// A Claude Code run keeps the result that it had before the other agents,
+// and the Cursor agent, which starts terminal agents, comes last.
+func TestDetectPicksOneAgentWhenTwoMarkersArePresent(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want Agent
+	}{
+		{
+			name: "Claude Code in the Cursor agent shell",
+			env:  map[string]string{"CURSOR_AGENT": "1", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c-1"},
+			want: Agent{Name: AgentClaudeCode, SessionID: "c-1"},
+		},
+		{
+			name: "Codex in the Cursor agent shell",
+			env:  map[string]string{"CURSOR_AGENT": "1", "CODEX_THREAD_ID": "019a-thread"},
+			want: Agent{Name: AgentCodex, SessionID: "019a-thread"},
+		},
+		{
+			name: "Claude Code and Codex",
+			env:  map[string]string{"CODEX_THREAD_ID": "019a-thread", "CLAUDECODE": "1"},
+			want: Agent{Name: AgentClaudeCode},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			setEnv(t, tc.env)
+
+			agent, ok := Detect().Agent()
+
+			require.True(t, ok)
 			assert.Equal(t, tc.want, agent)
 		})
 	}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/release-record.schema.json",
+  "title": "Release record",
+  "description": "The release of one version of a tool at https://pkg.safedep.io/<tool>/<version>/release.json. The allowed entry of the manifest names its SHA-256.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "tool", "version", "artifacts"],
+  "properties": {
+    "schema": { "const": 1 },
+    "tool": { "$ref": "manifest.schema.json#/$defs/toolName" },
+    "version": { "$ref": "manifest.schema.json#/$defs/version" },
+    "artifacts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "enum": ["darwin/all", "linux/amd64", "linux/arm64", "windows/amd64"] },
+      "additionalProperties": { "$ref": "manifest.schema.json#/$defs/artifact" }
+    }
+  }
+}

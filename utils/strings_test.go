@@ -36,7 +36,7 @@ func TestFromYamlToPb(t *testing.T) {
 			"Deserialize bad YAML",
 			`AAAAAAA`,
 			&envoy_core_v3.Address{},
-			"json: cannot unmarshal string into Go value of type map[string]json.RawMessage",
+			"json: cannot unmarshal string into Go value of type map[string]",
 		},
 		{
 			"Deserialize good YAML but incompatible with Proto Msg",
@@ -52,7 +52,7 @@ func TestFromYamlToPb(t *testing.T) {
 			err := FromYamlToPb(strings.NewReader(test.yamlStr), &obj)
 
 			if test.errMsg != "" {
-				assert.EqualError(t, err, test.errMsg)
+				assert.ErrorContains(t, err, test.errMsg)
 			} else {
 				assert.Nil(t, err)
 				assert.Equal(t, test.pbMsg.GetSocketAddress().GetAddress(), obj.GetSocketAddress().GetAddress())

@@ -14,8 +14,8 @@ import (
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
 	"github.com/oklog/ulid/v2"
 	"github.com/safedep/dry/api/pb"
-	"github.com/safedep/dry/cloud/internal/cachefile"
 	"github.com/safedep/dry/log"
+	"github.com/safedep/dry/safefile"
 )
 
 // ErrNoFile identifies a missing, unreadable, malformed, or unsupported file.
@@ -50,7 +50,7 @@ func NewReader(path string, opts ...ReaderOption) (*Reader, error) {
 	for _, opt := range opts {
 		opt(&options)
 	}
-	file, info, err := cachefile.OpenRegular(path)
+	file, info, err := safefile.OpenRegular(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNoFile, err)
 	}

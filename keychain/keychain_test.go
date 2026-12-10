@@ -1,10 +1,15 @@
 package keychain
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	drylog "github.com/safedep/dry/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -132,4 +137,75 @@ func TestKeychainInterfaceThroughFileProvider(t *testing.T) {
 	s2, err = kc.Get(ctx, "key2")
 	require.NoError(t, err)
 	assert.Equal(t, "val2", s2.Value)
+}
+
+// A machine that keeps its secrets in the plaintext file must use the file
+// with no fallback flag, and must keep using it when an OS keychain becomes
+// reachable later.
+func TestNewWithInsecureFileOnlyUsesOnlyTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "creds.json")
+
+	kc, err := New(Config{AppName: "safedep-test-file-only", InsecureFileOnly: true, FilePath: path})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kc.Close()) }()
+
+	require.NoError(t, kc.Set(context.Background(), "key", &Secret{Value: "in-the-file"}))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"in-the-file"`)
+}
+
+// logLevels returns the level of each log line that names path.
+func logLevels(t *testing.T, logs *bytes.Buffer, path string) []string {
+	t.Helper()
+	var levels []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if strings.Contains(entry.Msg, path) {
+			levels = append(levels, entry.Level)
+		}
+	}
+	return levels
+}
+
+// A tool that the user set up for the plaintext file opens the keychain on
+// each run. A warning on each run teaches the user to ignore warnings, so
+// only the fallback, which the user did not see coming, warns.
+func TestNewLogsTheFileAtDebugLevelWhenTheFileIsChosen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "creds.json")
+	var logs bytes.Buffer
+	restore := drylog.SwapGlobalForTest(&logs)
+	defer restore()
+
+	kc, err := New(Config{AppName: "safedep-test-file-only", InsecureFileOnly: true, FilePath: path})
+	require.NoError(t, err)
+	require.NoError(t, kc.Close())
+
+	assert.Equal(t, []string{"DEBUG"}, logLevels(t, &logs, path))
+}
+
+func TestNewWarnsWhenItFallsBackToTheFile(t *testing.T) {
+	if kc, err := New(Config{AppName: "safedep-test-probe"}); err == nil {
+		require.NoError(t, kc.Close())
+		t.Skip("an OS keychain is available, so New does not fall back")
+	}
+
+	path := filepath.Join(t.TempDir(), "creds.json")
+	var logs bytes.Buffer
+	restore := drylog.SwapGlobalForTest(&logs)
+	defer restore()
+
+	kc, err := New(Config{AppName: "safedep-test-fallback", InsecureFileFallback: true, FilePath: path})
+	require.NoError(t, err)
+	require.NoError(t, kc.Close())
+
+	assert.Equal(t, []string{"WARN"}, logLevels(t, &logs, path))
 }

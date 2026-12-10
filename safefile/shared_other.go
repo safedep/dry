@@ -1,6 +1,6 @@
 //go:build !unix && !windows
 
-package cachefile
+package safefile
 
 import "os"
 

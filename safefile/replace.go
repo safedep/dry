@@ -1,4 +1,4 @@
-package cachefile
+package safefile
 
 import (
 	"errors"

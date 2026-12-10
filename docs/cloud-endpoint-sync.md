@@ -261,9 +261,87 @@ The resolver automatically collects:
 
 With `WithEndpointID`, the Machine ID is `endpointidentity.MachineID(id)`: the hex HMAC-SHA256 of
 the configured ID with the key `safedep`. The `cloud/endpointidentity` package imports only the
-standard library. A server that derives the endpoint ID on its own, for example
-from a verified workload credential, calls the same function to check the client's Machine ID. The
-output is frozen.
+standard library. Under a workload credential, SafeDep Cloud calls the same function to set the
+Machine ID of the credential's endpoint, so an endpoint that an API key created with the same ID
+keeps its history. The output is frozen.
+
+### One endpoint id for every tool
+
+Every SafeDep tool on one endpoint must send the same endpoint id. Otherwise SafeDep Cloud shows one
+machine as many endpoints. A tool detects its environment with the `environment` package (see
+[environment.md](environment.md)), resolves the id with `ResolveEndpointID`, and passes it to
+`WithEndpointID`:
+
+```go
+env := environment.Detect()
+resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env)
+if err != nil {
+    return err
+}
+identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID(resolved.ID))
+// resolved.Source says where the id comes from, for a status report.
+
+inv := endpointsync.InvocationContext(env) // the CI job, the Kubernetes Pod and the agent
+inv.SetCommand(command)
+```
+
+`ResolveEndpointID` serves an endpoint with no daemon. It takes the first step that gives an id:
+
+| Step | Id | Source |
+| --- | --- | --- |
+| 1 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
+| 2 | `SAFEDEP_ENDPOINT_ID` | `variable` |
+| 3 | the `EndpointID` of the first host of `env` that has one, in the order of `env.Hosts()` | the `Kind` of the host, such as `ci` or `kubernetes` |
+| 4 | empty: the host name and the machine id of the host. The machine is the last host of `env.Hosts()`, and its `EndpointID` is empty | `machine` |
+
+The built-in hosts give these ids. [environment.md](environment.md) has the rules.
+
+| Host | Id |
+| --- | --- |
+| GitHub Actions, hosted runner | `gh:<GITHUB_REPOSITORY>` |
+| Kubernetes Pod | `k8s:<cluster>/<namespace>/<workload>`, or `k8s:<namespace>/<workload>` with no `KUBE_CLUSTER_NAME` |
+
+- Under a workload credential, SafeDep Cloud replaces the endpoint of each request with the endpoint
+  of the credential (the `endpoint_id` of the token exchange). A tool resolves and sends its own
+  id. It needs no rule for the workload, so a new identity provider needs no change in the tools.
+- The tool id is used as given, because a tool already stores its endpoints under that value.
+- `SAFEDEP_ENDPOINT_ID` must pass `ValidateEndpointID` when it is set: valid UTF-8, at most 200
+  characters, and no white space, control character or format character (Unicode category `Cf`,
+  such as a byte order mark or a zero width space). The resolver does not trim it. An invalid
+  value is an error that wraps `ErrInvalidEndpointID`. The resolver does not skip to the next
+  step, because the machine id would merge a pool of machines that share a cloned machine id.
+- An empty `SAFEDEP_ENDPOINT_ID` is the same as an unset one, and the next step applies. The
+  resolver writes a debug log line for it. A CI file such as `SAFEDEP_ENDPOINT_ID: ${{ vars.X }}`
+  sets it to empty when the CI variable has no value, and that must not stop the check-in of every
+  tool.
+- A host with an empty id, such as a self-hosted runner, lets the next host apply.
+- A host id must pass `ValidateEndpointID`. `KUBE_CLUSTER_NAME` is free text, and a long cluster,
+  namespace and workload name can make the id longer than 200 characters. An invalid id is an
+  error that wraps `ErrInvalidEndpointID` and names the kind of the host and `SAFEDEP_ENDPOINT_ID`.
+  The resolver does not skip to the next host or the machine id, for the reason above.
+- A nil `env` has no host. A tool that does not detect passes nil.
+
+### The endpoint id of a managed endpoint
+
+On a managed endpoint, only the daemon checks in. It calls `ResolveManagedEndpointID`, which reads
+the endpoint id file and else uses the machine id. It reads no variable and no tool id, so a user
+cannot move the endpoint or merge it with another.
+
+| OS | Endpoint id file (`ManagedEndpointIDFilePath`) |
+| --- | --- |
+| Linux | `/etc/safedep/endpoint-id` |
+| macOS | `/Library/Application Support/safedep/endpoint-id` |
+| Windows | `%ProgramData%\safedep\endpoint-id`, with the folder from the shell, not from the variable |
+
+- No file: the machine id, with the source `machine`.
+- The resolver removes one leading UTF-8 byte order mark, which PowerShell 5.1
+  `Set-Content -Encoding UTF8` writes, and trims white space from the value. It then checks the
+  value with `ValidateEndpointID`.
+- A file that is invalid, is a symlink or not a regular file, is larger than 4 KiB, or cannot be
+  read is an error. The resolver does not fall back to the machine id, because the file names one
+  machine of a pool that shares a cloned machine id.
+- dry does not write the file. The SafeDep CLI writes it at install, and checks the value with
+  `ValidateEndpointID`.
 
 ## Error Handling
 

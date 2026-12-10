@@ -53,6 +53,12 @@ type keychainCredentialStore struct {
 }
 
 // NewKeychainCredentialStore creates a credential store backed by the keychain.
+//
+// It reads cloud.key_storage of the user cloud file when it opens the
+// keychain. A caller that sets key_storage to "file" must write the user
+// cloud file before it opens the store. Otherwise, on a machine with an OS
+// keychain, WithInsecureFileFallback saves the key in the OS keychain, and
+// the resolvers of the other tools then look for it in the file.
 func NewKeychainCredentialStore(opts ...KeychainOption) (CredentialStore, error) {
 	cfg := buildKeychainConfig(opts)
 
@@ -155,15 +161,30 @@ func (s *keychainCredentialStore) Close() error {
 	return nil
 }
 
+// newKeychain is a variable so that tests can stand in for the OS keychain.
+var newKeychain = keychain.New
+
 // resolveKeychain returns a keychain instance and whether the caller owns it.
+// A handle from WithKeychainHandle wins, and the user cloud file is then not
+// read. Otherwise cloud.key_storage in the user cloud file decides. With
+// "file", only the plaintext file of dry/keychain is used, so every tool
+// finds the key that the CLI saved there with no option of its own. With
+// "keychain", the options decide: the OS keychain, and the file only when
+// the OS keychain is unavailable and the caller set WithInsecureFileFallback.
 func resolveKeychain(cfg keychainConfig) (keychain.Keychain, bool, error) {
 	if cfg.keychain != nil {
 		return cfg.keychain, false, nil
 	}
 
-	kc, err := keychain.New(keychain.Config{
+	storage, err := ReadKeyStorage()
+	if err != nil {
+		return nil, false, fmt.Errorf("cloud: failed to find the key storage: %w", err)
+	}
+
+	kc, err := newKeychain(keychain.Config{
 		AppName:              cfg.appName,
 		InsecureFileFallback: cfg.insecureFileFallback,
+		InsecureFileOnly:     storage == KeyStorageFile,
 		FilePath:             cfg.insecureFileFallbackPath,
 	})
 	if err != nil {

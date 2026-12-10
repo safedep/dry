@@ -1,6 +1,6 @@
 //go:build windows
 
-package cachefile
+package safefile
 
 import (
 	"errors"

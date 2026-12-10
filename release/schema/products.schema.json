@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/products.schema.json",
+  "title": "products.yaml",
+  "description": "The tools of the suite, their identity pins and the channel rules. Only a person changes this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "channel", "base_url", "use_cases", "revoked", "tools"],
+  "properties": {
+    "schema": { "const": 1 },
+    "channel": { "enum": ["stable", "edge"] },
+    "base_url": { "type": "string", "pattern": "^https://[a-z0-9.-]+$" },
+    "use_cases": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/toolName" }
+    },
+    "revoked": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": { "$ref": "#/$defs/version" }
+      }
+    },
+    "legacy_digests": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/toolName" },
+      "additionalProperties": { "$ref": "#/$defs/tool" }
+    }
+  },
+  "$defs": {
+    "toolName": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$" },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "repository_id", "workflow", "ref", "release_channel", "min_version", "archives"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$" },
+        "repository_id": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "workflow": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$" },
+        "ref": {
+          "description": "The allowed ref kind: refs/tags/<prefix>* for a tag, or refs/heads/<branch> for one protected branch.",
+          "type": "string",
+          "pattern": "^(refs/tags/[A-Za-z0-9._-]*\\*|refs/heads/[A-Za-z0-9._/-]+)$"
+        },
+        "release_channel": { "enum": ["stable", "edge"] },
+        "tag_prefix": { "type": "string", "pattern": "^v[0-9A-Za-z.-]*$" },
+        "min_version": { "$ref": "#/$defs/version" },
+        "security_release": { "$ref": "#/$defs/version" },
+        "archives": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "enum": ["darwin/all", "linux/amd64", "linux/arm64", "windows/amd64"] },
+          "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9._-]+\\.(tar\\.gz|zip)$" }
+        },
+        "scripts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+        },
+        "status": {
+          "description": "active (the default) or staged. A staged tool holds a pin, has no lock entry and is not in the manifest.",
+          "enum": ["active", "staged"]
+        }
+      }
+    }
+  }
+}

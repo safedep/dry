@@ -11,13 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/safedep/dry/cloud/internal/cachefile"
 	"github.com/safedep/dry/log"
+	"github.com/safedep/dry/safefile"
 )
 
 const (
 	stateFileName = "state.json"
-	tempPrefix    = ".tmp-"
 	policyPrefix  = "policy-"
 	policySuffix  = ".pb"
 
@@ -350,7 +349,7 @@ func (s *Store) removeUnnamed(st *State) {
 			continue
 		}
 		isPolicy := strings.HasPrefix(name, policyPrefix) && strings.HasSuffix(name, policySuffix)
-		isTemp := strings.HasPrefix(name, tempPrefix)
+		isTemp := strings.HasPrefix(name, safefile.TempPrefix)
 		if !isPolicy && !isTemp {
 			continue
 		}
@@ -366,43 +365,8 @@ func (s *Store) removeUnnamed(st *State) {
 	}
 }
 
-// writeFileAtomic writes data to name in the folder through a synced temp
-// file and a rename, so a reader sees the old file or the new file and never
-// a part.
-func (s *Store) writeFileAtomic(name string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(s.dir, tempPrefix+"*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	// CreateTemp uses mode 0600. Chmod sets the mode of the store, so the
-	// readers of a shared cache can read it.
-	if runtime.GOOS != "windows" {
-		if err = tmp.Chmod(s.fileMode); err != nil {
-			return err
-		}
-	}
-	if _, err = tmp.Write(data); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if err = cachefile.RenameReplace(tmpPath, filepath.Join(s.dir, name)); err != nil {
-		return err
-	}
-	if err = cachefile.SyncDir(s.dir); err != nil {
-		log.Warnf("configsync: cannot sync cache folder: %v", err)
-	}
-	return nil
+// writeFileAtomic writes data to name in the folder with the mode of the
+// store, so the readers of a shared cache can read it.
+func (s *Store) writeFileAtomic(name string, data []byte) error {
+	return safefile.WriteFile(filepath.Join(s.dir, name), data, s.fileMode)
 }

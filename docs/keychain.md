@@ -74,7 +74,21 @@ kc, err := keychain.New(keychain.Config{
 })
 ```
 
-A warning is logged when the file provider is used.
+A warning is logged when `New` falls back to the file provider.
+
+To use only the file, set `InsecureFileOnly`. `New` then never opens the OS keychain:
+
+```go
+kc, err := keychain.New(keychain.Config{
+    AppName:          "safedep",
+    InsecureFileOnly: true,
+})
+```
+
+Use it when the secrets are known to be in the file. `New` then logs the path at debug level, not
+as a warning, because the user chose the file. With `InsecureFileFallback`, a machine that
+gets an OS keychain later, for example when a desktop session starts a D-Bus session bus, reads the
+empty OS keychain and misses the secrets in the file.
 
 ## Platform Support
 
@@ -153,6 +167,54 @@ with no keychain. `Resolve` reports the keychain error only when the environment
 credentials.
 
 Options: `WithProfile("staging")`, `WithAppName("custom")`, `WithInsecureFileFallback()`, `WithInsecureFileFallbackPath("/path")`, `WithKeychainHandle(kc)`.
+
+### Key storage in the user cloud file
+
+The SafeDep CLI writes the user cloud file. Its `cloud.key_storage` key says where the shared
+credential is: `keychain` (the default) or `file`. On a machine with no OS keychain,
+`safedep setup install --insecure-keychain-fallback` saves the key in the plaintext file and writes
+`key_storage: file`. Every tool then finds the key with no flag or setting of its own.
+
+| OS | User cloud file |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/safedep/cloud.yml`, default `~/.config/safedep/cloud.yml` |
+| macOS | `~/Library/Application Support/safedep/cloud.yml` |
+| Windows | `%APPDATA%\safedep\cloud.yml` |
+
+```yaml
+cloud:
+  key_storage: file
+```
+
+`NewKeychainCredentialResolver`, `NewKeychainCredentialStore` and `NewDefaultCredentialResolver`
+read the key when they open the keychain:
+
+| `cloud.key_storage` | Keychain that opens |
+| --- | --- |
+| `file` | only the plaintext file (`keychain.Config.InsecureFileOnly`), at `WithInsecureFileFallbackPath` when it is set |
+| `keychain`, no key, no file | the OS keychain. The plaintext file only when the OS keychain is unavailable and the caller set `WithInsecureFileFallback` |
+| any other value | none. The constructor returns an error that wraps `ErrInvalidUserCloudFile` |
+
+- `WithKeychainHandle` wins. The user cloud file is then not read.
+- A caller that sets `key_storage: file` must write the user cloud file before it opens the
+  credential store. Otherwise, on a machine with an OS keychain, `WithInsecureFileFallback` saves
+  the key in the OS keychain, and the other tools look for it in the file.
+- With `key_storage: file`, the keychain logs the path of the file at debug level. The warning is
+  only for the fallback of `WithInsecureFileFallback`.
+- A file that exists but is not a regular file, is larger than 1 MiB, does not parse, or cannot be
+  read is an error that wraps `ErrInvalidUserCloudFile`. The tool does not guess where the
+  credential is.
+- The reader ignores the other keys of the file, such as the tenant.
+- With no user config directory, for example with no `HOME`, the storage is `keychain`.
+- `NewDefaultCredentialResolver` does not fail on the error. Credentials in the environment
+  (`SAFEDEP_API_KEY` and `SAFEDEP_TENANT_ID`, or a workload identity) do not depend on the file, so
+  they still win. With no credentials in the environment, `Resolve` returns an error that matches
+  `ErrInvalidUserCloudFile` and does not match `ErrMissingCredentials`.
+- A caller must show an `ErrInvalidUserCloudFile` error to the user. It is a setup error, not a
+  missing sign-in. Do not report it as "not logged in" and do not run anonymously without a
+  warning.
+- `cloud.ReadKeyStorage()` returns the value for a status report. `cloud.UserCloudFilePath()`
+  returns the path. dry does not write the file. The CLI owns its other keys.
 
 ### API key metadata
 

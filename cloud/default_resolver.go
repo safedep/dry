@@ -66,7 +66,11 @@ type defaultCredentialResolver struct {
 //
 // A keychain that cannot open does not fail construction. The environment
 // still works on a machine with no keychain, and Resolve reports the keychain
-// error only when the environment has no credentials.
+// error only when the environment has no credentials. This also holds for a
+// user cloud file that is not valid: credentials in the environment do not
+// depend on the file, so they still win. With no credentials in the
+// environment, Resolve returns an error that matches ErrInvalidUserCloudFile
+// and not ErrMissingCredentials. The caller must show it.
 func NewDefaultCredentialResolver(credType CredentialType, opts ...KeychainOption) (CloseableCredentialResolver, error) {
 	if credType != CredentialTypeAPIKey && credType != CredentialTypeToken {
 		return nil, fmt.Errorf("%w: unsupported credential type %d", ErrInvalidCredentialType, credType)
@@ -91,6 +95,12 @@ func (r *defaultCredentialResolver) Resolve() (*Credentials, error) {
 	}
 
 	if r.keychain == nil {
+		// A broken user cloud file is a setup error, not a missing sign-in.
+		// It must not wrap ErrMissingCredentials, or a caller treats it as
+		// "not signed in" and hides it.
+		if errors.Is(r.keychainErr, ErrInvalidUserCloudFile) {
+			return nil, fmt.Errorf("cloud: no credentials in the environment, and the key storage is unknown: %w", r.keychainErr)
+		}
 		return nil, fmt.Errorf("%w: none in the environment, and the keychain is unavailable: %w", ErrMissingCredentials, r.keychainErr)
 	}
 

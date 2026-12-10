@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/manifest.schema.json",
+  "title": "Tool manifest",
+  "description": "The signed tool manifest of one channel at https://pkg.safedep.io/manifest/<channel>/manifest.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "channel", "serial", "suite", "issued_at", "expires_at", "use_cases", "revoked", "tools"],
+  "properties": {
+    "schema": { "const": 1 },
+    "channel": { "enum": ["stable", "edge"] },
+    "serial": { "type": "integer", "minimum": 1 },
+    "suite": { "type": "string", "pattern": "^[0-9]{2}\\.[0-9]{2}\\.[1-9][0-9]*$" },
+    "issued_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "use_cases": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/toolName" }
+    },
+    "revoked": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "$ref": "#/$defs/version" }
+      }
+    },
+    "legacy_digests": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/toolName" },
+      "additionalProperties": { "$ref": "#/$defs/tool" }
+    }
+  },
+  "$defs": {
+    "toolName": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "min_version", "allowed", "artifacts"],
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "min_version": { "$ref": "#/$defs/version" },
+        "allowed": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/allowedVersion" }
+        },
+        "security_release": { "$ref": "#/$defs/version" },
+        "artifacts": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "enum": ["darwin/all", "linux/amd64", "linux/arm64", "windows/amd64"] },
+          "additionalProperties": { "$ref": "#/$defs/artifact" }
+        }
+      }
+    },
+    "allowedVersion": {
+      "description": "A version that the channel keeps, and the digest of its release record at <base_url>/<tool>/<version>/release.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "record", "record_sha256"],
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "record": { "type": "string", "pattern": "^https://.+/release\\.json$" },
+        "record_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "sha256", "files", "checksums", "bundle", "source_repository_id", "source_workflow", "source_ref", "source_commit"],
+      "properties": {
+        "url": { "type": "string", "pattern": "^https://" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/sha256" }
+        },
+        "checksums": { "type": "string", "pattern": "^https://" },
+        "bundle": { "type": "string", "pattern": "^https://" },
+        "source_repository_id": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "source_workflow": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$" },
+        "source_ref": { "type": "string", "pattern": "^refs/(tags|heads)/" },
+        "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+      }
+    }
+  }
+}

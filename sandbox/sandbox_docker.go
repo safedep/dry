@@ -11,11 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/utils"
 )
@@ -85,8 +84,7 @@ var _ Sandbox = &dockerSandbox{}
 // NewDockerSandbox creates a new docker sandbox.
 // This sandbox is NOT re-usable.
 func NewDockerSandbox(config DockerSandboxConfig) (*dockerSandbox, error) {
-	client, err := client.NewClientWithOpts(
-		client.WithAPIVersionNegotiation(),
+	client, err := client.New(
 		client.WithHost(fmt.Sprintf("unix://%s", config.Socket)),
 		// Allow the client to be configured via environment variables.
 		client.FromEnv,
@@ -106,13 +104,13 @@ func (s *dockerSandbox) Setup(ctx context.Context, config SandboxSetupConfig) er
 	log.Debugf("Setting up docker sandbox with image: %s", s.config.Image)
 
 	if s.config.PullImageIfMissing {
-		images, err := s.client.ImageList(ctx, image.ListOptions{})
+		images, err := s.client.ImageList(ctx, client.ImageListOptions{})
 		if err != nil {
 			return fmt.Errorf("failed to list images: %w", err)
 		}
 
 		imageExists := false
-		for _, image := range images {
+		for _, image := range images.Items {
 			if slices.Contains(image.RepoTags, s.config.Image) {
 				imageExists = true
 				break
@@ -122,17 +120,15 @@ func (s *dockerSandbox) Setup(ctx context.Context, config SandboxSetupConfig) er
 		if !imageExists {
 			log.Debugf("Pulling image: %s", s.config.Image)
 
-			r, err := s.client.ImagePull(ctx, s.config.Image, image.PullOptions{})
+			r, err := s.client.ImagePull(ctx, s.config.Image, client.ImagePullOptions{})
 			if err != nil {
 				return fmt.Errorf("failed to pull image: %w", err)
 			}
 
 			defer r.Close()
 
-			// Wait for the image to be pulled
-			_, err = io.ReadAll(r)
-			if err != nil {
-				return fmt.Errorf("failed to read image pull response: %w", err)
+			if err := r.Wait(ctx); err != nil {
+				return fmt.Errorf("failed to pull image: %w", err)
 			}
 		}
 	}
@@ -166,9 +162,12 @@ func (s *dockerSandbox) Setup(ctx context.Context, config SandboxSetupConfig) er
 		containerConfig.Entrypoint = *s.setup.Entrypoint
 	}
 
-	resp, err := s.client.ContainerCreate(ctx, containerConfig, &container.HostConfig{
-		Runtime: s.config.Runtime,
-	}, nil, nil, "")
+	resp, err := s.client.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: containerConfig,
+		HostConfig: &container.HostConfig{
+			Runtime: s.config.Runtime,
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create container: %w", err)
 	}
@@ -177,7 +176,7 @@ func (s *dockerSandbox) Setup(ctx context.Context, config SandboxSetupConfig) er
 	s.containerID = resp.ID
 
 	// Start the container
-	err = s.client.ContainerStart(ctx, s.containerID, container.StartOptions{})
+	_, err = s.client.ContainerStart(ctx, s.containerID, client.ContainerStartOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to start container: %w", err)
 	}
@@ -204,16 +203,21 @@ func (s *dockerSandbox) Setup(ctx context.Context, config SandboxSetupConfig) er
 		case <-waitTicker.C:
 			log.Debugf("Checking if container is running")
 
-			container, err := s.client.ContainerInspect(timeoutContext, s.containerID)
+			inspect, err := s.client.ContainerInspect(timeoutContext, s.containerID, client.ContainerInspectOptions{})
 			if err != nil {
 				return fmt.Errorf("failed to inspect container: %w", err)
 			}
 
-			if container.State.Dead {
+			state := inspect.Container.State
+			if state == nil {
+				return fmt.Errorf("failed to inspect container: no state")
+			}
+
+			if state.Dead {
 				return fmt.Errorf("container failed to start")
 			}
 
-			if container.State.Running {
+			if state.Running {
 				if len(s.setup.HealthCheckCommand) > 0 {
 					log.Debugf("Container is running, executing health check command: %v", s.setup.HealthCheckCommand)
 
@@ -309,13 +313,13 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 	enableTty := !attachStdout && !attachStderr
 
 	commandWithArgs := append([]string{command}, args...)
-	execConfig := container.ExecOptions{
+	execConfig := client.ExecCreateOptions{
 		Cmd:          commandWithArgs,
 		AttachStdin:  attachStdin,
 		AttachStdout: attachStdout,
 		AttachStderr: attachStderr,
 		WorkingDir:   workingDir,
-		Tty:          enableTty,
+		TTY:          enableTty,
 		Privileged:   false,
 	}
 
@@ -328,7 +332,7 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 		execConfig.Env = additionalEnv
 	}
 
-	execSession, err := s.client.ContainerExecCreate(ctx, s.containerID, execConfig)
+	execSession, err := s.client.ExecCreate(ctx, s.containerID, execConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create exec: %w", err)
 	}
@@ -336,8 +340,8 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 	// When we need to attach, we will start separate Go routines that interact with
 	// the IO streams provided by Docker daemon
 	if needsAttach {
-		resp, err := s.client.ContainerExecAttach(ctx, execSession.ID, container.ExecStartOptions{
-			Tty: enableTty,
+		resp, err := s.client.ExecAttach(ctx, execSession.ID, client.ExecAttachOptions{
+			TTY: enableTty,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to attach to exec: %w", err)
@@ -352,7 +356,7 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 		// enforce context deadline
 		go func() {
 			defer close(ioDone)
-			ioErr = s.handleExecIO(ctx, &resp, opts, enableTty)
+			ioErr = s.handleExecIO(ctx, &resp.HijackedResponse, opts, enableTty)
 		}()
 
 		select {
@@ -364,8 +368,8 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 			}
 		}
 	} else {
-		err = s.client.ContainerExecStart(ctx, execSession.ID, container.ExecStartOptions{
-			Tty: enableTty,
+		_, err = s.client.ExecStart(ctx, execSession.ID, client.ExecStartOptions{
+			TTY: enableTty,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to start exec: %w", err)
@@ -389,7 +393,7 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 	defer execWaitCancel()
 
 	for {
-		execInfo, err := s.client.ContainerExecInspect(execWaitContext, execSession.ID)
+		execInfo, err := s.client.ExecInspect(execWaitContext, execSession.ID, client.ExecInspectOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("failed to inspect exec: %w", err)
 		}
@@ -409,7 +413,7 @@ func (s *dockerSandbox) Execute(ctx context.Context, command string, args []stri
 	}
 }
 
-func (s *dockerSandbox) handleExecIO(ctx context.Context, resp *types.HijackedResponse, opts SandboxExecOpts, tty bool) error {
+func (s *dockerSandbox) handleExecIO(ctx context.Context, resp *client.HijackedResponse, opts SandboxExecOpts, tty bool) error {
 	var wg sync.WaitGroup
 	errChan := make(chan error, 3)
 
@@ -518,8 +522,10 @@ func (s *dockerSandbox) WriteFile(ctx context.Context, path string, reader io.Re
 		dirPath = "/"
 	}
 
-	if err := s.client.CopyToContainer(ctx, s.containerID, dirPath, bytes.NewReader(tarBuffer.Bytes()),
-		container.CopyToContainerOptions{}); err != nil {
+	if _, err := s.client.CopyToContainer(ctx, s.containerID, client.CopyToContainerOptions{
+		DestinationPath: dirPath,
+		Content:         bytes.NewReader(tarBuffer.Bytes()),
+	}); err != nil {
 		return fmt.Errorf("failed to copy file to container: %w", err)
 	}
 
@@ -533,12 +539,12 @@ func (s *dockerSandbox) ReadFile(ctx context.Context, path string) (io.ReadClose
 
 	log.Debugf("Reading file from container: %s", path)
 
-	reader, _, err := s.client.CopyFromContainer(ctx, s.containerID, path)
+	copied, err := s.client.CopyFromContainer(ctx, s.containerID, client.CopyFromContainerOptions{SourcePath: path})
 	if err != nil {
 		return nil, fmt.Errorf("failed to copy file from container: %w", err)
 	}
 
-	tarReader := tar.NewReader(reader)
+	tarReader := tar.NewReader(copied.Content)
 	for {
 		header, err := tarReader.Next()
 		if err == io.EOF {
@@ -565,7 +571,7 @@ func (s *dockerSandbox) Close() error {
 	log.Debugf("Stopping container: %s", s.containerID)
 
 	timeoutInSeconds := int(s.config.DestroyWaitTimeout.Seconds())
-	err := s.client.ContainerStop(context.Background(), s.containerID, container.StopOptions{
+	_, err := s.client.ContainerStop(context.Background(), s.containerID, client.ContainerStopOptions{
 		Signal:  "SIGKILL",
 		Timeout: &timeoutInSeconds,
 	})
@@ -573,7 +579,7 @@ func (s *dockerSandbox) Close() error {
 		return fmt.Errorf("failed to stop container: %w", err)
 	}
 
-	err = s.client.ContainerRemove(context.Background(), s.containerID, container.RemoveOptions{
+	_, err = s.client.ContainerRemove(context.Background(), s.containerID, client.ContainerRemoveOptions{
 		RemoveVolumes: true,
 		RemoveLinks:   false,
 		Force:         true,

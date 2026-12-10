@@ -212,10 +212,11 @@ read the key when they open the keychain:
 - On a managed endpoint, the user cloud file does not decide. The shared managed file
   (`/etc/safedep/cloud.yml` on Linux, `/Library/Application Support/safedep/cloud.yml` or
   `/etc/safedep/cloud.yml` on macOS, `%ProgramData%\safedep\cloud.yml` on Windows) or, on macOS,
-  the profile `/Library/Managed Preferences/io.safedep.cloud.plist` makes a managed endpoint. A
-  path that the process cannot check counts as present. There the storage is `keychain`, and the
-  reader does not read the user cloud file, so a broken file is no error. The shared managed file
-  has no `key_storage`, because the daemon keeps the key in the API key file of the machine.
+  the profile `/Library/Managed Preferences/io.safedep.cloud.plist` makes a managed endpoint (see
+  [cloud-managed.md](cloud-managed.md)). A path that the process cannot check counts as present.
+  There the storage is `keychain`, and the reader does not read the user cloud file, so a broken
+  file is no error. The shared managed file has no `key_storage`, because the daemon keeps the key
+  in the API key file of the machine.
 - With no user config directory, for example with no `HOME`, the storage is `keychain`.
 - `NewDefaultCredentialResolver` does not fail on the error. Credentials in the environment
   (`SAFEDEP_API_KEY` and `SAFEDEP_TENANT_ID`, or a workload identity) do not depend on the file, so

@@ -208,7 +208,14 @@ read the key when they open the keychain:
   column. For an unknown `cloud.key_storage`, it says that the value is not `keychain` or `file`.
   It never quotes the content of the file, because a person can paste an API key into it, and a
   tool prints the error to logs and to a status report.
-- The reader ignores the other keys of the file, such as the tenant.
+- The reader ignores the keys of the file that it does not know.
+- On a managed endpoint, the user cloud file does not decide. The shared managed file
+  (`/etc/safedep/cloud.yml` on Linux, `/Library/Application Support/safedep/cloud.yml` or
+  `/etc/safedep/cloud.yml` on macOS, `%ProgramData%\safedep\cloud.yml` on Windows) or, on macOS,
+  the profile `/Library/Managed Preferences/io.safedep.cloud.plist` makes a managed endpoint. A
+  path that the process cannot check counts as present. There the storage is `keychain`, and the
+  reader does not read the user cloud file, so a broken file is no error. The shared managed file
+  has no `key_storage`, because the daemon keeps the key in the API key file of the machine.
 - With no user config directory, for example with no `HOME`, the storage is `keychain`.
 - `NewDefaultCredentialResolver` does not fail on the error. Credentials in the environment
   (`SAFEDEP_API_KEY` and `SAFEDEP_TENANT_ID`, or a workload identity) do not depend on the file, so
@@ -217,8 +224,11 @@ read the key when they open the keychain:
 - A caller must show an `ErrInvalidUserCloudFile` error to the user. It is a setup error, not a
   missing sign-in. Do not report it as "not logged in" and do not run anonymously without a
   warning.
-- `cloud.ReadKeyStorage()` returns the value for a status report. `cloud.UserCloudFilePath()`
-  returns the path. dry does not write the file. The CLI owns its other keys.
+- `cloud.ReadKeyStorage()` returns the value for a status report, with the rule of a managed
+  endpoint. `cloud.ReadUserCloudFile()` returns the path, `cloud.tenant` and `cloud.key_storage`
+  of the user cloud file, with the same errors, and reads the file also on a managed endpoint.
+  `cloud.UserCloudFilePath()` returns the path. dry does not write the file. The CLI owns its
+  other keys.
 
 ### API key metadata
 

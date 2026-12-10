@@ -32,6 +32,14 @@ func isolateUserDirs(t testing.TB) string {
 	return path
 }
 
+// useManagedSources replaces the managed sources of this OS with paths.
+func useManagedSources(t testing.TB, paths ...string) {
+	t.Helper()
+	orig := managedSources
+	t.Cleanup(func() { managedSources = orig })
+	managedSources = func() []string { return paths }
+}
+
 func writeUserCloudFile(t testing.TB, path, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -285,15 +293,17 @@ func TestUserCloudFilePath(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// A missing or partial file must not move the credential out of the OS
-// keychain. A file that the reader cannot trust must fail, so that a tool
+// Every tool takes the tenant and the place of the credential from this
+// reader. A missing or partial file must not move the credential out of the
+// OS keychain. A file that the reader cannot trust must fail, so that a tool
 // does not guess where the credential is.
-func TestReadKeyStorage(t *testing.T) {
+func TestReadUserCloudFile(t *testing.T) {
 	cases := []struct {
-		name    string
-		setup   func(t *testing.T, path string)
-		want    KeyStorage
-		wantErr error
+		name       string
+		setup      func(t *testing.T, path string)
+		want       KeyStorage
+		wantTenant string
+		wantErr    error
 	}{
 		{
 			name:  "missing file is keychain",
@@ -309,6 +319,27 @@ func TestReadKeyStorage(t *testing.T) {
 			name:  "keychain",
 			setup: func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  key_storage: keychain\n") },
 			want:  KeyStorageKeychain,
+		},
+		{
+			name: "the tenant and file",
+			setup: func(t *testing.T, path string) {
+				writeUserCloudFile(t, path, "version: 1\ncloud:\n  tenant: acme.safedep.io\n  key_storage: file\n")
+			},
+			want:       KeyStorageFile,
+			wantTenant: "acme.safedep.io",
+		},
+		{
+			name: "a tenant with no key_storage is keychain",
+			setup: func(t *testing.T, path string) {
+				writeUserCloudFile(t, path, "cloud:\n  tenant: acme.safedep.io\n")
+			},
+			want:       KeyStorageKeychain,
+			wantTenant: "acme.safedep.io",
+		},
+		{
+			name:    "a tenant that is not a string",
+			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  tenant: [a, b]\n") },
+			wantErr: ErrInvalidUserCloudFile,
 		},
 		{
 			name: "file, with keys that this reader does not know",
@@ -362,10 +393,60 @@ func TestReadKeyStorage(t *testing.T) {
 			path := isolateUserDirs(t)
 			tc.setup(t, path)
 
-			got, err := ReadKeyStorage()
+			got, err := ReadUserCloudFile()
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				assert.ErrorContains(t, err, path)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, UserCloudFile{Path: path, Tenant: tc.wantTenant, KeyStorage: tc.want}, got)
+		})
+	}
+}
+
+// A process with no user config directory, such as a service with no HOME,
+// cannot have a user cloud file. It keeps the OS keychain, so it works as it
+// does with no file.
+func TestReadUserCloudFileWithNoUserConfigDirIsKeychain(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPDATA", "")
+
+	got, err := ReadUserCloudFile()
+	require.NoError(t, err)
+	assert.Equal(t, UserCloudFile{KeyStorage: KeyStorageKeychain}, got)
+}
+
+// On a managed endpoint the daemon keeps the key in the API key file of the
+// machine. A user cloud file there must not move the tools to the plaintext
+// file, and a broken one must not stop them.
+func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
+	cases := []struct {
+		name     string
+		managed  bool
+		userFile string
+		want     KeyStorage
+		wantErr  error
+	}{
+		{name: "user mode follows the user cloud file", userFile: "cloud:\n  key_storage: file\n", want: KeyStorageFile},
+		{name: "user mode fails on a broken user cloud file", userFile: "cloud:\n  key_storage: vault\n", wantErr: ErrInvalidUserCloudFile},
+		{name: "a managed endpoint is keychain", managed: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
+		{name: "a managed endpoint does not read a broken user cloud file", managed: true, userFile: "cloud:\n  key_storage: vault\n", want: KeyStorageKeychain},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writeUserCloudFile(t, isolateUserDirs(t), tc.userFile)
+			if tc.managed {
+				shared := filepath.Join(t.TempDir(), "cloud.yml")
+				require.NoError(t, os.WriteFile(shared, []byte("version: 1\n"), 0o600))
+				useManagedSources(t, shared)
+			}
+
+			got, err := ReadKeyStorage()
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
@@ -374,23 +455,10 @@ func TestReadKeyStorage(t *testing.T) {
 	}
 }
 
-// A process with no user config directory, such as a service with no HOME,
-// cannot have a user cloud file. It keeps the OS keychain, so it works as it
-// does with no file.
-func TestReadKeyStorageWithNoUserConfigDirIsKeychain(t *testing.T) {
-	t.Setenv("HOME", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("APPDATA", "")
-
-	got, err := ReadKeyStorage()
-	require.NoError(t, err)
-	assert.Equal(t, KeyStorageKeychain, got)
-}
-
 // A person can paste an API key into the user cloud file by mistake. The
 // tools print this error to logs and to a JSON status, so the error names
 // the file and the place in it, and never quotes what the file holds.
-func TestReadKeyStorageErrorDoesNotQuoteTheFile(t *testing.T) {
+func TestReadUserCloudFileErrorDoesNotQuoteTheFile(t *testing.T) {
 	const secret = "sk_pasted_secret"
 	cases := []struct {
 		name    string
@@ -430,7 +498,7 @@ func TestReadKeyStorageErrorDoesNotQuoteTheFile(t *testing.T) {
 			path := isolateUserDirs(t)
 			writeUserCloudFile(t, path, tc.content)
 
-			_, err := ReadKeyStorage()
+			_, err := ReadUserCloudFile()
 			require.ErrorIs(t, err, ErrInvalidUserCloudFile)
 			assert.NotContains(t, err.Error(), secret)
 			assert.ErrorContains(t, err, path)
@@ -446,7 +514,7 @@ const fuzzMarker = "Zq7SecretMarker"
 // Each input holds the marker, in any place of any YAML text. The reader
 // must give a result or an error, and the error must never quote the
 // marker.
-func FuzzReadKeyStorageDoesNotQuoteTheFile(f *testing.F) {
+func FuzzReadUserCloudFileDoesNotQuoteTheFile(f *testing.F) {
 	f.Add("cloud:\n  key_storage: ", "\n")
 	f.Add("cloud:\n  key_storage: *", "\n")
 	f.Add("cloud:\n  key_storage: &", " file\n")
@@ -460,7 +528,7 @@ func FuzzReadKeyStorageDoesNotQuoteTheFile(f *testing.F) {
 	f.Fuzz(func(t *testing.T, before, after string) {
 		writeUserCloudFile(t, path, before+fuzzMarker+after)
 
-		_, err := ReadKeyStorage()
+		_, err := ReadUserCloudFile()
 		if err != nil {
 			assert.ErrorIs(t, err, ErrInvalidUserCloudFile)
 			assert.NotContains(t, err.Error(), fuzzMarker)

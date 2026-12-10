@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/log"
 )
 
 // KeyStorage says where the shared credential of the SafeDep tools is. The
@@ -40,14 +43,32 @@ const (
 	maxUserCloudFileSize = 1 << 20
 )
 
-// userCloudFile holds the keys of the user cloud file that dry reads. The
-// file has more keys, such as the tenant. The parse ignores them, so a
-// newer writer does not break an older reader.
-type userCloudFile struct {
+// UserCloudFile holds the keys of the user cloud file that the SafeDep
+// tools read.
+type UserCloudFile struct {
+	// Path is the path of the user cloud file. It is empty when the user
+	// config directory cannot be found.
+	Path string
+	// Tenant is cloud.tenant. It is empty when the file does not exist or
+	// names no tenant.
+	Tenant string
+	// KeyStorage is cloud.key_storage. It is KeyStorageKeychain when the
+	// file does not exist or has no cloud.key_storage.
+	KeyStorage KeyStorage
+}
+
+// userCloudFileYAML is the shape of the user cloud file. The file has more
+// keys. The parse ignores them, so a newer writer does not break an older
+// reader.
+type userCloudFileYAML struct {
 	Cloud struct {
+		Tenant     string `yaml:"tenant"`
 		KeyStorage string `yaml:"key_storage"`
 	} `yaml:"cloud"`
 }
+
+// managedSources is a variable so that tests can use temp files.
+var managedSources = managedpath.Sources
 
 // UserCloudFilePath returns the path of the user cloud file:
 //   - Linux: $XDG_CONFIG_HOME/safedep/cloud.yml, default ~/.config/safedep/cloud.yml
@@ -63,52 +84,76 @@ func UserCloudFilePath() (string, error) {
 	return filepath.Join(dir, userCloudDirName, userCloudFileName), nil
 }
 
-// ReadKeyStorage returns cloud.key_storage from the user cloud file.
+// ReadKeyStorage returns where the shared credential of the SafeDep tools
+// is.
 //
-// It returns KeyStorageKeychain when the file does not exist, when the file
-// has no cloud.key_storage, and when the user config directory cannot be
-// found. In these cases no file chose the plaintext storage, so the
-// credential stays in the OS keychain.
+// On a managed endpoint it returns KeyStorageKeychain and does not read the
+// user cloud file. The shared managed file decides there, and it has no
+// key_storage, because the daemon keeps the key in the API key file of the
+// machine. A user setting must not move the credential on such a machine.
 //
-// A file that exists but cannot be read, or that holds a value other than
+// Otherwise it returns cloud.key_storage of the user cloud file, as
+// ReadUserCloudFile reads it, with the same errors.
+func ReadKeyStorage() (KeyStorage, error) {
+	if source, ok := managedpath.FirstPresent(managedSources()); ok {
+		log.Debugf("cloud: %s makes a managed endpoint, so the user cloud file does not decide the key storage", source)
+		return KeyStorageKeychain, nil
+	}
+
+	f, err := ReadUserCloudFile()
+	if err != nil {
+		return "", err
+	}
+	return f.KeyStorage, nil
+}
+
+// ReadUserCloudFile returns the tenant and the key storage of the user
+// cloud file. It reads the file also on a managed endpoint. A caller that
+// must follow the mode of the machine uses cloud/managed.
+//
+// It returns no tenant and KeyStorageKeychain when the file does not
+// exist, when the file has no such keys, and when the user config directory
+// cannot be found. In these cases no file chose the plaintext storage, so
+// the credential stays in the OS keychain.
+//
+// A file that exists but cannot be read, is not a regular file, is larger
+// than 1 MiB, does not decode, or holds a cloud.key_storage other than
 // "keychain" or "file", is an error that wraps ErrInvalidUserCloudFile. The
 // caller then fails visibly. It does not guess the storage, because a wrong
 // guess either reads a plaintext file that the user did not choose or hides
 // the credential that the user saved. The error names the file and, for a
 // file that does not decode, the line and the column. It never quotes the
 // content of the file, because a person can paste an API key into it.
-//
-// It does not yet ignore the user cloud file on a managed endpoint, where
-// the shared managed file decides. The reader of the shared managed file
-// takes over that rule.
-func ReadKeyStorage() (KeyStorage, error) {
+func ReadUserCloudFile() (UserCloudFile, error) {
 	path, err := UserCloudFilePath()
 	if err != nil {
-		return KeyStorageKeychain, nil
+		return UserCloudFile{KeyStorage: KeyStorageKeychain}, nil
 	}
 
 	data, err := readUserCloudFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return KeyStorageKeychain, nil
+		return UserCloudFile{Path: path, KeyStorage: KeyStorageKeychain}, nil
 	}
 	if err != nil {
-		return "", err
+		return UserCloudFile{}, err
 	}
 
-	var f userCloudFile
+	var f userCloudFileYAML
 	if err := yaml.Unmarshal(data, &f); err != nil {
-		return "", notValidYAML(path, err)
+		return UserCloudFile{}, notValidYAML(path, err)
 	}
 
-	switch storage := KeyStorage(f.Cloud.KeyStorage); storage {
+	var storage KeyStorage
+	switch KeyStorage(f.Cloud.KeyStorage) {
 	case "", KeyStorageKeychain:
-		return KeyStorageKeychain, nil
+		storage = KeyStorageKeychain
 	case KeyStorageFile:
-		return KeyStorageFile, nil
+		storage = KeyStorageFile
 	default:
-		return "", fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
+		return UserCloudFile{}, fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
 			ErrInvalidUserCloudFile, path, KeyStorageKeychain, KeyStorageFile)
 	}
+	return UserCloudFile{Path: path, Tenant: f.Cloud.Tenant, KeyStorage: storage}, nil
 }
 
 // notValidYAML returns the error of a file that does not decode. It gives

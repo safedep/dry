@@ -6,10 +6,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/safedep/dry/cloud/internal/managedpath"
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/safefile"
@@ -199,7 +201,9 @@ func ManagedEndpointIDFilePath() string {
 }
 
 // managedEndpointIDPath is a variable so that tests can use a temp file.
-var managedEndpointIDPath = managedEndpointIDFile
+var managedEndpointIDPath = func() string {
+	return filepath.Join(managedpath.Dir(), "endpoint-id")
+}
 
 // readManagedEndpointIDFile reads a regular file and refuses a symlink, as
 // the other root-owned files of dry do.

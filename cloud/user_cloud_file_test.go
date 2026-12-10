@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,9 +36,9 @@ func isolateUserDirs(t testing.TB) string {
 // useManagedSources replaces the managed sources of this OS with paths.
 func useManagedSources(t testing.TB, paths ...string) {
 	t.Helper()
-	orig := managedSources
-	t.Cleanup(func() { managedSources = orig })
-	managedSources = func() []string { return paths }
+	orig := managedProbe
+	t.Cleanup(func() { managedProbe = orig })
+	managedProbe.Sources = func() []string { return paths }
 }
 
 func writeUserCloudFile(t testing.TB, path, content string) {
@@ -425,6 +426,7 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 	cases := []struct {
 		name     string
 		managed  bool
+		refused  bool // the check of the managed source fails
 		userFile string
 		want     KeyStorage
 		wantErr  error
@@ -433,6 +435,7 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 		{name: "user mode fails on a broken user cloud file", userFile: "cloud:\n  key_storage: vault\n", wantErr: ErrInvalidUserCloudFile},
 		{name: "a managed endpoint is keychain", managed: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 		{name: "a managed endpoint does not read a broken user cloud file", managed: true, userFile: "cloud:\n  key_storage: vault\n", want: KeyStorageKeychain},
+		{name: "a managed source that cannot be checked is keychain", refused: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 	}
 
 	for _, tc := range cases {
@@ -442,6 +445,12 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 				shared := filepath.Join(t.TempDir(), "cloud.yml")
 				require.NoError(t, os.WriteFile(shared, []byte("version: 1\n"), 0o600))
 				useManagedSources(t, shared)
+			}
+			if tc.refused {
+				useManagedSources(t, "cloud.yml")
+				managedProbe.Lstat = func(path string) (fs.FileInfo, error) {
+					return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+				}
 			}
 
 			got, err := ReadKeyStorage()

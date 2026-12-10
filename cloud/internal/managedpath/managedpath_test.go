@@ -1,6 +1,7 @@
 package managedpath
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,16 +39,18 @@ func TestSourcesAreThePathsOfEachOS(t *testing.T) {
 
 // A managed source that the process cannot check must count as present.
 // Otherwise a refused check lets a user setting win on a managed endpoint.
-func TestFirstPresent(t *testing.T) {
-	dir := t.TempDir()
-	missing := filepath.Join(dir, "missing.yml")
-	present := filepath.Join(dir, "present.yml")
-	require.NoError(t, os.WriteFile(present, nil, 0o600))
-	blocker := filepath.Join(dir, "blocker")
-	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
-	// A file in place of the folder fails the check with an error other
-	// than "does not exist", also for root.
-	unchecked := filepath.Join(blocker, "cloud.yml")
+func TestProbeFind(t *testing.T) {
+	const missing, present, refused = "missing.yml", "present.yml", "refused.yml"
+	lstat := func(path string) (fs.FileInfo, error) {
+		switch path {
+		case present:
+			return nil, nil
+		case refused:
+			return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+		default:
+			return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrNotExist}
+		}
+	}
 
 	cases := []struct {
 		name     string
@@ -57,17 +60,27 @@ func TestFirstPresent(t *testing.T) {
 	}{
 		{name: "no path", paths: nil},
 		{name: "only missing paths", paths: []string{missing}},
-		{name: "the first present path wins", paths: []string{missing, present, unchecked}, wantPath: present, wantOK: true},
-		{name: "a path that cannot be checked is present", paths: []string{missing, unchecked, present}, wantPath: unchecked, wantOK: true},
+		{name: "the first present path wins", paths: []string{missing, present, refused}, wantPath: present, wantOK: true},
+		{name: "a path that cannot be checked is present", paths: []string{missing, refused, present}, wantPath: refused, wantOK: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.wantPath == unchecked && runtime.GOOS == "windows" {
-				t.Skip("Windows reports a file in the parent path as a missing path")
-			}
-			path, ok := FirstPresent(tc.paths)
+			p := Probe{Sources: func() []string { return tc.paths }, Lstat: lstat}
+			path, ok := p.Find()
 			assert.Equal(t, tc.wantOK, ok)
 			assert.Equal(t, tc.wantPath, path)
 		})
 	}
+}
+
+// The probe of this OS stats real paths.
+func TestDefaultProbeFindsAFile(t *testing.T) {
+	present := filepath.Join(t.TempDir(), "cloud.yml")
+	require.NoError(t, os.WriteFile(present, nil, 0o600))
+	p := DefaultProbe()
+	p.Sources = func() []string { return []string{filepath.Join(t.TempDir(), "missing.yml"), present} }
+
+	path, ok := p.Find()
+	assert.True(t, ok)
+	assert.Equal(t, present, path)
 }

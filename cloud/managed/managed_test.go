@@ -1,9 +1,9 @@
 package managed
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,9 +28,9 @@ func useUserConfigDir(t *testing.T) string {
 // useSources replaces the managed sources with paths.
 func useSources(t *testing.T, paths ...string) {
 	t.Helper()
-	orig := sources
-	t.Cleanup(func() { sources = orig })
-	sources = func() []string { return paths }
+	orig := probe
+	t.Cleanup(func() { probe = orig })
+	probe.Sources = func() []string { return paths }
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -85,16 +85,19 @@ func TestDetect(t *testing.T) {
 		},
 		{name: "the managed profile is managed", profile: true, wantMode: ModeManaged, wantSource: "profile"},
 		{name: "the managed profile wins over the shared managed file", profile: true, shared: true, wantMode: ModeManaged, wantSource: "profile"},
-		{name: "a managed source that cannot be checked is managed", unchecked: true, wantMode: ModeManaged, wantSource: "shared"},
+		{
+			name:       "a managed source that cannot be checked is managed",
+			unchecked:  true,
+			userFile:   "cloud:\n  tenant: acme.safedep.io\n",
+			wantMode:   ModeManaged,
+			wantSource: "shared",
+		},
 		{name: "an unknown key storage is an invalid user cloud file", userFile: "cloud:\n  key_storage: vault\n", wantInvalid: true},
 		{name: "a user cloud file that does not parse is invalid", userFile: "cloud: [tenant\n", wantInvalid: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.unchecked && runtime.GOOS == "windows" {
-				t.Skip("Windows reports a file in the parent path as a missing path")
-			}
 			userPath := useUserConfigDir(t)
 			dir := t.TempDir()
 			profile := filepath.Join(dir, "io.safedep.cloud.plist")
@@ -105,13 +108,15 @@ func TestDetect(t *testing.T) {
 			if tc.shared {
 				writeFile(t, shared, "version: 1\n")
 			}
-			if tc.unchecked {
-				// A file in place of the folder makes the check fail with an
-				// error other than "does not exist", also for root.
-				writeFile(t, filepath.Join(dir, "blocker"), "")
-				shared = filepath.Join(dir, "blocker", "cloud.yml")
-			}
 			useSources(t, profile, shared)
+			if tc.unchecked {
+				probe.Lstat = func(path string) (fs.FileInfo, error) {
+					if path == shared {
+						return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+					}
+					return os.Lstat(path)
+				}
+			}
 			if tc.userFile != "" {
 				writeFile(t, userPath, tc.userFile)
 			}

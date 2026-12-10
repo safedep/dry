@@ -67,8 +67,9 @@ type userCloudFileYAML struct {
 	} `yaml:"cloud"`
 }
 
-// managedSources is a variable so that tests can use temp files.
-var managedSources = managedpath.Sources
+// managedProbe is a variable so that tests can replace the sources and the
+// stat.
+var managedProbe = managedpath.DefaultProbe()
 
 // UserCloudFilePath returns the path of the user cloud file:
 //   - Linux: $XDG_CONFIG_HOME/safedep/cloud.yml, default ~/.config/safedep/cloud.yml
@@ -95,7 +96,7 @@ func UserCloudFilePath() (string, error) {
 // Otherwise it returns cloud.key_storage of the user cloud file, as
 // ReadUserCloudFile reads it, with the same errors.
 func ReadKeyStorage() (KeyStorage, error) {
-	if source, ok := managedpath.FirstPresent(managedSources()); ok {
+	if source, ok := managedProbe.Find(); ok {
 		log.Debugf("cloud: %s makes a managed endpoint, so the user cloud file does not decide the key storage", source)
 		return KeyStorageKeychain, nil
 	}

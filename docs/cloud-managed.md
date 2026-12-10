@@ -31,7 +31,7 @@ case managed.ModeUnconfigured:
   file on a managed endpoint is no error.
 - A managed source that the process cannot check, for example because the OS refuses the check,
   counts as present. A refused check must not let a user setting win on a managed endpoint.
-  `Detect` writes a warning to the log for it.
+  `Detect` writes a warning to the log once for each such path in a process.
 - A user cloud file that is not valid is an error that wraps `cloud.ErrInvalidUserCloudFile`. The
   error names the file and never quotes its content. See [keychain.md](keychain.md) for the rules
   of the user cloud file.

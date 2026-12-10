@@ -38,8 +38,8 @@ type Status struct {
 	Tenant string `json:"tenant,omitempty"`
 }
 
-// sources is a variable so that tests can use temp files.
-var sources = managedpath.Sources
+// probe is a variable so that tests can replace the sources and the stat.
+var probe = managedpath.DefaultProbe()
 
 // Sources returns the managed sources of this OS, in the order that Detect
 // checks them:
@@ -68,7 +68,7 @@ func Sources() []string {
 // is not valid is an error that wraps cloud.ErrInvalidUserCloudFile and
 // names the file. Detect returns no other error.
 func Detect() (Status, error) {
-	if source, ok := managedpath.FirstPresent(sources()); ok {
+	if source, ok := probe.Find(); ok {
 		return Status{Mode: ModeManaged, Source: source}, nil
 	}
 

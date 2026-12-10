@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/safedep/dry/log"
 )
@@ -54,17 +55,37 @@ func Sources() []string {
 	return []string{shared}
 }
 
-// FirstPresent returns the first path of paths that is present. A path
-// that the process cannot check counts as present: a check that the OS
-// refuses must not turn a managed endpoint into a user machine.
-func FirstPresent(paths []string) (string, bool) {
-	for _, path := range paths {
-		_, err := os.Lstat(path)
+// Probe finds the managed source of a machine. Each reader of the managed
+// sources keeps one Probe in a variable, so that its tests can replace the
+// sources and the stat.
+type Probe struct {
+	Sources func() []string
+	Lstat   func(path string) (fs.FileInfo, error)
+}
+
+// DefaultProbe returns the probe of this OS.
+func DefaultProbe() Probe {
+	return Probe{Sources: Sources, Lstat: os.Lstat}
+}
+
+// warned holds the paths whose check failed in this process. A tool can
+// check the sources many times in one run, and one warning for each path
+// is enough.
+var warned sync.Map
+
+// Find returns the first managed source that is present. A source that the
+// process cannot check counts as present: a check that the OS refuses must
+// not turn a managed endpoint into a user machine.
+func (p Probe) Find() (string, bool) {
+	for _, path := range p.Sources() {
+		_, err := p.Lstat(path)
 		if err == nil {
 			return path, true
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			log.Warnf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err)
+			if _, done := warned.LoadOrStore(path, struct{}{}); !done {
+				log.Warnf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err)
+			}
 			return path, true
 		}
 	}

@@ -276,35 +276,36 @@ func TestWriteUserCloudFileReplacesASymlink(t *testing.T) {
 
 // The write edits a file that a person can change. For any content it
 // either refuses and keeps the file, or writes a file from which the reader
-// of the tools gets the new tenant and key storage.
+// of the tools gets the new tenant and key storage. Each input holds
+// fuzzMarker in any place, and a refusal must never quote it. A check for
+// any word of the file would also match the fixed text of an error, such
+// as cloud.key_storage.
 func FuzzWriteUserCloudFile(f *testing.F) {
-	f.Add("version: 2\ncloud:\n  tenant: old.safedep.io\n  key_storage: file\n")
-	f.Add("use_cases:\n  packages: {enabled: true}\n")
-	f.Add("cloud: linked\n")
-	f.Add("- a\n- b\n")
-	f.Add("# only a comment\n")
-	f.Add("")
-	f.Add("cloud: {tenant: &t old.safedep.io, key_storage: file}\nother: *t\n")
-	f.Add("00: x\ncloud:\n  tenant: old.safedep.io\n")
-	f.Add("cloud:\n  tenant: old.safedep.io\n---\nnotes: keep\n")
-	f.Add("cloud:\n  tenant: &t old.safedep.io\napi_key: sk-pasted-key-1234\nnote: *t\n")
-	f.Add("---\n")
-	f.Add("cloud: ~ # later\n")
-	f.Add("\xef\xbb\xbf# a\r\n# b\r\n")
+	f.Add("version: 2\ncloud:\n  tenant: old.safedep.io\n  key_storage: file\n# ", "\n")
+	f.Add("use_cases:\n  ", ": {enabled: true}\n")
+	f.Add("cloud: ", "\n")
+	f.Add("- ", "\n- b\n")
+	f.Add("# ", "\n")
+	f.Add("", "")
+	f.Add("cloud: {tenant: &t old.safedep.io, key_storage: file}\n", ": *t\n")
+	f.Add("00: ", "\ncloud:\n  tenant: old.safedep.io\n")
+	f.Add("cloud:\n  tenant: old.safedep.io\n---\nnotes: ", "\n")
+	f.Add("cloud:\n  tenant: &t old.safedep.io\napi_key: ", "\nnote: *t\n")
+	f.Add("other: &t keep\ncloud:\n  tenant: &t old.safedep.io\n", ": *t\n")
+	f.Add("---\n# ", "\n")
+	f.Add("cloud: ~ # ", "\n")
+	f.Add("\xef\xbb\xbf# a\r\n# ", "\r\n")
+	f.Add("cloud:\n  key_storage: vault\n# cloud.key_storage ", "\n")
 	path := isolateUserDirs(f)
-	f.Fuzz(func(t *testing.T, existing string) {
+	f.Fuzz(func(t *testing.T, before, after string) {
+		existing := before + fuzzMarker + after
 		writeUserCloudFile(t, path, existing)
 
 		err := WriteUserCloudFile("acme.safedep.io", KeyStorageFile)
 
 		if err != nil {
 			require.ErrorIs(t, err, ErrInvalidUserCloudFile)
-			// A long word of the file in the error is a quote of the file.
-			for _, word := range strings.Fields(existing) {
-				if len(word) >= 16 && !strings.Contains(path, word) {
-					assert.NotContains(t, err.Error(), word, "the error quotes the file")
-				}
-			}
+			assert.NotContains(t, err.Error(), fuzzMarker, "the error quotes the file")
 			data, rerr := os.ReadFile(path)
 			require.NoError(t, rerr)
 			assert.Equal(t, existing, string(data), "the refusal changed the file")

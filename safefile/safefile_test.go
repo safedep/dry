@@ -160,6 +160,12 @@ func TestMkdirPrivate(t *testing.T) {
 	assert.ErrorAs(t, err, &unsafe)
 	_, err = MkdirPrivate(link + string(filepath.Separator))
 	assert.ErrorAs(t, err, &unsafe)
+
+	// An empty path from a config with no value must not name the working
+	// folder.
+	created, err = MkdirPrivate("")
+	assert.ErrorContains(t, err, "the folder path is empty")
+	assert.False(t, created)
 }
 
 // A caller removes only the paths inside its own folder. A path that climbs

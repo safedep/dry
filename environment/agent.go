@@ -52,7 +52,14 @@ var builtinAgents = []envAgent{
 	// Gemini CLI gives GEMINI_SESSION_ID only to hooks, not to shell commands.
 	{name: AgentGemini, marked: isValue("GEMINI_CLI", "1"), sessionVars: []string{"GEMINI_SESSION_ID"}},
 	{name: AgentOpenCode, marked: isOpenCode, sessionVars: []string{"OPENCODE_SESSION_ID"}},
-	{name: AgentPiAgent, marked: isValue("PI_CODING_AGENT", "true"), sessionVars: []string{"PI_SESSION_ID"}},
+	// pi sets PI_CODING_AGENT on its own process, so a command that a person
+	// types in pi also has it. Only the shell tools of the agent get
+	// PI_SESSION_ID.
+	{
+		name:        AgentPiAgent,
+		marked:      allOf(isValue("PI_CODING_AGENT", "true"), anySet("PI_SESSION_ID")),
+		sessionVars: []string{"PI_SESSION_ID"},
+	},
 	// OpenClaw sets other values for commands that a person types, such as
 	// tui-local. Only exec is the agent.
 	{name: AgentOpenClaw, marked: isValue("OPENCLAW_SHELL", "exec")},
@@ -69,6 +76,17 @@ func isValue(key, value string) func() bool {
 	return func() bool { return os.Getenv(key) == value }
 }
 
+func allOf(checks ...func() bool) func() bool {
+	return func() bool {
+		for _, check := range checks {
+			if !check() {
+				return false
+			}
+		}
+		return true
+	}
+}
+
 func anySet(keys ...string) func() bool {
 	return func() bool {
 		for _, key := range keys {
@@ -80,10 +98,15 @@ func anySet(keys ...string) func() bool {
 	}
 }
 
-// isOpenCode excludes Kilo Code. Kilo Code is a fork of OpenCode that also
-// sets OPENCODE=1, and without the check a Kilo Code run is OpenCode.
+// isOpenCode needs the session id with the marker. Some releases set
+// OPENCODE=1 on the whole process, and the app terminal of a person then has
+// it too. Only the shell tool of the agent gets OPENCODE_SESSION_ID. Kilo
+// Code is a fork of OpenCode that also sets OPENCODE=1, and KILO_PID tells
+// it apart.
 func isOpenCode() bool {
-	return os.Getenv("OPENCODE") == "1" && os.Getenv("KILO_PID") == ""
+	return os.Getenv("OPENCODE") == "1" &&
+		strings.TrimSpace(os.Getenv("OPENCODE_SESSION_ID")) != "" &&
+		os.Getenv("KILO_PID") == ""
 }
 
 func isDevin() bool {

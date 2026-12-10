@@ -135,12 +135,12 @@ agent.
 | Claude Code (`claude-code`) | `CLAUDECODE=1` | `CLAUDE_CODE_SESSION_ID` | Claude Code |
 | Codex (`codex`) | `CODEX_SESSION_ID` or `CODEX_THREAD_ID` is set | `CODEX_SESSION_ID`, else `CODEX_THREAD_ID` | Codex source, `codex-rs/core/src/exec_env.rs` |
 | Gemini CLI (`gemini`) | `GEMINI_CLI=1` | `GEMINI_SESSION_ID`, hooks only | [Shell tool](https://geminicli.com/docs/tools/shell/) |
-| OpenCode (`opencode`) | `OPENCODE=1` and no `KILO_PID` | `OPENCODE_SESSION_ID` | OpenCode source, `packages/core/src/tool/plugin/shell.ts` |
-| pi (`pi-agent`) | `PI_CODING_AGENT=true` | `PI_SESSION_ID` | [Environment variables](https://pi.dev/docs/latest/environment-variables) |
+| OpenCode (`opencode`) | `OPENCODE=1`, `OPENCODE_SESSION_ID` is set and no `KILO_PID` | `OPENCODE_SESSION_ID` | OpenCode source, `packages/core/src/tool/plugin/shell.ts` |
+| pi (`pi-agent`) | `PI_CODING_AGENT=true` and `PI_SESSION_ID` is set | `PI_SESSION_ID` | [Environment variables](https://pi.dev/docs/latest/environment-variables) |
 | OpenClaw (`openclaw`) | `OPENCLAW_SHELL=exec` | none | [Exec tool](https://docs.openclaw.ai/tools/exec) |
-| Command Code (`command-code`) | `COMMANDCODE_SCRATCHPAD` is set | `COMMANDCODE_SESSION_ID`, hooks only | Command Code docs, `reference/sessions.md` and `reference/hooks.md` |
+| Command Code (`command-code`) | `COMMANDCODE_SCRATCHPAD` is set | `COMMANDCODE_SESSION_ID`, hooks only | npm package `command-code` 1.96.1, `dist/bundled/command-code-knowledge/reference/sessions.md`. Session: [Hooks reference](https://commandcode.ai/docs/hooks/reference) |
 | Devin (`devin`) | `AI_AGENT=devin_<version>_agent` | none | [Devin CLI changelog](https://docs.devin.ai/cli/changelog/stable) |
-| Cursor (`cursor`) | `CURSOR_AGENT` is set | none | [Agent terminal](https://cursor.com/docs/agent/tools/terminal) |
+| Cursor (`cursor`) | `CURSOR_AGENT` is set | none | [Agent terminal](https://docs.grok.com/build/agents-window/agent/tools/terminal) |
 
 The agent names are the agent names of the SafeDep API and of gryph, so that both tools send one
 name for one agent.
@@ -150,8 +150,16 @@ name for one agent.
   `CURSOR_TRACE_ID`, marks the terminal and not an agent run. `Detect` does not read it.
 - OpenClaw sets `OPENCLAW_SHELL=tui-local` for a command that a person types. Only `exec` is the
   agent.
+- Codex sets `CODEX_THREAD_ID` and `CODEX_SESSION_ID` also for a command that a person types after
+  `!`. No variable tells that command apart, so `Detect` reports it as Codex.
+- pi sets `PI_CODING_AGENT=true` on its own process, so a command that a person types after `!` or
+  `!!` also has it. Only the shell tools of the agent get `PI_SESSION_ID`, so `Detect` needs both.
+- OpenCode 1.3.0 set `OPENCODE=1` on its whole process, and its app terminal for a person had it
+  too. Only the shell tool of the agent gets `OPENCODE_SESSION_ID`, so `Detect` needs both. A
+  release that sets no `OPENCODE_SESSION_ID` gives no agent.
 - Kilo Code is a fork of OpenCode and also sets `OPENCODE=1`. It sets `KILO_PID`, so `Detect` does
-  not report it as OpenCode.
+  not report it as OpenCode. Kilo sets `KILO_PID` on its whole process, so OpenCode that runs under
+  Kilo Code also gives no agent.
 - Command Code has no marker when its scratchpad is turned off (`disableScratchpad`), and `Detect`
   then finds no agent.
 - Devin does not set `AI_AGENT` when another agent set it before. Devin in another agent then gives

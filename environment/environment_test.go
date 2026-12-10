@@ -364,7 +364,17 @@ func TestDetectFindsEachAgent(t *testing.T) {
 		{name: "a session alone is not Claude Code", env: map[string]string{"CLAUDE_CODE_SESSION_ID": "5f0c-11"}},
 		{name: "another value is not Claude Code", env: map[string]string{"CLAUDECODE": "0"}},
 		{name: "a session alone is not OpenCode", env: map[string]string{"OPENCODE_SESSION_ID": "ses_1"}},
-		{name: "Kilo Code is not OpenCode", env: map[string]string{"OPENCODE": "1", "KILO_PID": "4242"}},
+		{
+			name:  "Codex with only the session",
+			env:   map[string]string{"CODEX_SESSION_ID": "019a-root"},
+			found: true,
+			want:  Agent{Name: AgentCodex, SessionID: "019a-root"},
+		},
+		{name: "Kilo Code is not OpenCode", env: map[string]string{"OPENCODE": "1", "OPENCODE_SESSION_ID": "ses_1", "KILO_PID": "4242"}},
+		{name: "the OpenCode marker with no session is a terminal of a person", env: map[string]string{"OPENCODE": "1"}},
+		{name: "the pi marker with no session is a command that a person types", env: map[string]string{"PI_CODING_AGENT": "true"}},
+		{name: "a session alone is not pi", env: map[string]string{"PI_SESSION_ID": "pi-3"}},
+		{name: "a Devin value with no agent suffix is not Devin", env: map[string]string{"AI_AGENT": "devin_desktop"}},
 		{name: "a command that a person types in OpenClaw", env: map[string]string{"OPENCLAW_SHELL": "tui-local"}},
 		{name: "another agent in AI_AGENT is not Devin", env: map[string]string{"AI_AGENT": "amp"}},
 	}
@@ -406,6 +416,11 @@ func TestDetectPicksOneAgentWhenTwoMarkersArePresent(t *testing.T) {
 			name: "Claude Code and Codex",
 			env:  map[string]string{"CODEX_THREAD_ID": "019a-thread", "CLAUDECODE": "1"},
 			want: Agent{Name: AgentClaudeCode},
+		},
+		{
+			name: "two terminal agents give the first in the table",
+			env:  map[string]string{"GEMINI_CLI": "1", "GEMINI_SESSION_ID": "g-7", "CODEX_THREAD_ID": "019a-thread"},
+			want: Agent{Name: AgentCodex, SessionID: "019a-thread"},
 		},
 	}
 

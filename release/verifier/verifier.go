@@ -45,8 +45,9 @@ func FetchTrustedRootWithCacheDir(cacheDir string) (*root.TrustedRoot, error) {
 // FetchTrustedRootContext is FetchTrustedRootWithCacheDir with a context and an HTTP client. Each TUF
 // download uses ctx, so a deadline or a cancel of ctx stops a fetch from a TUF server that does not
 // reply. The error then wraps the error of ctx. A nil client is http.DefaultClient. A download that
-// fails with a network error, a 429 or a 5xx tries again a few times, with a backoff that ends when
-// ctx ends. Another 4xx and a file that TUF refuses do not try again.
+// fails before the response headers, with a network error, a 429 or a 5xx, tries again a few times,
+// with a backoff that ends when ctx ends. A failure while the body is read, another 4xx and a file
+// that TUF refuses do not try again.
 func FetchTrustedRootContext(ctx context.Context, cacheDir string, client *http.Client) (*root.TrustedRoot, error) {
 	if cacheDir == "" {
 		return nil, errEmptyTUFCache

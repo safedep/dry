@@ -94,7 +94,7 @@ func shortRetryWaits(t *testing.T, waitMin, waitMax time.Duration) {
 func TestContextFetcherRetriesATransientFailure(t *testing.T) {
 	cases := []struct {
 		name     string
-		failures []int // the status of each failed try before the server serves; 0 closes the connection
+		failures []int // the status of each failed try before the server serves. A 0 closes the connection.
 		always   int   // a status that the server sends on every try
 		want     string
 		wantErr  error
@@ -118,8 +118,10 @@ func TestContextFetcherRetriesATransientFailure(t *testing.T) {
 					w.WriteHeader(tc.always)
 				case n <= len(tc.failures) && tc.failures[n-1] == 0:
 					conn, _, err := w.(http.Hijacker).Hijack()
-					require.NoError(t, err)
-					require.NoError(t, conn.Close())
+					if !assert.NoError(t, err) {
+						return
+					}
+					assert.NoError(t, conn.Close())
 				case n <= len(tc.failures):
 					w.WriteHeader(tc.failures[n-1])
 				default:
@@ -128,9 +130,12 @@ func TestContextFetcherRetriesATransientFailure(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			f := newContextFetcher(context.Background(), srv.Client())
+			client := srv.Client()
+			transport := client.Transport
+			f := newContextFetcher(context.Background(), client)
 			got, err := f.DownloadFile(srv.URL+"/2.root.json", 100, 0)
 
+			assert.Same(t, transport, client.Transport, "the fetcher changed the client of the caller")
 			assert.Equal(t, tc.wantHits, hits.Load(), "the number of tries")
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)

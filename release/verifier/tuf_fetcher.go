@@ -25,9 +25,11 @@ var tufRetry = struct {
 // the trusted root. The fetcher of sigstore-go retries with the same policy.
 //
 // It tries at most tufRetry.maxRetries more times, with an exponential
-// backoff, and stops the wait at once when ctx ends. It does not try again
-// after another 4xx, after an error of ctx or of TLS, or after a body that
-// TUF then refuses. It does not change client.
+// backoff, and stops the wait at once when ctx ends. The retry is in the
+// transport, so it covers only a failure before the response headers. It
+// does not try again after a failure while the body is read, after another
+// 4xx, after an error of ctx or of TLS, or after a body that TUF then
+// refuses. It does not change client.
 func newContextFetcher(ctx context.Context, client *http.Client) contextFetcher {
 	retrying := *client
 	retrying.Transport = &httpretry.Transport{

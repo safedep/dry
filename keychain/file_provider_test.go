@@ -394,6 +394,8 @@ func TestFileProviderRefusesANullSecret(t *testing.T) {
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrNotFound)
 			assert.ErrorContains(t, err, "keychain: failed to parse credential file")
+			assert.ErrorContains(t, err, fp.filePath)
+			assert.ErrorContains(t, err, "Remove the entry or the file, then log in again")
 
 			data, err := os.ReadFile(fp.filePath)
 			require.NoError(t, err)

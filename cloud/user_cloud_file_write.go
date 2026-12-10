@@ -26,8 +26,9 @@ const userCloudFileHeader = "The SafeDep CLI writes this file. Do not edit it."
 // The write keeps every other key, every comment and the version of the
 // file, because setup records more keys there. A new file gets version 1.
 // The write replaces the file in one step and gives it the mode 0600. It
-// follows a symlink at the path, as ReadUserCloudFile does, so the write
-// changes the file that the tools read.
+// reads through a symlink at the path, as ReadUserCloudFile does, but it
+// writes to the path. The rename replaces the link and never writes through
+// it, so a link cannot make a process with more rights change the target.
 //
 // It does not replace a file that ReadUserCloudFile refuses, a file with
 // more than one YAML document, or a file whose edit the tools would not
@@ -56,7 +57,6 @@ func WriteUserCloudFile(tenant string, storage KeyStorage) error {
 	if err != nil {
 		return err
 	}
-	path = userCloudFileTarget(path)
 
 	existing, err := readUserCloudFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -83,20 +83,6 @@ func WriteUserCloudFile(tenant string, storage KeyStorage) error {
 		return fmt.Errorf("cloud: failed to write %s: %w", path, err)
 	}
 	return nil
-}
-
-// userCloudFileTarget returns the file that a write of path replaces. A
-// rename over a symlink replaces the link, so the write resolves the link
-// first. When the file does not exist, it resolves the folder, because
-// safefile.MkdirPrivate refuses a folder that is a link.
-func userCloudFileTarget(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(dir, filepath.Base(path))
-	}
-	return path
 }
 
 // checkUserCloudFileEdit returns an error unless the tools read tenant and

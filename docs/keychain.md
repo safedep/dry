@@ -262,8 +262,12 @@ if err := cloud.WriteUserCloudFile("acme.safedep.io", cloud.KeyStorageFile); err
 - It sets `cloud.tenant` and `cloud.key_storage`. It keeps every other key, the comments and
   `version`. A new file gets `version: 1` and a header comment.
 - It reads the file as `ReadUserCloudFile` does: the same size limit, no file that is not a
-  regular file, and it follows a symlink. A write through a symlink changes the target and keeps
-  the link.
+  regular file, and it follows a symlink.
+- It writes to the path of the user cloud file and never through a symlink. A link at the path
+  becomes a regular file, and the target of the link does not change. A process with more rights,
+  such as `sudo` with the `HOME` of the user, then cannot change a file that the link names.
+  A link in place of the folder `safedep` is an error of `safefile.MkdirPrivate`, for the same
+  reason.
 - It does not replace a file that `ReadUserCloudFile` refuses, a file with more than one YAML
   document, or a file that is not a YAML mapping.
 - After the edit, it decodes the new content with the decoder of `ReadUserCloudFile`. It does not

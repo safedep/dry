@@ -203,59 +203,37 @@ func TestWriteUserCloudFileRefusesADirectoryAtThePath(t *testing.T) {
 	assert.True(t, info.IsDir())
 }
 
-// A person can keep the user cloud file in a folder of dotfiles and link
-// it. The reader follows the link, so the write must change the target. A
-// write that replaces the link would cut the file off from the dotfiles.
-func TestWriteUserCloudFileFollowsASymlink(t *testing.T) {
+// A link at the path of the user cloud file can point to a file that the
+// user cannot write, such as a file of root. A write that runs with more
+// rights, such as under sudo with the HOME of the user, must not change
+// that file. The rename replaces the link and leaves the target as it was.
+func TestWriteUserCloudFileReplacesASymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a symlink on Windows needs a privilege")
 	}
-	cases := []struct {
-		name string
-		// link makes the link and returns it and the file that the tools read.
-		link func(t *testing.T, path, dotfiles string) (link, target string)
-	}{
-		{
-			name: "a link to the file",
-			link: func(t *testing.T, path, dotfiles string) (string, string) {
-				target := filepath.Join(dotfiles, "cloud.yml")
-				require.NoError(t, os.WriteFile(target, []byte("version: 2\n"), 0o600))
-				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-				require.NoError(t, os.Symlink(target, path))
-				return path, target
-			},
-		},
-		{
-			name: "a link to the folder with no file",
-			link: func(t *testing.T, path, dotfiles string) (string, string) {
-				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700))
-				require.NoError(t, os.Symlink(dotfiles, filepath.Dir(path)))
-				return filepath.Dir(path), filepath.Join(dotfiles, "cloud.yml")
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			path := isolateUserDirs(t)
-			dotfiles := t.TempDir()
-			link, target := tc.link(t, path, dotfiles)
-			before, err := os.Lstat(link)
-			require.NoError(t, err)
+	path := isolateUserDirs(t)
+	const targetContent = "version: 2\nservice: {enabled: true}\n"
+	target := filepath.Join(t.TempDir(), "daemon.yml")
+	require.NoError(t, os.WriteFile(target, []byte(targetContent), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.Symlink(target, path))
 
-			require.NoError(t, WriteUserCloudFile("acme.safedep.io", KeyStorageFile))
+	require.NoError(t, WriteUserCloudFile("acme.safedep.io", KeyStorageFile))
 
-			after, err := os.Lstat(link)
-			require.NoError(t, err)
-			assert.Equal(t, before.Mode().Type(), after.Mode().Type(), "the write replaced the link")
-			data, err := os.ReadFile(target)
-			require.NoError(t, err)
-			assert.Contains(t, string(data), "tenant: acme.safedep.io")
-			got, err := ReadUserCloudFile()
-			require.NoError(t, err)
-			assert.Equal(t, "acme.safedep.io", got.Tenant)
-			assert.Equal(t, KeyStorageFile, got.KeyStorage)
-		})
-	}
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "the link is still at the path")
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, targetContent, string(data), "the write changed the target of the link")
+	targetInfo, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), targetInfo.Mode().Perm())
+
+	got, err := ReadUserCloudFile()
+	require.NoError(t, err)
+	assert.Equal(t, UserCloudFile{Path: path, Tenant: "acme.safedep.io", KeyStorage: KeyStorageFile}, got)
 }
 
 // The write edits a file that a person can change. For any content it

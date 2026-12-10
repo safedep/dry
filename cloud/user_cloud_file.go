@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/goccy/go-yaml"
 
@@ -49,8 +50,8 @@ type UserCloudFile struct {
 	// Path is the path of the user cloud file. It is empty when the user
 	// config directory cannot be found.
 	Path string
-	// Tenant is cloud.tenant. It is empty when the file does not exist or
-	// names no tenant.
+	// Tenant is cloud.tenant with no white space at the start or the end.
+	// It is empty when the file does not exist or names no tenant.
 	Tenant string
 	// KeyStorage is cloud.key_storage. It is KeyStorageKeychain when the
 	// file does not exist or has no cloud.key_storage.
@@ -154,7 +155,7 @@ func ReadUserCloudFile() (UserCloudFile, error) {
 		return UserCloudFile{}, fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
 			ErrInvalidUserCloudFile, path, KeyStorageKeychain, KeyStorageFile)
 	}
-	return UserCloudFile{Path: path, Tenant: f.Cloud.Tenant, KeyStorage: storage}, nil
+	return UserCloudFile{Path: path, Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage}, nil
 }
 
 // notValidYAML returns the error of a file that does not decode. It gives

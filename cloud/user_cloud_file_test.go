@@ -338,6 +338,14 @@ func TestReadUserCloudFile(t *testing.T) {
 			wantTenant: "acme.safedep.io",
 		},
 		{
+			name: "white space around the tenant is not part of it",
+			setup: func(t *testing.T, path string) {
+				writeUserCloudFile(t, path, "cloud:\n  tenant: ' acme.safedep.io\t'\n")
+			},
+			want:       KeyStorageKeychain,
+			wantTenant: "acme.safedep.io",
+		},
+		{
 			name:    "a tenant that is not a string",
 			setup:   func(t *testing.T, path string) { writeUserCloudFile(t, path, "cloud:\n  tenant: [a, b]\n") },
 			wantErr: ErrInvalidUserCloudFile,

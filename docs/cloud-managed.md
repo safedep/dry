@@ -24,7 +24,7 @@ case managed.ModeUnconfigured:
 | Mode | Condition | `Source` | `Tenant` |
 | --- | --- | --- | --- |
 | `managed` | a managed source is present | the first managed source that is present | empty |
-| `user` | no managed source, and the user cloud file has `cloud.tenant` | the user cloud file | `cloud.tenant` |
+| `user` | no managed source, and the user cloud file has a `cloud.tenant` that is not blank | the user cloud file | `cloud.tenant`, with no white space at the start or the end |
 | `unconfigured` | no managed source, and no tenant in a user cloud file | empty | empty |
 
 - A managed source wins. `Detect` then does not read the user cloud file, so a broken user cloud

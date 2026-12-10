@@ -66,6 +66,11 @@ func TestDetect(t *testing.T) {
 			wantTenant: "acme.safedep.io",
 		},
 		{
+			name:     "a user cloud file with a blank tenant is unconfigured",
+			userFile: "cloud:\n  tenant: ' '\n",
+			wantMode: ModeUnconfigured,
+		},
+		{
 			name:     "a user cloud file with no tenant is unconfigured",
 			userFile: "cloud:\n  key_storage: file\n",
 			wantMode: ModeUnconfigured,

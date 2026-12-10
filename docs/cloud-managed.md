@@ -1,6 +1,6 @@
-# cloud/managed
+# Cloud Managed
 
-`cloud/managed` decides how a machine links to SafeDep Cloud. Every SafeDep tool calls it, so that
+Package `cloud/managed` decides how a machine links to SafeDep Cloud. Every SafeDep tool calls it, so that
 all tools on one machine agree on the mode. The mode comes from files only.
 
 ```go

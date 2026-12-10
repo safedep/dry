@@ -101,6 +101,58 @@ func TestResolveEndpointID(t *testing.T) {
 	}
 }
 
+// Under an admin lockdown, the user sets SAFEDEP_ENDPOINT_ID and the admin
+// sets the config of the tool. A user value must not move the endpoint, and
+// an invalid user value must not stop the check-in.
+func TestResolveEndpointIDWithoutTheVariable(t *testing.T) {
+	cases := []struct {
+		name     string
+		toolID   string
+		variable string
+		hosts    []environment.Host
+		want     ResolvedEndpointID
+	}{
+		{
+			name:     "the first host names the endpoint",
+			variable: "runner-7",
+			hosts:    []environment.Host{ciHost, kubernetesHost},
+			want:     ResolvedEndpointID{ID: "gh:safedep/pmg", Source: EndpointIDSourceCI},
+		},
+		{
+			name:     "with no host id the machine id applies",
+			variable: "runner-7",
+			hosts:    []environment.Host{selfHostedCI},
+			want:     ResolvedEndpointID{Source: EndpointIDSourceMachine},
+		},
+		{
+			name:     "an invalid variable is no error",
+			variable: "runner 7",
+			want:     ResolvedEndpointID{Source: EndpointIDSourceMachine},
+		},
+		{
+			name:     "the tool id still wins",
+			toolID:   "team/service",
+			variable: "runner-7",
+			hosts:    []environment.Host{ciHost},
+			want:     ResolvedEndpointID{ID: "team/service", Source: EndpointIDSourceTool},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EndpointIDEnvVar, tc.variable)
+			var env *environment.Environment
+			if tc.hosts != nil {
+				env = environment.New(tc.hosts...)
+			}
+
+			got, err := ResolveEndpointID(tc.toolID, env, WithoutEndpointIDVariable())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // A bad SAFEDEP_ENDPOINT_ID usually comes from a script error. A fall back to
 // the machine id would merge a pool of machines with a cloned machine id
 // into one endpoint, so the resolver fails and names the variable.

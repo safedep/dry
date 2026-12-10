@@ -129,20 +129,29 @@ const utf8BOM = "\ufeff"
 // A host id that fails ValidateEndpointID is an error for the same reason. A
 // long KUBE_CLUSTER_NAME, namespace and workload name can make a Kubernetes
 // id longer than SafeDep Cloud accepts.
-func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEndpointID, error) {
+//
+// WithoutEndpointIDVariable skips step 2.
+func ResolveEndpointID(toolID string, env *environment.Environment, opts ...ResolveEndpointIDOption) (ResolvedEndpointID, error) {
+	var cfg resolveEndpointIDConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	if toolID != "" {
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
 
-	id, set := os.LookupEnv(EndpointIDEnvVar)
-	if set && id == "" {
-		log.Debugf("endpointsync: %s is empty, so the next source applies", EndpointIDEnvVar)
-	}
-	if id != "" {
-		if err := ValidateEndpointID(id); err != nil {
-			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
+	if !cfg.withoutVariable {
+		id, set := os.LookupEnv(EndpointIDEnvVar)
+		if set && id == "" {
+			log.Debugf("endpointsync: %s is empty, so the next source applies", EndpointIDEnvVar)
 		}
-		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
+		if id != "" {
+			if err := ValidateEndpointID(id); err != nil {
+				return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
+			}
+			return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
+		}
 	}
 
 	for _, host := range env.Hosts() {
@@ -158,6 +167,24 @@ func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEnd
 	}
 
 	return ResolvedEndpointID{Source: EndpointIDSourceMachine}, nil
+}
+
+// ResolveEndpointIDOption changes how ResolveEndpointID finds the id.
+type ResolveEndpointIDOption func(*resolveEndpointIDConfig)
+
+type resolveEndpointIDConfig struct {
+	withoutVariable bool
+}
+
+// WithoutEndpointIDVariable makes ResolveEndpointID skip SAFEDEP_ENDPOINT_ID,
+// also when its value is invalid. The hosts of the environment and the
+// machine id apply as before. A tool sets it when an administrator locks
+// its config: the user sets the variable, and a user value must not move
+// the endpoint.
+func WithoutEndpointIDVariable() ResolveEndpointIDOption {
+	return func(c *resolveEndpointIDConfig) {
+		c.withoutVariable = true
+	}
 }
 
 // ResolveManagedEndpointID returns the endpoint id of a managed endpoint,

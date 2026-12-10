@@ -293,7 +293,7 @@ func TestResolveSystemControlled(t *testing.T) {
 			tc.change(tree)
 			withFakeTree(t, tree)
 
-			resolved, err := resolveSystemControlled(managedFile, 0)
+			resolved, err := resolveSystemControlled(managedFile)
 			if tc.wantErr != "" {
 				assert.ErrorContains(t, err, tc.wantErr)
 				assert.ErrorIs(t, err, tc.wantKind)
@@ -409,6 +409,17 @@ func TestRequireManagedFileOnARealTree(t *testing.T) {
 				require.NoError(t, os.Symlink("real.yml", path))
 			},
 			wantErr: "real.yml lets its group write it",
+		},
+		{
+			name: "a link of the system account to a file in a sticky folder every user may write",
+			change: func(t *testing.T, dir, path string) {
+				drop := filepath.Join(filepath.Dir(dir), "drop")
+				require.NoError(t, os.Mkdir(drop, 0o755))
+				require.NoError(t, os.Chmod(drop, 0o777|os.ModeSticky))
+				require.NoError(t, os.Rename(path, filepath.Join(drop, "x.yml")))
+				require.NoError(t, os.Symlink("../drop/x.yml", path))
+			},
+			wantErr: "drop lets other accounts create files in it",
 		},
 		{
 			name: "a directory at the managed path",

@@ -30,7 +30,8 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
   account can write it. The rule applies also to a group with the id 0.
   - A sticky folder above the folder of the file is accepted, because only the owner of an entry
     can rename or remove it.
-  - A link is followed only when root owns it. Its target must pass the same check.
+  - A link is followed only when root owns it. Its target must pass the same check. No other
+    account can create an entry in the folder of the target file.
   - A folder on a read-only mount can have write bits, for example the folder of a Kubernetes
     ConfigMap volume. A file on a read-only mount gets no such exception.
   - The check does not read a macOS ACL. Only root can set an ACL on a path that root owns.

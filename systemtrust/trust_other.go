@@ -15,3 +15,7 @@ func requireSystemControlled(path string) error {
 func requireExclusiveSystemDir(string) error { return nil }
 
 func requireNoReplace(string) error { return nil }
+
+func resolveSystemControlled(path string) (string, error) {
+	return path, requireSystemControlled(path)
+}

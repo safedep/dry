@@ -73,6 +73,12 @@ func securityOf(handle windows.Handle, path string) (*windows.SECURITY_DESCRIPTO
 	return sd, nil
 }
 
+// resolveSystemControlled checks path. The check refuses a link or a
+// junction, so the resolved path is path.
+func resolveSystemControlled(path string) (string, error) {
+	return path, requireSystemControlled(path)
+}
+
 // The ACL check of requireSystemControlled already refuses a folder in which
 // a standard user can create an entry.
 func requireExclusiveSystemDir(string) error { return nil }

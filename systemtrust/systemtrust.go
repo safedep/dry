@@ -42,8 +42,9 @@ var ErrNotSystemControlled = errors.New("systemtrust: the path is not safe from 
 //   - On Linux and macOS, root owns each folder from / down to the file, and
 //     no group or other account can write it, except a sticky folder above
 //     the folder of the file. A link is followed only when root owns it, and
-//     its target must pass the same check. A folder on a read-only mount can
-//     have write bits.
+//     its target must pass the same check. The folder of the target file
+//     must refuse new entries of other accounts, as the folder of the path
+//     does. A folder on a read-only mount can have write bits.
 //   - On Windows, the file and the two folders are not a link or a junction.
 //     No allow entry of a DACL gives an account other than Administrators or
 //     SYSTEM a right to change or delete the file or its folder. No such entry
@@ -66,8 +67,16 @@ func RequireManagedFile(path string) error {
 	if err := requireExclusiveSystemDir(dir); err != nil {
 		return err
 	}
-	if err := requireSystemControlled(path); err != nil {
+	resolved, err := resolveSystemControlled(path)
+	if err != nil {
 		return err
+	}
+	// A root link can point the file into another folder. That folder must
+	// refuse new entries too, or another account can create the target.
+	if parent := filepath.Dir(resolved); parent != dir {
+		if err := requireExclusiveSystemDir(parent); err != nil {
+			return err
+		}
 	}
 	info, err := os.Stat(path)
 	if err != nil {

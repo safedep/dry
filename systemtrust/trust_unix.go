@@ -54,15 +54,21 @@ func requireNoReplace(string) error { return nil }
 // of the last component alone trusts a file in a folder that another account
 // can rename or replace.
 func requireSystemControlled(path string) error {
-	_, err := resolveSystemControlled(path, 0)
+	_, err := resolveSystemControlled(path)
 	return err
 }
 
-// resolveSystemControlled checks each component of path and returns the path
+// resolveSystemControlled checks path as requireSystemControlled does and
+// returns the path with every link resolved.
+func resolveSystemControlled(path string) (string, error) {
+	return walkSystemControlled(path, 0)
+}
+
+// walkSystemControlled checks each component of path and returns the path
 // with every link resolved. It walks the components without lexical
 // cleaning, because ".." after a link names the parent of the link target,
 // as the kernel resolves it. resolved holds no link, so its parent is exact.
-func resolveSystemControlled(path string, depth int) (string, error) {
+func walkSystemControlled(path string, depth int) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s is not an absolute path", path)
 	}
@@ -106,7 +112,7 @@ func followLink(link, parent string, depth int) (string, error) {
 	if !filepath.IsAbs(target) {
 		target = parent + "/" + target
 	}
-	return resolveSystemControlled(target, depth+1)
+	return walkSystemControlled(target, depth+1)
 }
 
 func inspectEntry(path string) (os.FileMode, error) {

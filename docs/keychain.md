@@ -260,7 +260,13 @@ if err := cloud.WriteUserCloudFile("acme.safedep.io", cloud.KeyStorageFile); err
 ```
 
 - It sets `cloud.tenant` and `cloud.key_storage`. It keeps every other key, the comments and
-  `version`. A new file gets `version: 1` and a header comment.
+  `version`. A file with no key, such as a new file, an empty file or a file of comments, gets
+  `version: 1` and a header comment above its old comments.
+- A null document, such as a file that holds only `---`, and a `cloud` key with no value count as
+  empty mappings, as they do for the reader.
+- It encodes the file again and does not keep the format. Blank lines between keys, the
+  indentation (it writes 2 spaces), the style of a scalar, CRLF line ends (it writes LF), a byte
+  order mark and a `---` marker at the start can change or go away.
 - It reads the file as `ReadUserCloudFile` does: the same size limit, no file that is not a
   regular file, and it follows a symlink.
 - It writes to the path of the user cloud file and never through a symlink. A link at the path

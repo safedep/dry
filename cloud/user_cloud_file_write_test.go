@@ -49,6 +49,34 @@ func TestWriteUserCloudFile(t *testing.T) {
 				"cloud:\n  tenant: acme.safedep.io # set by setup\n  enabled: true\n  key_storage: keychain\n",
 		},
 		{
+			// The decoder drops the comments of a file with no node, so the
+			// edit must keep them itself.
+			name:     "a file of comments keeps them below the header",
+			existing: "# my notes\n#   about this machine\n",
+			storage:  KeyStorageKeychain,
+			wantContent: "# The SafeDep CLI writes this file. Do not edit it.\n\n# my notes\n#   about this machine\n\n" +
+				"version: 1\ncloud:\n  tenant: acme.safedep.io\n  key_storage: keychain\n",
+		},
+		{
+			// The reader reads a null document as empty.
+			name:        "a file that holds only a document marker",
+			existing:    "---\n",
+			storage:     KeyStorageKeychain,
+			wantContent: "version: 1\ncloud:\n  tenant: acme.safedep.io\n  key_storage: keychain\n",
+		},
+		{
+			name:        "a cloud key with no value",
+			existing:    "version: 1\ncloud:\n",
+			storage:     KeyStorageFile,
+			wantContent: "version: 1\ncloud:\n  tenant: acme.safedep.io\n  key_storage: file\n",
+		},
+		{
+			name:        "a null cloud key keeps its comment",
+			existing:    "cloud: ~ # set by setup\nother: 1\n",
+			storage:     KeyStorageKeychain,
+			wantContent: "cloud: # set by setup\n  tenant: acme.safedep.io\n  key_storage: keychain\nother: 1\nversion: 1\n",
+		},
+		{
 			name:        "an invalid file stays and names itself",
 			existing:    "cloud:\n  key_storage: vault\n",
 			storage:     KeyStorageKeychain,
@@ -250,6 +278,9 @@ func FuzzWriteUserCloudFile(f *testing.F) {
 	f.Add("00: x\ncloud:\n  tenant: old.safedep.io\n")
 	f.Add("cloud:\n  tenant: old.safedep.io\n---\nnotes: keep\n")
 	f.Add("cloud:\n  tenant: &t old.safedep.io\napi_key: sk-pasted-key-1234\nnote: *t\n")
+	f.Add("---\n")
+	f.Add("cloud: ~ # later\n")
+	f.Add("\xef\xbb\xbf# a\r\n# b\r\n")
 	path := isolateUserDirs(f)
 	f.Fuzz(func(t *testing.T, existing string) {
 		writeUserCloudFile(t, path, existing)

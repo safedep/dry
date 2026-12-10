@@ -24,7 +24,15 @@ const userCloudFileHeader = "The SafeDep CLI writes this file. Do not edit it."
 // one writer of the file.
 //
 // The write keeps every other key, every comment and the version of the
-// file, because setup records more keys there. A new file gets version 1.
+// file, because setup records more keys there. A file with no key, such as
+// an empty file or a file of comments, gets version 1 and a header comment
+// above its old comments. A null document and a null cloud key count as
+// empty mappings, as they do for the reader.
+//
+// The write encodes the file again. It does not keep the format: blank
+// lines between keys, the indentation (it writes 2 spaces), the style of
+// a scalar, CRLF line ends (it writes LF), a byte order mark and a ---
+// marker at the start of the document can change or go away.
 // The write replaces the file in one step and gives it the mode 0600. It
 // reads through a symlink at the path, as ReadUserCloudFile does, but it
 // writes to the path. The rename replaces the link and never writes through
@@ -140,9 +148,12 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 	if doc.Kind == 0 {
 		doc = yamlv3.Node{
 			Kind:        yamlv3.DocumentNode,
-			HeadComment: userCloudFileHeader,
+			HeadComment: newFileHeadComment(existing),
 			Content:     []*yamlv3.Node{{Kind: yamlv3.MappingNode}},
 		}
+	}
+	if len(doc.Content) == 1 {
+		nullToMapping(doc.Content[0], &doc.HeadComment)
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yamlv3.MappingNode {
 		return nil, errors.New("the file is not a YAML mapping")
@@ -156,6 +167,7 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 		cloudNode = &yamlv3.Node{Kind: yamlv3.MappingNode}
 		root.Content = append(root.Content, &yamlv3.Node{Kind: yamlv3.ScalarNode, Value: "cloud"}, cloudNode)
 	}
+	nullToMapping(cloudNode, &mappingKey(root, "cloud").LineComment)
 	if cloudNode.Kind != yamlv3.MappingNode {
 		return nil, errors.New("cloud is not a YAML mapping")
 	}
@@ -173,10 +185,49 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 	return buf.Bytes(), nil
 }
 
+// newFileHeadComment returns the head comment of a file that holds no YAML
+// node. The decoder drops the comments of such a file, so the head comment
+// keeps them below the header.
+func newFileHeadComment(existing []byte) string {
+	old := strings.TrimPrefix(string(existing), "\ufeff")
+	old = strings.TrimSpace(strings.ReplaceAll(old, "\r\n", "\n"))
+	switch {
+	case old == "":
+		return userCloudFileHeader
+	case strings.HasPrefix(old, "# "+userCloudFileHeader):
+		return old
+	default:
+		return userCloudFileHeader + "\n\n" + old
+	}
+}
+
+// nullToMapping makes a null node an empty mapping and keeps its comments.
+// The reader reads a null document and a null cloud key as empty, so the
+// writer must not refuse them. The encoder puts the line comment of an
+// empty mapping on the next key, so the line comment moves to lineComment.
+func nullToMapping(n *yamlv3.Node, lineComment *string) {
+	if n.Kind != yamlv3.ScalarNode || n.ShortTag() != "!!null" {
+		return
+	}
+	if n.LineComment != "" {
+		*lineComment = strings.TrimSpace(*lineComment + "\n" + n.LineComment)
+	}
+	*n = yamlv3.Node{Kind: yamlv3.MappingNode, HeadComment: n.HeadComment, FootComment: n.FootComment}
+}
+
 func mappingValue(m *yamlv3.Node, key string) *yamlv3.Node {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
 			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func mappingKey(m *yamlv3.Node, key string) *yamlv3.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i]
 		}
 	}
 	return nil

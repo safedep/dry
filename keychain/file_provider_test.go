@@ -404,6 +404,21 @@ func TestFileProviderRefusesANullSecret(t *testing.T) {
 	}
 }
 
+// A person can paste an API key as a key of the file. The error of a null
+// secret goes to logs, so it must not quote the key.
+func TestFileProviderNullSecretErrorQuotesNoKey(t *testing.T) {
+	const secret = "sk-pasted-secret-1234"
+	fp := newTestFileProvider(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(fp.filePath), 0o700))
+	require.NoError(t, os.WriteFile(fp.filePath, []byte(`{"version":1,"secrets":{"`+secret+`":null}}`), 0o600))
+
+	_, err := fp.get(context.Background(), "default/api_key")
+
+	require.ErrorContains(t, err, "keychain: failed to parse credential file "+fp.filePath)
+	assert.ErrorContains(t, err, "a secret is null")
+	assert.NotContains(t, err.Error(), secret)
+}
+
 // A hand edit or a cut write can leave a credential file that does not
 // decode. The person must learn which file to fix, and the error must not
 // show the content, because the file holds the API key and a tool prints

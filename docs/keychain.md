@@ -53,8 +53,9 @@ A file that does not parse, or that holds a null secret such as
 error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. The error
 names the file. For a file that does not parse, it gives the byte of the fault and tells the user
 to remove the file and log in again. It never quotes the content, because the file holds the API
-key. For a null secret, the error also names the key, and tells the user to remove the entry or
-the file and log in again. The provider does not change the file.
+key. For a null secret, the error tells the user to remove the entry or the file and log in again.
+It does not name the key, because a person can paste an API key as a key of the file. The provider
+does not change the file.
 
 Earlier releases used `$XDG_CONFIG_HOME/<AppName>/creds.json`, default
 `~/.config/<AppName>/creds.json`, on Linux and `~/Library/Application Support/<AppName>/creds.json`

@@ -38,9 +38,11 @@ case managed.ModeUnconfigured:
   source that is present with `systemtrust.RequireManagedFile` (see
   [systemtrust.md](systemtrust.md)). A source that fails the check is an error that wraps
   `managed.ErrUntrustedSource`, and not a mode. See [Untrusted sources](#untrusted-sources).
-- A managed source whose stat the OS refuses counts as present and trusted. A refused stat must
-  not let a user setting win on a managed endpoint. `Detect` writes a warning to the log once for
-  each such path in a process.
+- A managed source whose stat the OS refuses counts as present, and `Detect` checks it as any other
+  source. A refused stat must not let a user setting win on a managed endpoint. It must not make a
+  trusted source either. A standard user can plant a file with a DACL that refuses the stat to
+  other accounts. The check then usually cannot inspect the file, and `Detect` returns an error
+  that wraps `managed.ErrUntrustedSource` and `fs.ErrPermission`.
 - A user cloud file that is not valid is an error that wraps `cloud.ErrInvalidUserCloudFile`. The
   error names the file and never quotes its content. See [keychain.md](keychain.md) for the rules
   of the user cloud file.
@@ -102,4 +104,5 @@ Windows. A standard user can plant such a file, so it must not make a managed en
 | a source that only a system account controls | `managed` | `keychain` |
 | a source that another account can change | error, `ErrUntrustedSource` | `keychain` |
 | a source that the process cannot inspect | error, `ErrUntrustedSource` and `fs.ErrPermission` | `keychain` |
-| a source whose stat the OS refuses, or no ProgramData folder | `managed` | `keychain` |
+| a source whose stat the OS refuses | the result of the check, as in the rows above | `keychain` |
+| no ProgramData folder, so no path to check | `managed`, with the source `%ProgramData%\safedep\cloud.yml` | `keychain` |

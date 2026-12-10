@@ -83,10 +83,12 @@ var ErrUntrustedSource = managedpath.ErrUntrustedSource
 // create %ProgramData%\safedep\cloud.yml, so the presence of the file alone
 // does not make a managed endpoint.
 //
-// A source whose stat the OS refuses counts as present and trusted, so that
-// a refused stat does not let a user setting win on a managed endpoint. When
-// the folder of the sources cannot be found, the machine also counts as
-// managed, and Source is %ProgramData%\safedep\cloud.yml.
+// A source whose stat the OS refuses counts as present and gets the same
+// check. A refused stat never makes user mode. When the check cannot
+// inspect the source either, Detect returns an error that wraps
+// ErrUntrustedSource and fs.ErrPermission. When the folder of the sources
+// cannot be found, the machine counts as managed, and Source is
+// %ProgramData%\safedep\cloud.yml.
 //
 // With no managed source, a user cloud file with cloud.tenant makes
 // ModeUser. Otherwise the mode is ModeUnconfigured. A user cloud file that

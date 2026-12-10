@@ -54,7 +54,7 @@ func TestDetect(t *testing.T) {
 		name      string
 		profile   bool
 		shared    bool
-		unchecked bool  // the stat of the shared managed file fails
+		unchecked bool  // the stat of the shared managed file is refused
 		checkErr  error // the error of the check of the shared managed file
 		userFile  string
 
@@ -99,11 +99,11 @@ func TestDetect(t *testing.T) {
 		{name: "the managed profile is managed", profile: true, wantMode: ModeManaged, wantSource: "profile"},
 		{name: "the managed profile wins over the shared managed file", profile: true, shared: true, wantMode: ModeManaged, wantSource: "profile"},
 		{
-			name:       "a managed source that cannot be checked is managed",
-			unchecked:  true,
-			userFile:   "cloud:\n  tenant: acme.safedep.io\n",
-			wantMode:   ModeManaged,
-			wantSource: "shared",
+			name:      "a managed source whose stat and check fail is an error, not user mode",
+			unchecked: true,
+			checkErr:  fmt.Errorf("failed to inspect cloud.yml: %w", fs.ErrPermission),
+			userFile:  "cloud:\n  tenant: acme.safedep.io\n",
+			wantKind:  fs.ErrPermission,
 		},
 		{
 			name:     "a managed source that another account can change is an error, not user mode",

@@ -109,10 +109,13 @@ var warned sync.Map
 //     path and the fix. Find does not try the next source, because a file
 //     that a user can plant must not decide the mode.
 //   - The stat of a source fails with an error other than fs.ErrNotExist:
-//     its path and nil. A stat that the OS refuses must not turn a managed
-//     endpoint into a user machine.
-//   - The sources cannot be found: UnresolvedSource and nil, for the same
-//     reason.
+//     the source counts as present, and Find runs Check on it as above. A
+//     stat that the OS refuses must not turn a managed endpoint into a user
+//     machine. It must not make a trusted source either: a user can plant a
+//     file with a DACL that refuses the stat to other accounts. Check then
+//     usually fails too, and Find returns its error.
+//   - The sources cannot be found: UnresolvedSource and nil. There is no
+//     path to check, and a guess at the folder must not decide the mode.
 func (p Probe) Find() (string, error) {
 	paths, err := p.Sources()
 	if err != nil {
@@ -120,13 +123,8 @@ func (p Probe) Find() (string, error) {
 		return UnresolvedSource, nil
 	}
 	for _, path := range paths {
-		_, err := p.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		if _, err := p.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
-		}
-		if err != nil {
-			warnOnce(path, fmt.Sprintf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err))
-			return path, nil
 		}
 		if err := p.Check(path); err != nil {
 			untrusted := fmt.Errorf("%w: %s: %w. %s", ErrUntrustedSource, path, err, systemtrust.Remedy(path, err))

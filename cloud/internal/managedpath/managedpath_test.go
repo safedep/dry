@@ -47,7 +47,8 @@ func TestSourcesAreThePathsOfEachOS(t *testing.T) {
 // process cannot stat must count as present, or a refused stat lets a user
 // setting win on a managed endpoint. A source that another account can
 // change, or that the process cannot inspect, must not count as managed, or
-// a standard user can plant it.
+// a standard user can plant it. A refused stat gets the check too, so a file
+// that refuses the stat to other accounts does not count as trusted.
 func TestProbeFind(t *testing.T) {
 	const (
 		missing    = "missing.yml"
@@ -70,7 +71,7 @@ func TestProbeFind(t *testing.T) {
 		switch path {
 		case planted:
 			return fmt.Errorf("%w: %s lets its group write it", systemtrust.ErrNotSystemControlled, path)
-		case unreadable:
+		case unreadable, refused:
 			return fmt.Errorf("failed to inspect %s: %w", path, fs.ErrPermission)
 		}
 		return nil
@@ -86,7 +87,13 @@ func TestProbeFind(t *testing.T) {
 		{name: "no path", paths: nil},
 		{name: "only missing paths", paths: []string{missing}},
 		{name: "the first present path wins", paths: []string{missing, present, refused}, wantPath: present},
-		{name: "a path that cannot be checked is present", paths: []string{missing, refused, present}, wantPath: refused},
+		{
+			name:      "a path whose stat fails is present, and its check decides",
+			paths:     []string{missing, refused, present},
+			wantPath:  refused,
+			wantKind:  fs.ErrPermission,
+			wantFixed: systemtrust.Remedy(refused, fs.ErrPermission),
+		},
 		{
 			name:      "a path that another account can change is an error",
 			paths:     []string{missing, planted, present},
@@ -131,6 +138,25 @@ func TestDefaultProbeChecksTheSource(t *testing.T) {
 
 	path, err := p.Find()
 	assert.Equal(t, present, path)
+	assert.ErrorIs(t, err, ErrUntrustedSource)
+	assert.ErrorIs(t, err, systemtrust.ErrNotSystemControlled)
+}
+
+// A standard user can plant a source with a DACL that refuses the stat to
+// other accounts. The source must then not count as managed and trusted:
+// the check of this OS runs and fails on the planted file.
+func TestDefaultProbeChecksASourceWhoseStatFails(t *testing.T) {
+	planted := filepath.Join(t.TempDir(), "cloud.yml")
+	require.NoError(t, os.WriteFile(planted, nil, 0o600))
+	require.NoError(t, os.Chmod(planted, 0o666))
+	p := DefaultProbe()
+	p.Sources = func() ([]string, error) { return []string{planted}, nil }
+	p.Lstat = func(path string) (fs.FileInfo, error) {
+		return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+	}
+
+	path, err := p.Find()
+	assert.Equal(t, planted, path)
 	assert.ErrorIs(t, err, ErrUntrustedSource)
 	assert.ErrorIs(t, err, systemtrust.ErrNotSystemControlled)
 }

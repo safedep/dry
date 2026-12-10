@@ -2,6 +2,7 @@ package managed
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/safedep/dry/cloud"
+	"github.com/safedep/dry/systemtrust"
 )
 
 // useUserConfigDir points the user config folder of every OS at a temp
@@ -26,12 +28,15 @@ func useUserConfigDir(t *testing.T) string {
 	return path
 }
 
-// useSources replaces the managed sources with paths.
+// useSources replaces the managed sources with paths. The test owns the
+// files, so the check of the owner accepts every source unless a test
+// replaces it.
 func useSources(t *testing.T, paths ...string) {
 	t.Helper()
 	orig := probe
 	t.Cleanup(func() { probe = orig })
 	probe.Sources = func() ([]string, error) { return paths, nil }
+	probe.Check = func(string) error { return nil }
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -49,13 +54,15 @@ func TestDetect(t *testing.T) {
 		name      string
 		profile   bool
 		shared    bool
-		unchecked bool // the shared managed file cannot be checked
+		unchecked bool  // the stat of the shared managed file fails
+		checkErr  error // the error of the check of the shared managed file
 		userFile  string
 
 		wantMode    Mode
 		wantSource  string // "profile", "shared", "user" or ""
 		wantTenant  string
 		wantInvalid bool
+		wantKind    error // with ErrUntrustedSource, the error that Detect wraps
 	}{
 		{name: "no file is unconfigured", wantMode: ModeUnconfigured},
 		{
@@ -98,6 +105,19 @@ func TestDetect(t *testing.T) {
 			wantMode:   ModeManaged,
 			wantSource: "shared",
 		},
+		{
+			name:     "a managed source that another account can change is an error, not user mode",
+			shared:   true,
+			checkErr: fmt.Errorf("%w: cloud.yml lets its group write it", systemtrust.ErrNotSystemControlled),
+			userFile: "cloud:\n  tenant: acme.safedep.io\n",
+			wantKind: systemtrust.ErrNotSystemControlled,
+		},
+		{
+			name:     "a managed source that cannot be inspected is an error with the read fix",
+			shared:   true,
+			checkErr: fmt.Errorf("failed to inspect cloud.yml: %w", fs.ErrPermission),
+			wantKind: fs.ErrPermission,
+		},
 		{name: "an unknown key storage is an invalid user cloud file", userFile: "cloud:\n  key_storage: vault\n", wantInvalid: true},
 		{name: "a user cloud file that does not parse is invalid", userFile: "cloud: [tenant\n", wantInvalid: true},
 	}
@@ -123,12 +143,28 @@ func TestDetect(t *testing.T) {
 					return os.Lstat(path)
 				}
 			}
+			if tc.checkErr != nil {
+				probe.Check = func(path string) error {
+					if path == shared {
+						return tc.checkErr
+					}
+					return nil
+				}
+			}
 			if tc.userFile != "" {
 				writeFile(t, userPath, tc.userFile)
 			}
 			paths := map[string]string{"profile": profile, "shared": shared, "user": userPath}
 
 			st, err := Detect()
+			if tc.wantKind != nil {
+				require.ErrorIs(t, err, ErrUntrustedSource)
+				assert.ErrorIs(t, err, tc.wantKind)
+				assert.ErrorContains(t, err, shared)
+				assert.ErrorContains(t, err, systemtrust.Remedy(shared, tc.checkErr))
+				assert.Equal(t, Status{}, st)
+				return
+			}
 			if tc.wantInvalid {
 				require.ErrorIs(t, err, cloud.ErrInvalidUserCloudFile)
 				assert.ErrorContains(t, err, userPath)

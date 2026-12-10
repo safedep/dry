@@ -94,11 +94,19 @@ func UserCloudFilePath() (string, error) {
 // key_storage, because the daemon keeps the key in the API key file of the
 // machine. A user setting must not move the credential on such a machine.
 //
+// A managed source that is present but that an account other than the
+// system account can change also gives KeyStorageKeychain, with no error.
+// cloud/managed reports that source as an error. The keychain is the
+// default, so no file that a user can write decides the storage on a
+// machine with a managed source.
+//
 // Otherwise it returns cloud.key_storage of the user cloud file, as
 // ReadUserCloudFile reads it, with the same errors.
 func ReadKeyStorage() (KeyStorage, error) {
-	if source, ok := managedProbe.Find(); ok {
-		log.Debugf("cloud: %s makes a managed endpoint, so the user cloud file does not decide the key storage", source)
+	if source, err := managedProbe.Find(); source != "" {
+		if err == nil {
+			log.Debugf("cloud: %s makes a managed endpoint, so the user cloud file does not decide the key storage", source)
+		}
 		return KeyStorageKeychain, nil
 	}
 

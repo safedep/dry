@@ -61,3 +61,5 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
 
 - Check the file before you read it. The check of the folders makes sure that no other account
   can replace the file between the check and the read.
+- `cloud/managed`, `cloud.ReadKeyStorage` and `endpointsync.ResolveManagedEndpointID` use the check.
+  See [cloud-managed.md](cloud-managed.md) and [cloud-endpoint-sync.md](cloud-endpoint-sync.md).

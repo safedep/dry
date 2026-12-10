@@ -173,25 +173,27 @@ func notValidYAML(path string, err error) error {
 }
 
 // readUserCloudFile reads a regular file of at most maxUserCloudFileSize
-// bytes. The stat before the open keeps a FIFO at the path from blocking
-// the tool. The file belongs to the user, so a symlink is followed.
+// bytes. It opens the file once and checks the type on the open handle, so
+// the path cannot change to another file between the check and the read.
+// The open does not wait on a FIFO. The file belongs to the user, so a
+// symlink is followed.
 func readUserCloudFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+	f, err := openUserCloudFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInvalidUserCloudFile, path)
-	}
+	defer func() { _ = f.Close() }()
 
-	f, err := os.Open(path)
+	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
-	defer func() { _ = f.Close() }()
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInvalidUserCloudFile, path)
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxUserCloudFileSize+1))
 	if err != nil {

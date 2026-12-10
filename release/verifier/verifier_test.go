@@ -1,6 +1,7 @@
 package verifier
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -200,6 +201,10 @@ func TestParseChecksums(t *testing.T) {
 // call refuses it before any network call.
 func TestFetchTrustedRootWithCacheDirRefusesAnEmptyFolder(t *testing.T) {
 	tr, err := FetchTrustedRootWithCacheDir("")
+	assert.Nil(t, tr)
+	assert.EqualError(t, err, "fetch the Sigstore trusted root: the TUF cache folder is empty")
+
+	tr, err = FetchTrustedRootContext(context.Background(), "", nil)
 	assert.Nil(t, tr)
 	assert.EqualError(t, err, "fetch the Sigstore trusted root: the TUF cache folder is empty")
 }

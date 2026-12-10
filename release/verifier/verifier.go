@@ -2,8 +2,10 @@ package verifier
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
@@ -31,12 +33,34 @@ func FetchTrustedRoot() (*root.TrustedRoot, error) {
 }
 
 // FetchTrustedRootWithCacheDir is FetchTrustedRoot with the TUF cache in cacheDir, for a program that
-// keeps its state in a folder of its own. An empty cacheDir is an error.
+// keeps its state in a folder of its own. An empty cacheDir is an error. It has no deadline. A program
+// that must not wait forever on a TUF server that stops uses FetchTrustedRootContext.
 func FetchTrustedRootWithCacheDir(cacheDir string) (*root.TrustedRoot, error) {
 	if cacheDir == "" {
-		return nil, errors.New("fetch the Sigstore trusted root: the TUF cache folder is empty")
+		return nil, errEmptyTUFCache
 	}
 	return fetchTrustedRoot(tuf.DefaultOptions().WithCachePath(cacheDir))
+}
+
+// FetchTrustedRootContext is FetchTrustedRootWithCacheDir with a context and an HTTP client. Each TUF
+// download uses ctx, so a deadline or a cancel of ctx stops a fetch from a TUF server that does not
+// reply. The error then wraps the error of ctx. A nil client is http.DefaultClient. The download
+// does not try again after a failure.
+func FetchTrustedRootContext(ctx context.Context, cacheDir string, client *http.Client) (*root.TrustedRoot, error) {
+	if cacheDir == "" {
+		return nil, errEmptyTUFCache
+	}
+	return fetchTrustedRootContext(ctx, tuf.DefaultOptions().WithCachePath(cacheDir), client)
+}
+
+var errEmptyTUFCache = errors.New("fetch the Sigstore trusted root: the TUF cache folder is empty")
+
+// fetchTrustedRootContext takes the TUF options, so that a test can name a TUF server of its own.
+func fetchTrustedRootContext(ctx context.Context, opts *tuf.Options, client *http.Client) (*root.TrustedRoot, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return fetchTrustedRoot(opts.WithFetcher(contextFetcher{ctx: ctx, client: client}))
 }
 
 func fetchTrustedRoot(opts *tuf.Options) (*root.TrustedRoot, error) {

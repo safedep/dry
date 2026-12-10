@@ -122,6 +122,15 @@ func (f *fileProvider) readStore() (*fileStore, error) {
 		store.Secrets = make(map[string]*Secret)
 	}
 
+	// A null entry has no value to return. A read that skips it would show a
+	// missing secret, and a tool would run with no key and no error.
+	for key, secret := range store.Secrets {
+		if secret == nil {
+			return nil, fmt.Errorf("keychain: failed to parse credential file %s: the secret %q is null. Remove the entry or the file, then log in again",
+				f.filePath, key)
+		}
+	}
+
 	return &store, nil
 }
 

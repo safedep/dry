@@ -320,6 +320,15 @@ The built-in hosts give these ids. [environment.md](environment.md) has the rule
   error that wraps `ErrInvalidEndpointID` and names the kind of the host and `SAFEDEP_ENDPOINT_ID`.
   The resolver does not skip to the next host or the machine id, for the reason above.
 - A nil `env` has no host. A tool that does not detect passes nil.
+- `WithoutEndpointIDVariable()` skips step 2. A tool passes it when an administrator locks its
+  config, because the user sets `SAFEDEP_ENDPOINT_ID` and a user value must not move the endpoint.
+  The resolver then ignores the variable, also an invalid value. The tool id, the hosts and the
+  machine id apply as before:
+
+  ```go
+  resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env,
+      endpointsync.WithoutEndpointIDVariable())
+  ```
 
 ### The endpoint id of a managed endpoint
 
@@ -334,6 +343,9 @@ cannot move the endpoint or merge it with another.
 | Windows | `%ProgramData%\safedep\endpoint-id`, with the folder from the shell, not from the variable |
 
 - No file: the machine id, with the source `machine`.
+- On Windows, a ProgramData folder that the shell does not give is an error.
+  `ManagedEndpointIDFilePath` then returns an empty path. The resolver does not guess
+  `C:\ProgramData`, because a guess can read a file that a user wrote.
 - The resolver removes one leading UTF-8 byte order mark, which PowerShell 5.1
   `Set-Content -Encoding UTF8` writes, and trims white space from the value. It then checks the
   value with `ValidateEndpointID`.
@@ -342,6 +354,9 @@ cannot move the endpoint or merge it with another.
   machine of a pool that shares a cloned machine id.
 - dry does not write the file. The SafeDep CLI writes it at install, and checks the value with
   `ValidateEndpointID`.
+- dry does not check the owner of the file. On Windows a standard user can create folders in
+  `%ProgramData%`, so the installer must create `%ProgramData%\safedep` with an ACL that lets only
+  `Administrators` and `SYSTEM` write. See [cloud-managed.md](cloud-managed.md).
 
 ## Error Handling
 

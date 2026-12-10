@@ -6,10 +6,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/safedep/dry/cloud/internal/managedpath"
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/safefile"
@@ -127,20 +129,29 @@ const utf8BOM = "\ufeff"
 // A host id that fails ValidateEndpointID is an error for the same reason. A
 // long KUBE_CLUSTER_NAME, namespace and workload name can make a Kubernetes
 // id longer than SafeDep Cloud accepts.
-func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEndpointID, error) {
+//
+// WithoutEndpointIDVariable skips step 2.
+func ResolveEndpointID(toolID string, env *environment.Environment, opts ...ResolveEndpointIDOption) (ResolvedEndpointID, error) {
+	var cfg resolveEndpointIDConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	if toolID != "" {
 		return ResolvedEndpointID{ID: toolID, Source: EndpointIDSourceTool}, nil
 	}
 
-	id, set := os.LookupEnv(EndpointIDEnvVar)
-	if set && id == "" {
-		log.Debugf("endpointsync: %s is empty, so the next source applies", EndpointIDEnvVar)
-	}
-	if id != "" {
-		if err := ValidateEndpointID(id); err != nil {
-			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
+	if !cfg.withoutVariable {
+		id, set := os.LookupEnv(EndpointIDEnvVar)
+		if set && id == "" {
+			log.Debugf("endpointsync: %s is empty, so the next source applies", EndpointIDEnvVar)
 		}
-		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
+		if id != "" {
+			if err := ValidateEndpointID(id); err != nil {
+				return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
+			}
+			return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
+		}
 	}
 
 	for _, host := range env.Hosts() {
@@ -158,6 +169,24 @@ func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEnd
 	return ResolvedEndpointID{Source: EndpointIDSourceMachine}, nil
 }
 
+// ResolveEndpointIDOption changes how ResolveEndpointID finds the id.
+type ResolveEndpointIDOption func(*resolveEndpointIDConfig)
+
+type resolveEndpointIDConfig struct {
+	withoutVariable bool
+}
+
+// WithoutEndpointIDVariable makes ResolveEndpointID skip SAFEDEP_ENDPOINT_ID,
+// also when its value is invalid. The hosts of the environment and the
+// machine id apply as before. A tool sets it when an administrator locks
+// its config: the user sets the variable, and a user value must not move
+// the endpoint.
+func WithoutEndpointIDVariable() ResolveEndpointIDOption {
+	return func(c *resolveEndpointIDConfig) {
+		c.withoutVariable = true
+	}
+}
+
 // ResolveManagedEndpointID returns the endpoint id of a managed endpoint,
 // for the daemon, which is the only process that checks in there. It reads
 // the endpoint id file, then falls back to the machine id. It reads no
@@ -170,8 +199,14 @@ func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEnd
 // an error, not a fall back to the machine id. The file names a machine of a
 // pool whose machines share a cloned machine id, and the machine id would
 // merge that pool into one endpoint.
+//
+// On Windows, a ProgramData folder that the shell does not give is an error
+// too. A guess at the folder can read a file that a user controls.
 func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
-	path := managedEndpointIDPath()
+	path, err := managedEndpointIDPath()
+	if err != nil {
+		return ResolvedEndpointID{}, fmt.Errorf("endpointsync: failed to find the endpoint id file: %w", err)
+	}
 
 	data, err := readManagedEndpointIDFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -194,12 +229,26 @@ func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
 //   - macOS: /Library/Application Support/safedep/endpoint-id
 //   - Windows: %ProgramData%\safedep\endpoint-id, from the shell and not
 //     from the variable
+//
+// It returns an empty path when the shell does not give the ProgramData
+// folder on Windows.
 func ManagedEndpointIDFilePath() string {
-	return managedEndpointIDPath()
+	path, err := managedEndpointIDPath()
+	if err != nil {
+		log.Warnf("endpointsync: %v", err)
+		return ""
+	}
+	return path
 }
 
 // managedEndpointIDPath is a variable so that tests can use a temp file.
-var managedEndpointIDPath = managedEndpointIDFile
+var managedEndpointIDPath = func() (string, error) {
+	dir, err := managedpath.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "endpoint-id"), nil
+}
 
 // readManagedEndpointIDFile reads a regular file and refuses a symlink, as
 // the other root-owned files of dry do.

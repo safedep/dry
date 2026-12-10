@@ -38,5 +38,8 @@ func runIsolated(m *testing.M) int {
 			return 1
 		}
 	}
+	// A shared managed file on the machine of the developer would make
+	// ReadKeyStorage ignore the user cloud file.
+	managedProbe.Sources = func() ([]string, error) { return []string{filepath.Join(root, "managed", "cloud.yml")}, nil }
 	return m.Run()
 }

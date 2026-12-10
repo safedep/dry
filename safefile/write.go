@@ -32,7 +32,9 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 // the default mode of the temporary file there.
 func WriteFileFrom(path string, r io.Reader, perm os.FileMode, verify func() error) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, TempPrefix+filepath.Base(path)+"-*")
+	// The name holds no part of the target name. A target name of the
+	// maximum length would make a longer temporary name fail.
+	tmp, err := os.CreateTemp(dir, TempPrefix+"*")
 	if err != nil {
 		return err
 	}

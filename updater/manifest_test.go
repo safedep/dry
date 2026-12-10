@@ -142,24 +142,37 @@ func TestCachedCheckerSavesTheManifestVersion(t *testing.T) {
 // release/verifier refuses. When a later manifest revokes the saved version,
 // the cache must stop the offer.
 func TestCachedCheckerDropsASavedVersionThatTheManifestRevokes(t *testing.T) {
-	manifest := manifestWith(map[string]string{"vet": "2.0.0-alpha.5"})
-	checker, err := NewManifestChecker(ManifestConfig{
-		Tool:     "vet",
-		Manifest: func(context.Context) (schema.Manifest, error) { return manifest, nil },
-	})
-	require.NoError(t, err)
-	cached, err := NewCachedChecker(checker, CacheConfig{Path: filepath.Join(t.TempDir(), "update-check.json")})
-	require.NoError(t, err)
-	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	cached.now = func() time.Time { return now }
-	require.NoError(t, refresh(t, cached))
-	_, ok := cached.DueNotice("2.0.0-alpha.4")
-	require.True(t, ok)
+	cases := []struct {
+		name    string
+		current string
+		revoked []string
+	}{
+		{"the current version", "2.0.0-alpha.5", []string{"2.0.0-alpha.5"}},
+		{"an older version", "2.0.0-alpha.6", []string{"2.0.0-alpha.5", "2.0.0-alpha.6"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := manifestWith(map[string]string{"vet": "2.0.0-alpha.5"})
+			checker, err := NewManifestChecker(ManifestConfig{
+				Tool:     "vet",
+				Manifest: func(context.Context) (schema.Manifest, error) { return manifest, nil },
+			})
+			require.NoError(t, err)
+			cached, err := NewCachedChecker(checker, CacheConfig{Path: filepath.Join(t.TempDir(), "update-check.json")})
+			require.NoError(t, err)
+			now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+			cached.now = func() time.Time { return now }
+			require.NoError(t, refresh(t, cached))
+			_, ok := cached.DueNotice("2.0.0-alpha.4")
+			require.True(t, ok)
 
-	manifest.Revoked = map[string][]string{"vet": {"2.0.0-alpha.5"}}
-	now = now.Add(48 * time.Hour)
-	assert.EqualError(t, refresh(t, cached), "refresh update check: the tool manifest revokes version 2.0.0-alpha.5 of vet")
+			manifest.Tools["vet"] = schema.ManifestTool{Version: tc.current}
+			manifest.Revoked = map[string][]string{"vet": tc.revoked}
+			now = now.Add(48 * time.Hour)
+			assert.EqualError(t, refresh(t, cached), "refresh update check: the tool manifest revokes version "+tc.current+" of vet")
 
-	_, ok = cached.DueNotice("2.0.0-alpha.4")
-	assert.False(t, ok)
+			_, ok = cached.DueNotice("2.0.0-alpha.4")
+			assert.False(t, ok)
+		})
+	}
 }

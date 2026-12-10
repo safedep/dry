@@ -23,7 +23,8 @@ err = safefile.WriteFile(path, data, 0o600)
   to check the digest of the bytes that it copied. When `verify` fails, the path keeps its old file.
 - Each temporary file starts with `TempPrefix`. A process that stops during a write leaves one. A
   caller that cleans its folder removes old files with this prefix.
-- `MkdirPrivate` creates a folder with the mode `0700`. It refuses a link or a file at the path.
+- `MkdirPrivate` creates a folder with the mode `0700`. It refuses a link or a file at the path,
+  and an empty path.
 - `RemoveIn(dir, path)` removes a file or a link in `dir` through an `os.Root`. It never removes
   the target of a link, and it refuses a path through a folder that turned into a link.
 - On Windows the mode sets only the read-only flag, so a write keeps the default mode there.

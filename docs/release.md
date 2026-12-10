@@ -29,8 +29,17 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
 ## Rules
 
 - The verifier checks offline, from bytes. It fetches only through the `Fetcher` that the caller
-  gives. `FetchTrustedRoot` and `FetchTrustedRootWithCacheDir` are the only calls that use the network
-  on their own. `FetchTrustedRootWithCacheDir` keeps the TUF cache in a folder that the caller names.
+  gives. `FetchTrustedRoot`, `FetchTrustedRootWithCacheDir` and `FetchTrustedRootContext` are the
+  only calls that use the network on their own. `FetchTrustedRootWithCacheDir` and
+  `FetchTrustedRootContext` keep the TUF cache in a folder that the caller names.
+- `FetchTrustedRoot` and `FetchTrustedRootWithCacheDir` have no deadline. The default fetcher of
+  go-tuf sends each request with no context, through a client with no timeout, so a TUF server
+  that stops in the middle of a reply blocks them forever. A program that must not wait forever
+  calls `FetchTrustedRootContext(ctx, cacheDir, client)`. Each TUF download uses `ctx`, and the
+  error of a fetch that `ctx` stops wraps `context.DeadlineExceeded` or `context.Canceled`. A nil
+  `client` is `http.DefaultClient`. It does not change `http.DefaultClient`. The download reads at
+  most the length that TUF names for the file and refuses a longer body. It does not try again
+  after a failure.
 - The verifier matches each field of the signing certificate exactly: the Subject Alternative Name,
   the issuer, the Source Repository Identifier, the Source Repository Ref and the Source Repository
   Digest. It uses no regular expression.

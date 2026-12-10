@@ -48,6 +48,11 @@ The file provider stores secrets in the per-user state directory:
 
 An absolute `XDG_STATE_HOME` wins on every platform. A relative value is ignored.
 
+A file that does not parse, or that holds a null secret such as
+`{"version":1,"secrets":{"default/api_key":null}}`, is an error for `Get`, `Set` and `Delete`. The
+error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. The
+provider does not change the file.
+
 Earlier releases used `$XDG_CONFIG_HOME/<AppName>/creds.json`, default
 `~/.config/<AppName>/creds.json`, on Linux and `~/Library/Application Support/<AppName>/creds.json`
 on macOS. On Windows the old and new paths are

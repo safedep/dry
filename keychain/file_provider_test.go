@@ -357,3 +357,47 @@ func TestFileProviderClose(t *testing.T) {
 	fp := newTestFileProvider(t)
 	assert.NoError(t, fp.close())
 }
+
+// A hand edit or a broken writer can leave a null secret in the file. A
+// read of it must fail as a corrupt file does, not panic the tool. It must
+// also not read as a missing secret, or a tool runs with no key and no
+// error.
+func TestFileProviderRefusesANullSecret(t *testing.T) {
+	ctx := context.Background()
+	const corrupt = `{"version":1,"secrets":{"default/api_key":null}}`
+
+	cases := []struct {
+		name string
+		call func(fp *fileProvider) error
+	}{
+		{name: "get", call: func(fp *fileProvider) error {
+			_, err := fp.get(ctx, "default/api_key")
+			return err
+		}},
+		{name: "get of another key", call: func(fp *fileProvider) error {
+			_, err := fp.get(ctx, "default/tenant")
+			return err
+		}},
+		{name: "set", call: func(fp *fileProvider) error {
+			return fp.set(ctx, "default/tenant", &Secret{Value: "acme.safedep.io"})
+		}},
+		{name: "delete", call: func(fp *fileProvider) error { return fp.delete(ctx, "default/api_key") }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := newTestFileProvider(t)
+			require.NoError(t, os.MkdirAll(filepath.Dir(fp.filePath), 0o700))
+			require.NoError(t, os.WriteFile(fp.filePath, []byte(corrupt), 0o600))
+
+			err := tc.call(fp)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrNotFound)
+			assert.ErrorContains(t, err, "keychain: failed to parse credential file")
+
+			data, err := os.ReadFile(fp.filePath)
+			require.NoError(t, err)
+			assert.Equal(t, corrupt, string(data), "the file must stay as it is")
+		})
+	}
+}

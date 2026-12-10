@@ -204,6 +204,10 @@ read the key when they open the keychain:
 - A file that exists but is not a regular file, is larger than 1 MiB, does not parse, or cannot be
   read is an error that wraps `ErrInvalidUserCloudFile`. The tool does not guess where the
   credential is.
+- The error names the file. For a file that does not decode, it gives only the line and the
+  column. For an unknown `cloud.key_storage`, it says that the value is not `keychain` or `file`.
+  It never quotes the content of the file, because a person can paste an API key into it, and a
+  tool prints the error to logs and to a status report.
 - The reader ignores the other keys of the file, such as the tenant.
 - With no user config directory, for example with no `HOME`, the storage is `keychain`.
 - `NewDefaultCredentialResolver` does not fail on the error. Credentials in the environment

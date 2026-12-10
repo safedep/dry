@@ -74,7 +74,9 @@ func UserCloudFilePath() (string, error) {
 // "keychain" or "file", is an error that wraps ErrInvalidUserCloudFile. The
 // caller then fails visibly. It does not guess the storage, because a wrong
 // guess either reads a plaintext file that the user did not choose or hides
-// the credential that the user saved.
+// the credential that the user saved. The error names the file and, for a
+// file that does not decode, the line and the column. It never quotes the
+// content of the file, because a person can paste an API key into it.
 //
 // It does not yet ignore the user cloud file on a managed endpoint, where
 // the shared managed file decides. The reader of the shared managed file
@@ -95,7 +97,7 @@ func ReadKeyStorage() (KeyStorage, error) {
 
 	var f userCloudFile
 	if err := yaml.Unmarshal(data, &f); err != nil {
-		return "", fmt.Errorf("%w: %s: %w", ErrInvalidUserCloudFile, path, err)
+		return "", notValidYAML(path, err)
 	}
 
 	switch storage := KeyStorage(f.Cloud.KeyStorage); storage {
@@ -104,9 +106,24 @@ func ReadKeyStorage() (KeyStorage, error) {
 	case KeyStorageFile:
 		return KeyStorageFile, nil
 	default:
-		return "", fmt.Errorf("%w: %s: cloud.key_storage is %q, want %q or %q",
-			ErrInvalidUserCloudFile, path, storage, KeyStorageKeychain, KeyStorageFile)
+		return "", fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
+			ErrInvalidUserCloudFile, path, KeyStorageKeychain, KeyStorageFile)
 	}
+}
+
+// notValidYAML returns the error of a file that does not decode. It gives
+// the line and the column of the fault and drops the text of the parser.
+// That text can quote a name or a line of the file, and a person can paste
+// an API key into the file. A tool prints this error to logs and to status.
+func notValidYAML(path string, err error) error {
+	var yerr yaml.Error
+	if errors.As(err, &yerr) {
+		if tok := yerr.GetToken(); tok != nil && tok.Position != nil {
+			return fmt.Errorf("%w: %s is not valid YAML at line %d, column %d",
+				ErrInvalidUserCloudFile, path, tok.Position.Line, tok.Position.Column)
+		}
+	}
+	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalidUserCloudFile, path)
 }
 
 // readUserCloudFile reads a regular file of at most maxUserCloudFileSize

@@ -18,7 +18,7 @@ import (
 // isolateUserDirs points the user config and state directories of every OS
 // at a temp dir, so that a test never reads or writes the files of the
 // person who runs it. It returns the path of the user cloud file.
-func isolateUserDirs(t *testing.T) string {
+func isolateUserDirs(t testing.TB) string {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("HOME", filepath.Join(root, "home"))
@@ -32,7 +32,7 @@ func isolateUserDirs(t *testing.T) string {
 	return path
 }
 
-func writeUserCloudFile(t *testing.T, path, content string) {
+func writeUserCloudFile(t testing.TB, path, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
@@ -385,4 +385,85 @@ func TestReadKeyStorageWithNoUserConfigDirIsKeychain(t *testing.T) {
 	got, err := ReadKeyStorage()
 	require.NoError(t, err)
 	assert.Equal(t, KeyStorageKeychain, got)
+}
+
+// A person can paste an API key into the user cloud file by mistake. The
+// tools print this error to logs and to a JSON status, so the error names
+// the file and the place in it, and never quotes what the file holds.
+func TestReadKeyStorageErrorDoesNotQuoteTheFile(t *testing.T) {
+	const secret = "sk_pasted_secret"
+	cases := []struct {
+		name    string
+		content string
+		wantEnd string // the end of the error text
+	}{
+		{
+			name:    "an unknown key_storage",
+			content: "cloud:\n  key_storage: " + secret + "\n",
+			wantEnd: `cloud.key_storage is not "keychain" or "file"`,
+		},
+		{
+			name:    "an alias with no anchor",
+			content: "cloud:\n  key_storage: *" + secret + "\n",
+			wantEnd: "is not valid YAML at line 2, column 17",
+		},
+		{
+			// goccy gives no position for a merge key with an unknown alias.
+			name:    "a merge key with an alias that has no anchor",
+			content: "<<: *" + secret + "\ncloud:\n  key_storage: file\n",
+			wantEnd: "cloud.yml is not valid YAML",
+		},
+		{
+			name:    "a parse error after a line that holds the secret",
+			content: "cloud:\n  tenant: " + secret + "\n  key_storage: [file\n",
+			wantEnd: "is not valid YAML at line 3, column 16",
+		},
+		{
+			name:    "a key_storage that is not a string",
+			content: "cloud:\n  key_storage: [" + secret + "]\n",
+			wantEnd: "is not valid YAML at line 2, column 16",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := isolateUserDirs(t)
+			writeUserCloudFile(t, path, tc.content)
+
+			_, err := ReadKeyStorage()
+			require.ErrorIs(t, err, ErrInvalidUserCloudFile)
+			assert.NotContains(t, err.Error(), secret)
+			assert.ErrorContains(t, err, path)
+			assert.True(t, strings.HasSuffix(err.Error(), tc.wantEnd), "error %q does not end with %q", err, tc.wantEnd)
+		})
+	}
+}
+
+// fuzzMarker stands for a secret in the user cloud file. No fixed message
+// of the reader and no temp path holds it.
+const fuzzMarker = "Zq7SecretMarker"
+
+// Each input holds the marker, in any place of any YAML text. The reader
+// must give a result or an error, and the error must never quote the
+// marker.
+func FuzzReadKeyStorageDoesNotQuoteTheFile(f *testing.F) {
+	f.Add("cloud:\n  key_storage: ", "\n")
+	f.Add("cloud:\n  key_storage: *", "\n")
+	f.Add("cloud:\n  key_storage: &", " file\n")
+	f.Add("<<: *", "\ncloud:\n  key_storage: file\n")
+	f.Add("cloud:\n  tenant: ", "\n  key_storage: [file\n")
+	f.Add("cloud: {key_storage: [", "]}\n")
+	f.Add("", ": x\ncloud:\n  key_storage: file\n")
+	f.Add("cloud:\n  key_storage: \"", "\n")
+	f.Add("cloud:\n  tenant: !!", " x\n")
+	path := isolateUserDirs(f)
+	f.Fuzz(func(t *testing.T, before, after string) {
+		writeUserCloudFile(t, path, before+fuzzMarker+after)
+
+		_, err := ReadKeyStorage()
+		if err != nil {
+			assert.ErrorIs(t, err, ErrInvalidUserCloudFile)
+			assert.NotContains(t, err.Error(), fuzzMarker)
+		}
+	})
 }

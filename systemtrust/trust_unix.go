@@ -37,6 +37,8 @@ func requireExclusiveSystemDir(path string) error {
 	if !info.IsDir() {
 		return notControlled("%s is not a directory", path)
 	}
+	// A folder on a read-only mount passes with write bits. See
+	// validateSystemControl for the limit of that exception.
 	if info.Mode().Perm()&0o022 != 0 && !readOnlyMount(path) {
 		return notControlled("%s lets other accounts create files in it", path)
 	}
@@ -144,6 +146,12 @@ func inspectEntry(path string) (os.FileMode, error) {
 // is such a mount, and its folder has the mode 0777. A file gets no such
 // exception: the source of a read-only bind mount can stay writable, so a
 // file with write bits can change under the mount.
+//
+// The folder exception has the same limit. When the source of a read-only
+// bind mount is a folder that another account can write on the host, that
+// account can add or replace an entry under the mount. The check cannot see
+// the source of a mount. The exception stays, because a Kubernetes ConfigMap
+// volume needs it, and only the host or the kubelet controls its source.
 func validateSystemControl(path string, uid uint32, mode os.FileMode, readOnly bool) error {
 	if !isSystemOwner(uid) {
 		return notControlled("%s is owned by uid %d, not by root", path, uid)

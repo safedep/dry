@@ -34,6 +34,10 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
     account can create an entry in the folder of the target file.
   - A folder on a read-only mount can have write bits, for example the folder of a Kubernetes
     ConfigMap volume. A file on a read-only mount gets no such exception.
+  - The check cannot see the source of a mount. When the source of a read-only bind mount is a
+    folder that another account can write on the host, that account can change an entry under
+    the mount. Mount a managed file read-only only from a source that root controls. The kubelet
+    controls the source of a ConfigMap volume.
   - The check does not read a macOS ACL. Only root can set an ACL on a path that root owns.
 - On Windows, the file and the two folders are not a link or a junction. The check reads the
   owner and the DACL through a handle that does not follow a reparse point.

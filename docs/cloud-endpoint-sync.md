@@ -320,21 +320,28 @@ The built-in hosts give these ids. [environment.md](environment.md) has the rule
   error that wraps `ErrInvalidEndpointID` and names the kind of the host and `SAFEDEP_ENDPOINT_ID`.
   The resolver does not skip to the next host or the machine id, for the reason above.
 - A nil `env` has no host. A tool that does not detect passes nil.
-- `WithoutEndpointIDVariable()` skips step 2. A tool passes it when an administrator locks its
-  config, because the user sets `SAFEDEP_ENDPOINT_ID` and a user value must not move the endpoint.
-  The resolver then ignores the variable, also an invalid value. The tool id, the hosts and the
-  machine id apply as before:
-
-  ```go
-  resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env,
-      endpointsync.WithoutEndpointIDVariable())
-  ```
+- A tool whose config an administrator locks does not call `ResolveEndpointID`. A user sets
+  `SAFEDEP_ENDPOINT_ID` and the variables of the hosts, and a user value must not move the
+  endpoint. The tool calls `ResolveManagedEndpointID`, as the daemon does (see the next section).
 
 ### The endpoint id of a managed endpoint
 
 On a managed endpoint, only the daemon checks in. It calls `ResolveManagedEndpointID`, which reads
-the endpoint id file and else uses the machine id. It reads no variable and no tool id, so a user
-cannot move the endpoint or merge it with another.
+the endpoint id file and else uses the machine id. It reads no variable, no CI or Kubernetes host
+and no tool id, so a user cannot move the endpoint or merge it with another.
+
+A tool whose config an administrator locks calls `ResolveManagedEndpointID` too, for the same
+reason:
+
+```go
+var resolved endpointsync.ResolvedEndpointID
+var err error
+if cfg.Locked {
+	resolved, err = endpointsync.ResolveManagedEndpointID()
+} else {
+	resolved, err = endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env)
+}
+```
 
 | OS | Endpoint id file (`ManagedEndpointIDFilePath`) |
 | --- | --- |

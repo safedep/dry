@@ -4,13 +4,16 @@
 // the same files. The package imports no other cloud package, so each of
 // them can import it.
 //
-// The package checks that a file is present. It does not check the owner
-// of the file or of its folder. The install must make sure that only an
-// administrator can write the folder.
+// A machine file governs every account of the machine. The package trusts
+// such a file only when a system account controls it, as
+// systemtrust.RequireManagedFile checks. On Windows,
+// any standard user can create a file in %ProgramData%, so presence alone
+// does not make a managed endpoint.
 package managedpath
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/safedep/dry/log"
+	"github.com/safedep/dry/systemtrust"
 )
 
 const (
@@ -34,6 +38,10 @@ const (
 	// tool follows IT while another tool writes user setup on one machine.
 	unixSharedManagedFile = "/etc/safedep/cloud.yml"
 )
+
+// ErrUntrustedSource is the error for a managed source that is present but
+// fails systemtrust.RequireManagedFile. cloud/managed exports it.
+var ErrUntrustedSource = errors.New("cloud: the managed source does not apply")
 
 // UnresolvedSource names the managed source when the machine folder cannot
 // be found. Only Windows can fail to find it, so the name is the Windows
@@ -56,9 +64,9 @@ func Dir() (string, error) {
 	return machineDir()
 }
 
-// Sources returns the paths whose presence makes a managed endpoint, in the
-// order of the check. On macOS the profile comes first, because it wins
-// over the file. It returns the error of Dir.
+// Sources returns the paths of the managed sources, in the order of the
+// check. On macOS the profile comes first, because it wins over the file.
+// It returns the error of Dir.
 func Sources() ([]string, error) {
 	dir, err := Dir()
 	if err != nil {
@@ -73,15 +81,16 @@ func Sources() ([]string, error) {
 
 // Probe finds the managed source of a machine. Each reader of the managed
 // sources keeps one Probe in a variable, so that its tests can replace the
-// sources and the stat.
+// sources, the stat and the check.
 type Probe struct {
-	Sources func() ([]string, error)
-	Lstat   func(path string) (fs.FileInfo, error)
+	Sources                 func() ([]string, error)
+	Lstat                   func(path string) (fs.FileInfo, error)
+	RequireSystemControlled func(path string) error
 }
 
 // DefaultProbe returns the probe of this OS.
 func DefaultProbe() Probe {
-	return Probe{Sources: Sources, Lstat: os.Lstat}
+	return Probe{Sources: Sources, Lstat: os.Lstat, RequireSystemControlled: systemtrust.RequireManagedFile}
 }
 
 // warned holds the paths whose check failed in this process. A tool can
@@ -89,32 +98,48 @@ func DefaultProbe() Probe {
 // is enough.
 var warned sync.Map
 
-// Find returns the first managed source that is present. A source that the
-// process cannot check counts as present: a check that the OS refuses must
-// not turn a managed endpoint into a user machine. When the sources cannot
-// be found, the machine also counts as managed, with UnresolvedSource as
-// the source.
-func (p Probe) Find() (string, bool) {
+// Find returns the first managed source that is present, in the order of
+// Sources:
+//
+//   - No source is present: "" and nil.
+//   - The first present source passes RequireSystemControlled: its path and
+//     nil.
+//   - The first present source fails RequireSystemControlled: its path and
+//     an error that wraps ErrUntrustedSource and the error of
+//     RequireSystemControlled. The error names the path and the fix. Find
+//     does not try the next source, because a file that a user can plant
+//     must not decide the mode.
+//   - The stat of a source fails with an error other than fs.ErrNotExist:
+//     the source counts as present, and Find runs RequireSystemControlled on
+//     it as above. A stat that the OS refuses must not turn a managed
+//     endpoint into a user machine. It must not make a trusted source
+//     either: a user can plant a file with a DACL that refuses the stat to
+//     other accounts. RequireSystemControlled then usually fails too, and
+//     Find returns its error.
+//   - The sources cannot be found: UnresolvedSource and nil. There is no
+//     path to check, and a guess at the folder must not decide the mode.
+func (p Probe) Find() (string, error) {
 	paths, err := p.Sources()
 	if err != nil {
-		warnOnce(UnresolvedSource, err)
-		return UnresolvedSource, true
+		warnOnce(UnresolvedSource, fmt.Sprintf("cloud: cannot find the managed source %s, so the machine counts as managed: %v", UnresolvedSource, err))
+		return UnresolvedSource, nil
 	}
 	for _, path := range paths {
-		_, err := p.Lstat(path)
-		if err == nil {
-			return path, true
+		if _, err := p.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			warnOnce(path, err)
-			return path, true
+		if err := p.RequireSystemControlled(path); err != nil {
+			untrusted := fmt.Errorf("%w: %s: %w. %s", ErrUntrustedSource, path, err, systemtrust.Remedy(path, err))
+			warnOnce(path, untrusted.Error())
+			return path, untrusted
 		}
+		return path, nil
 	}
-	return "", false
+	return "", nil
 }
 
-func warnOnce(path string, err error) {
+func warnOnce(path, msg string) {
 	if _, done := warned.LoadOrStore(path, struct{}{}); !done {
-		log.Warnf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err)
+		log.Warnf("%s", msg)
 	}
 }

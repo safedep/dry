@@ -2,6 +2,8 @@ package endpointsync
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/safedep/dry/environment"
+	"github.com/safedep/dry/systemtrust"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -305,13 +308,80 @@ func TestManagedEndpointIDFilePath(t *testing.T) {
 	}
 }
 
+// setManagedEndpointIDPath points the resolver at a temp file. The test owns
+// the file, so the check of the owner accepts it.
 func setManagedEndpointIDPath(t *testing.T) string {
+	t.Helper()
+	path := useManagedEndpointIDPath(t)
+	orig := requireManagedFile
+	t.Cleanup(func() { requireManagedFile = orig })
+	requireManagedFile = func(string) error { return nil }
+	return path
+}
+
+// useManagedEndpointIDPath points the resolver at a temp file and keeps the
+// check of the owner of this OS.
+func useManagedEndpointIDPath(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "endpoint-id")
 	orig := managedEndpointIDPath
 	t.Cleanup(func() { managedEndpointIDPath = orig })
 	managedEndpointIDPath = func() (string, error) { return path, nil }
 	return path
+}
+
+// The endpoint id file names the endpoint of every account of the machine.
+// On Windows any standard user can create it in %ProgramData%. A file that
+// another account can change, or that the daemon cannot inspect, must be an
+// error and never an id, and the error must name the fix.
+func TestResolveManagedEndpointIDRequiresASystemControlledFile(t *testing.T) {
+	cases := []struct {
+		name     string
+		checkErr error
+		wantKind error
+	}{
+		{
+			name:     "another account can change the file",
+			checkErr: fmt.Errorf("%w: endpoint-id lets its group write it", systemtrust.ErrNotSystemControlled),
+			wantKind: systemtrust.ErrNotSystemControlled,
+		},
+		{
+			name:     "the daemon cannot inspect the file",
+			checkErr: fmt.Errorf("failed to inspect endpoint-id: %w", fs.ErrPermission),
+			wantKind: fs.ErrPermission,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := setManagedEndpointIDPath(t)
+			writeFile(t, path, "vdi-7\n")
+			requireManagedFile = func(string) error { return tc.checkErr }
+
+			got, err := ResolveManagedEndpointID()
+			require.ErrorIs(t, err, tc.wantKind)
+			assert.ErrorContains(t, err, path)
+			assert.ErrorContains(t, err, systemtrust.Remedy(path, tc.checkErr))
+			assert.Equal(t, ResolvedEndpointID{}, got)
+		})
+	}
+
+	t.Run("the check of this OS refuses a file that every user can write", func(t *testing.T) {
+		path := useManagedEndpointIDPath(t)
+		writeFile(t, path, "vdi-7\n")
+		require.NoError(t, os.Chmod(path, 0o666))
+
+		got, err := ResolveManagedEndpointID()
+		require.ErrorIs(t, err, systemtrust.ErrNotSystemControlled)
+		assert.Equal(t, ResolvedEndpointID{}, got)
+	})
+
+	t.Run("no file needs no check", func(t *testing.T) {
+		useManagedEndpointIDPath(t)
+
+		got, err := ResolveManagedEndpointID()
+		require.NoError(t, err)
+		assert.Equal(t, ResolvedEndpointID{Source: EndpointIDSourceMachine}, got)
+	})
 }
 
 // On Windows the shell can fail to give the ProgramData folder. A guess at

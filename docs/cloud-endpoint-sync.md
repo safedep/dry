@@ -354,9 +354,14 @@ cannot move the endpoint or merge it with another.
   machine of a pool that shares a cloned machine id.
 - dry does not write the file. The SafeDep CLI writes it at install, and checks the value with
   `ValidateEndpointID`.
-- dry does not check the owner of the file. On Windows a standard user can create folders in
-  `%ProgramData%`, so the installer must create `%ProgramData%\safedep` with an ACL that lets only
-  `Administrators` and `SYSTEM` write. See [cloud-managed.md](cloud-managed.md).
+- A file that is present must pass `systemtrust.RequireManagedFile`. A system account must own the
+  file and the two folders above it. No other account can write the file or its folder, or
+  replace the folder. Otherwise the resolver
+  returns an error and never an id. The error wraps the error of the check and names the fix. On
+  Windows a standard user can create folders and files in `%ProgramData%`. A planted file would
+  move the endpoint of every account. See [systemtrust.md](systemtrust.md).
+- The resolver checks the owner before it reads the file. A file that the daemon cannot inspect is
+  an error that wraps `fs.ErrPermission`.
 
 ## Error Handling
 

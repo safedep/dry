@@ -1,7 +1,8 @@
 // Package managed decides how this machine links to SafeDep Cloud. The mode
 // comes from files only. A shared managed file that IT installs makes a
-// managed endpoint. The user cloud file that the SafeDep CLI writes after
-// sign-in makes user mode. With neither file the machine is unconfigured.
+// managed endpoint, when only a system account controls it. The user cloud
+// file that the SafeDep CLI writes after sign-in makes user mode. With
+// neither file the machine is unconfigured.
 //
 // Every SafeDep tool calls Detect, so that all tools on one machine agree on
 // the mode.
@@ -16,8 +17,9 @@ import (
 type Mode string
 
 const (
-	// ModeManaged is a machine with a managed source: the shared managed
-	// file or, on macOS, the managed preferences profile of SafeDep.
+	// ModeManaged is a machine with a managed source that only a system
+	// account controls: the shared managed file or, on macOS, the managed
+	// preferences profile of SafeDep.
 	ModeManaged Mode = "managed"
 	// ModeUser is a machine with no managed source and a user cloud file
 	// that names a tenant.
@@ -38,7 +40,8 @@ type Status struct {
 	Tenant string `json:"tenant,omitempty"`
 }
 
-// probe is a variable so that tests can replace the sources and the stat.
+// probe is a variable so that tests can replace the sources, the stat and
+// the check.
 var probe = managedpath.DefaultProbe()
 
 // Sources returns the managed sources of this OS, in the order that Detect
@@ -59,13 +62,32 @@ func Sources() ([]string, error) {
 	return managedpath.Sources()
 }
 
+// ErrUntrustedSource is the error of Detect for a managed source that is
+// present but that an account other than the system account can change, or
+// that the process cannot inspect. The error names the source and the fix.
+// When the process cannot inspect the source, the error also wraps
+// fs.ErrPermission, and the fix is read access.
+//
+// The machine is then neither managed nor in user mode. A caller must refuse
+// a change of the user setup and show the error, so that the user or IT
+// fixes the owner or the ACL of the source.
+var ErrUntrustedSource = managedpath.ErrUntrustedSource
+
 // Detect returns the mode of this machine.
 //
-// The first managed source that is present makes ModeManaged, and Detect
-// then does not read the user cloud file. A source that the process cannot
-// check counts as present, so that a refused check does not let a user
-// setting win on a managed endpoint. When the folder of the sources cannot
-// be found, the machine also counts as managed, and Source is
+// The first managed source that is present decides, and Detect then does
+// not read the user cloud file. A source that only a system account controls
+// makes ModeManaged (see systemtrust.RequireManagedFile). A source that
+// another account can change, or that the process cannot inspect, is an
+// error that wraps ErrUntrustedSource. On Windows any standard user can
+// create %ProgramData%\safedep\cloud.yml, so the presence of the file alone
+// does not make a managed endpoint.
+//
+// A source whose stat the OS refuses counts as present and gets the same
+// check. A refused stat never makes user mode. When the check cannot
+// inspect the source either, Detect returns an error that wraps
+// ErrUntrustedSource and fs.ErrPermission. When the folder of the sources
+// cannot be found, the machine counts as managed, and Source is
 // %ProgramData%\safedep\cloud.yml.
 //
 // With no managed source, a user cloud file with cloud.tenant makes
@@ -73,7 +95,11 @@ func Sources() ([]string, error) {
 // is not valid is an error that wraps cloud.ErrInvalidUserCloudFile and
 // names the file. Detect returns no other error.
 func Detect() (Status, error) {
-	if source, ok := probe.Find(); ok {
+	source, err := probe.Find()
+	if err != nil {
+		return Status{}, err
+	}
+	if source != "" {
 		return Status{Mode: ModeManaged, Source: source}, nil
 	}
 

@@ -55,3 +55,9 @@ jobs:
       ## File sharing and rename semantics differ by OS.
       - name: Test cloud cache packages
         run: go test -v ./cloud/configsync/... ./cloud/malysisbundle/...
+
+      ## The owner check of managed files reads ACLs on Windows. The runner
+      ## runs elevated, so the test that sets Administrators as the owner runs.
+      - name: Test the owner check of managed files
+        if: runner.os == 'Windows'
+        run: go test -v ./systemtrust/... ./cloud/internal/managedpath/... ./cloud/managed/...

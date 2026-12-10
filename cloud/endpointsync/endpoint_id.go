@@ -15,6 +15,7 @@ import (
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/safefile"
+	"github.com/safedep/dry/systemtrust"
 )
 
 // EndpointIDEnvVar names the variable that names the endpoint for every
@@ -200,12 +201,27 @@ func WithoutEndpointIDVariable() ResolveEndpointIDOption {
 // pool whose machines share a cloned machine id, and the machine id would
 // merge that pool into one endpoint.
 //
+// A file that is present must pass systemtrust.RequireManagedFile: a system
+// account owns the file and the two folders above it, no other account can
+// write the file or its folder, and no other account can replace the folder. Otherwise the resolver returns an error that wraps the
+// error of the check and names the fix, and never an id. On Windows any
+// standard user can create %ProgramData%\safedep\endpoint-id, and a planted
+// id moves the endpoint of every account of the machine.
+//
 // On Windows, a ProgramData folder that the shell does not give is an error
 // too. A guess at the folder can read a file that a user controls.
 func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
 	path, err := managedEndpointIDPath()
 	if err != nil {
 		return ResolvedEndpointID{}, fmt.Errorf("endpointsync: failed to find the endpoint id file: %w", err)
+	}
+
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return ResolvedEndpointID{Source: EndpointIDSourceMachine}, nil
+	}
+	if err := requireManagedFile(path); err != nil {
+		return ResolvedEndpointID{}, fmt.Errorf("endpointsync: the endpoint id file %s does not apply: %w. %s",
+			path, err, systemtrust.Remedy(path, err))
 	}
 
 	data, err := readManagedEndpointIDFile(path)
@@ -240,6 +256,10 @@ func ManagedEndpointIDFilePath() string {
 	}
 	return path
 }
+
+// requireManagedFile is a variable so that tests can accept a file that the
+// test owns.
+var requireManagedFile = systemtrust.RequireManagedFile
 
 // managedEndpointIDPath is a variable so that tests can use a temp file.
 var managedEndpointIDPath = func() (string, error) {

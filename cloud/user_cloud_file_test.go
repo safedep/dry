@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/safedep/dry/keychain"
+	"github.com/safedep/dry/systemtrust"
 )
 
 // isolateUserDirs points the user config and state directories of every OS
@@ -33,12 +35,15 @@ func isolateUserDirs(t testing.TB) string {
 	return path
 }
 
-// useManagedSources replaces the managed sources of this OS with paths.
+// useManagedSources replaces the managed sources of this OS with paths. The
+// test owns the files, so the check of the owner accepts every source unless
+// a test replaces it.
 func useManagedSources(t testing.TB, paths ...string) {
 	t.Helper()
 	orig := managedProbe
 	t.Cleanup(func() { managedProbe = orig })
 	managedProbe.Sources = func() ([]string, error) { return paths, nil }
+	managedProbe.RequireSystemControlled = func(string) error { return nil }
 }
 
 func writeUserCloudFile(t testing.TB, path, content string) {
@@ -434,7 +439,8 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 	cases := []struct {
 		name       string
 		managed    bool
-		refused    bool // the check of the managed source fails
+		untrusted  bool // another account can change the managed source
+		refused    bool // the stat of the managed source fails
 		unresolved bool // the folder of the managed sources cannot be found
 		userFile   string
 		want       KeyStorage
@@ -444,6 +450,7 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 		{name: "user mode fails on a broken user cloud file", userFile: "cloud:\n  key_storage: vault\n", wantErr: ErrInvalidUserCloudFile},
 		{name: "a managed endpoint is keychain", managed: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 		{name: "a managed endpoint does not read a broken user cloud file", managed: true, userFile: "cloud:\n  key_storage: vault\n", want: KeyStorageKeychain},
+		{name: "a managed source that another account can change is keychain", managed: true, untrusted: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 		{name: "a managed source that cannot be checked is keychain", refused: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 		{name: "managed sources that cannot be found are keychain", unresolved: true, userFile: "cloud:\n  key_storage: file\n", want: KeyStorageKeychain},
 	}
@@ -456,7 +463,13 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 				require.NoError(t, os.WriteFile(shared, []byte("version: 1\n"), 0o600))
 				useManagedSources(t, shared)
 			}
+			if tc.untrusted {
+				managedProbe.RequireSystemControlled = func(path string) error {
+					return fmt.Errorf("%w: %s lets its group write it", systemtrust.ErrNotSystemControlled, path)
+				}
+			}
 			if tc.unresolved {
+				useManagedSources(t)
 				managedProbe.Sources = func() ([]string, error) { return nil, errors.New("no ProgramData folder") }
 			}
 			if tc.refused {

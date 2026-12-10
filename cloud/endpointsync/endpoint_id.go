@@ -199,8 +199,14 @@ func WithoutEndpointIDVariable() ResolveEndpointIDOption {
 // an error, not a fall back to the machine id. The file names a machine of a
 // pool whose machines share a cloned machine id, and the machine id would
 // merge that pool into one endpoint.
+//
+// On Windows, a ProgramData folder that the shell does not give is an error
+// too. A guess at the folder can read a file that a user controls.
 func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
-	path := managedEndpointIDPath()
+	path, err := managedEndpointIDPath()
+	if err != nil {
+		return ResolvedEndpointID{}, fmt.Errorf("endpointsync: failed to find the endpoint id file: %w", err)
+	}
 
 	data, err := readManagedEndpointIDFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -223,13 +229,25 @@ func ResolveManagedEndpointID() (ResolvedEndpointID, error) {
 //   - macOS: /Library/Application Support/safedep/endpoint-id
 //   - Windows: %ProgramData%\safedep\endpoint-id, from the shell and not
 //     from the variable
+//
+// It returns an empty path when the shell does not give the ProgramData
+// folder on Windows.
 func ManagedEndpointIDFilePath() string {
-	return managedEndpointIDPath()
+	path, err := managedEndpointIDPath()
+	if err != nil {
+		log.Warnf("endpointsync: %v", err)
+		return ""
+	}
+	return path
 }
 
 // managedEndpointIDPath is a variable so that tests can use a temp file.
-var managedEndpointIDPath = func() string {
-	return filepath.Join(managedpath.Dir(), "endpoint-id")
+var managedEndpointIDPath = func() (string, error) {
+	dir, err := managedpath.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "endpoint-id"), nil
 }
 
 // readManagedEndpointIDFile reads a regular file and refuses a symlink, as

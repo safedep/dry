@@ -1,6 +1,7 @@
 package endpointsync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -309,8 +310,22 @@ func setManagedEndpointIDPath(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "endpoint-id")
 	orig := managedEndpointIDPath
 	t.Cleanup(func() { managedEndpointIDPath = orig })
-	managedEndpointIDPath = func() string { return path }
+	managedEndpointIDPath = func() (string, error) { return path, nil }
 	return path
+}
+
+// On Windows the shell can fail to give the ProgramData folder. A guess at
+// the folder can read an endpoint id file that a user wrote, so the daemon
+// must fail and not use the guess or the machine id.
+func TestResolveManagedEndpointIDFailsWhenTheFolderCannotBeFound(t *testing.T) {
+	orig := managedEndpointIDPath
+	t.Cleanup(func() { managedEndpointIDPath = orig })
+	managedEndpointIDPath = func() (string, error) { return "", errors.New("no ProgramData folder") }
+
+	got, err := ResolveManagedEndpointID()
+	require.ErrorContains(t, err, "no ProgramData folder")
+	assert.Equal(t, ResolvedEndpointID{}, got)
+	assert.Empty(t, ManagedEndpointIDFilePath())
 }
 
 func writeFile(t *testing.T, path, content string) {

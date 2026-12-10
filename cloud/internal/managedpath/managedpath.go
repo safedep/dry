@@ -35,31 +35,47 @@ const (
 	unixSharedManagedFile = "/etc/safedep/cloud.yml"
 )
 
+// UnresolvedSource names the managed source when the machine folder cannot
+// be found. Only Windows can fail to find it, so the name is the Windows
+// path.
+const UnresolvedSource = `%ProgramData%\safedep\cloud.yml`
+
+// machineDir is a variable so that tests can make the lookup fail.
+var machineDir = dir
+
 // Dir returns the machine folder of SafeDep:
 //   - Linux: /etc/safedep
 //   - macOS: /Library/Application Support/safedep
 //   - Windows: %ProgramData%\safedep, with the folder from the shell and
 //     not from the variable
-func Dir() string {
-	return dir()
+//
+// On Windows it returns an error when the shell does not give the
+// ProgramData folder. A guess at the folder can check a path that a user
+// controls, so the caller must not guess.
+func Dir() (string, error) {
+	return machineDir()
 }
 
 // Sources returns the paths whose presence makes a managed endpoint, in the
 // order of the check. On macOS the profile comes first, because it wins
-// over the file.
-func Sources() []string {
-	shared := filepath.Join(Dir(), sharedManagedFileName)
-	if runtime.GOOS == "darwin" {
-		return []string{managedProfilePath, shared, unixSharedManagedFile}
+// over the file. It returns the error of Dir.
+func Sources() ([]string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return nil, err
 	}
-	return []string{shared}
+	shared := filepath.Join(dir, sharedManagedFileName)
+	if runtime.GOOS == "darwin" {
+		return []string{managedProfilePath, shared, unixSharedManagedFile}, nil
+	}
+	return []string{shared}, nil
 }
 
 // Probe finds the managed source of a machine. Each reader of the managed
 // sources keeps one Probe in a variable, so that its tests can replace the
 // sources and the stat.
 type Probe struct {
-	Sources func() []string
+	Sources func() ([]string, error)
 	Lstat   func(path string) (fs.FileInfo, error)
 }
 
@@ -75,19 +91,30 @@ var warned sync.Map
 
 // Find returns the first managed source that is present. A source that the
 // process cannot check counts as present: a check that the OS refuses must
-// not turn a managed endpoint into a user machine.
+// not turn a managed endpoint into a user machine. When the sources cannot
+// be found, the machine also counts as managed, with UnresolvedSource as
+// the source.
 func (p Probe) Find() (string, bool) {
-	for _, path := range p.Sources() {
+	paths, err := p.Sources()
+	if err != nil {
+		warnOnce(UnresolvedSource, err)
+		return UnresolvedSource, true
+	}
+	for _, path := range paths {
 		_, err := p.Lstat(path)
 		if err == nil {
 			return path, true
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			if _, done := warned.LoadOrStore(path, struct{}{}); !done {
-				log.Warnf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err)
-			}
+			warnOnce(path, err)
 			return path, true
 		}
 	}
 	return "", false
+}
+
+func warnOnce(path string, err error) {
+	if _, done := warned.LoadOrStore(path, struct{}{}); !done {
+		log.Warnf("cloud: cannot check the managed source %s, so the machine counts as managed: %v", path, err)
+	}
 }

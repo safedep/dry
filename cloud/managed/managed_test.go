@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -30,7 +31,7 @@ func useSources(t *testing.T, paths ...string) {
 	t.Helper()
 	orig := probe
 	t.Cleanup(func() { probe = orig })
-	probe.Sources = func() []string { return paths }
+	probe.Sources = func() ([]string, error) { return paths, nil }
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -132,4 +133,18 @@ func TestDetect(t *testing.T) {
 			assert.Equal(t, Status{Mode: tc.wantMode, Source: paths[tc.wantSource], Tenant: tc.wantTenant}, st)
 		})
 	}
+}
+
+// On Windows the shell can fail to give the ProgramData folder. A guess at
+// the folder can check a path that a user controls, so the machine counts as
+// managed and the user cloud file does not decide.
+func TestDetectIsManagedWhenTheSourcesCannotBeFound(t *testing.T) {
+	writeFile(t, useUserConfigDir(t), "cloud:\n  tenant: acme.safedep.io\n")
+	orig := probe
+	t.Cleanup(func() { probe = orig })
+	probe.Sources = func() ([]string, error) { return nil, errors.New("no ProgramData folder") }
+
+	st, err := Detect()
+	require.NoError(t, err)
+	assert.Equal(t, Status{Mode: ModeManaged, Source: `%ProgramData%\safedep\cloud.yml`}, st)
 }

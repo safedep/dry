@@ -4,9 +4,9 @@ package managedpath
 
 import "runtime"
 
-func dir() string {
+func dir() (string, error) {
 	if runtime.GOOS == "darwin" {
-		return "/Library/Application Support/safedep"
+		return "/Library/Application Support/safedep", nil
 	}
-	return "/etc/safedep"
+	return "/etc/safedep", nil
 }

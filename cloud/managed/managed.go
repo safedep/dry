@@ -52,7 +52,10 @@ var probe = managedpath.DefaultProbe()
 //
 // On macOS only the device-scope profile counts. A per-user folder under
 // Managed Preferences is not a managed source.
-func Sources() []string {
+//
+// It returns an error when the folder of the sources cannot be found. Only
+// Windows can fail, when the shell gives no ProgramData folder.
+func Sources() ([]string, error) {
 	return managedpath.Sources()
 }
 
@@ -61,7 +64,9 @@ func Sources() []string {
 // The first managed source that is present makes ModeManaged, and Detect
 // then does not read the user cloud file. A source that the process cannot
 // check counts as present, so that a refused check does not let a user
-// setting win on a managed endpoint.
+// setting win on a managed endpoint. When the folder of the sources cannot
+// be found, the machine also counts as managed, and Source is
+// %ProgramData%\safedep\cloud.yml.
 //
 // With no managed source, a user cloud file with cloud.tenant makes
 // ModeUser. Otherwise the mode is ModeUnconfigured. A user cloud file that

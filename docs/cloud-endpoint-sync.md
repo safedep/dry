@@ -343,6 +343,9 @@ cannot move the endpoint or merge it with another.
 | Windows | `%ProgramData%\safedep\endpoint-id`, with the folder from the shell, not from the variable |
 
 - No file: the machine id, with the source `machine`.
+- On Windows, a ProgramData folder that the shell does not give is an error.
+  `ManagedEndpointIDFilePath` then returns an empty path. The resolver does not guess
+  `C:\ProgramData`, because a guess can read a file that a user wrote.
 - The resolver removes one leading UTF-8 byte order mark, which PowerShell 5.1
   `Set-Content -Encoding UTF8` writes, and trims white space from the value. It then checks the
   value with `ValidateEndpointID`.

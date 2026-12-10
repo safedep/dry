@@ -38,7 +38,8 @@ case managed.ModeUnconfigured:
 
 ## Managed sources
 
-`managed.Sources()` returns the managed sources of the OS, in the order of the check:
+`managed.Sources()` returns the managed sources of the OS, in the order of the check. It returns
+an error when the folder of the sources cannot be found:
 
 | OS | Managed sources |
 | --- | --- |
@@ -46,6 +47,10 @@ case managed.ModeUnconfigured:
 | macOS | `/Library/Managed Preferences/io.safedep.cloud.plist`, then `/Library/Application Support/safedep/cloud.yml`, then `/etc/safedep/cloud.yml` |
 | Windows | `%ProgramData%\safedep\cloud.yml`, with the folder from the shell, not from the variable |
 
+- On Windows, the shell gives the ProgramData folder. When it gives no folder, dry does not guess
+  `C:\ProgramData`, because a guess can check a path that a user controls. `Detect` then returns
+  `managed` with the source `%ProgramData%\safedep\cloud.yml`, and `cloud.ReadKeyStorage`
+  returns `keychain`.
 - On macOS, only the device-scope profile counts. A per-user folder under `Managed Preferences`
   is not a managed source. The profile comes first, because it wins over the file.
 - pmg treats `/etc/safedep/cloud.yml` as managed on macOS. Every tool does the same, or one tool

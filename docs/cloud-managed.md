@@ -75,6 +75,16 @@ an error when the folder of the sources cannot be found:
   check of the owner refuses such a file. An administrator or the installer must create
   `%ProgramData%\safedep` first. Its ACL must let only `Administrators` and `SYSTEM` write. The
   same folder holds the endpoint id file.
+- A user who creates `%ProgramData%\safedep` first owns the folder. `Detect` then returns an error
+  for every account of the machine, and `ResolveManagedEndpointID` fails. The error stays until an
+  administrator deletes the folder and the installer creates it again. dry does not delete the
+  folder.
+- The installer must create `%ProgramData%\safedep` with inheritance broken. A plain `mkdir` of an
+  administrator inherits the entry `BUILTIN\Users:(CI)(WD,AD,WEA,WA)` of `%ProgramData%`. That
+  entry lets every user create a file in the folder, so the check refuses the folder. For example,
+  use the security descriptor
+  `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`: `Administrators` own the folder,
+  `SYSTEM` and `Administrators` have full control, `Users` can read, and `P` stops inheritance.
 - `cloud.ReadKeyStorage` uses the same sources. On a managed endpoint it returns `keychain` and
   does not read the user cloud file.
 

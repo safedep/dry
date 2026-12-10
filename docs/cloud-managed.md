@@ -53,5 +53,12 @@ case managed.ModeUnconfigured:
 - The shared managed file is in the folder of the endpoint id file
   (`endpointsync.ManagedEndpointIDFilePath`). The package `cloud/internal/managedpath` owns both
   paths, and `cloud`, `cloud/managed` and `cloud/endpointsync` read them from there.
+- dry checks that a managed source is present. It does not check the owner of the file or of
+  its folder. A person who can write the folder can make a managed endpoint.
+- On Linux and macOS, only root can write the folders of the table by default.
+- On Windows, `BUILTIN\Users` can create folders and files in `%ProgramData%` by default. So a
+  standard user can create `%ProgramData%\safedep\cloud.yml` when the folder does not exist. An
+  administrator or the installer must create `%ProgramData%\safedep` first. Its ACL must let only
+  `Administrators` and `SYSTEM` write. The same folder holds the endpoint id file.
 - `cloud.ReadKeyStorage` uses the same sources. On a managed endpoint it returns `keychain` and
   does not read the user cloud file.

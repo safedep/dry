@@ -351,6 +351,9 @@ cannot move the endpoint or merge it with another.
   machine of a pool that shares a cloned machine id.
 - dry does not write the file. The SafeDep CLI writes it at install, and checks the value with
   `ValidateEndpointID`.
+- dry does not check the owner of the file. On Windows a standard user can create folders in
+  `%ProgramData%`, so the installer must create `%ProgramData%\safedep` with an ACL that lets only
+  `Administrators` and `SYSTEM` write. See [cloud-managed.md](cloud-managed.md).
 
 ## Error Handling
 

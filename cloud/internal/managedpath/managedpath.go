@@ -1,8 +1,12 @@
-// Package managedpath names the machine files of SafeDep that only an
-// administrator can write. The cloud package, cloud/managed and
+// Package managedpath names the machine files of SafeDep: the managed
+// sources and the endpoint id file. The cloud package, cloud/managed and
 // cloud/endpointsync read the paths from here, so that every tool checks
 // the same files. The package imports no other cloud package, so each of
 // them can import it.
+//
+// The package checks that a file is present. It does not check the owner
+// of the file or of its folder. The install must make sure that only an
+// administrator can write the folder.
 package managedpath
 
 import (

@@ -48,6 +48,11 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
   - A deny entry and an inherit-only entry do not change the result. An inherited entry counts.
   - A missing DACL fails, because it gives every account full access. An entry of a type that
     the check does not evaluate, such as a conditional entry, fails.
+  - The check reads three levels only: the file, its folder and the folder above. It does not
+    read a folder higher up. For `%ProgramData%\safedep\cloud.yml` that folder is the root of
+    the volume. Its owner and its DACL change between Windows versions and installs, so a fixed
+    rule there can refuse a valid machine. On a default install, a standard user cannot rename
+    or delete `%ProgramData%`. An install that gives other accounts that right is not safe.
 - On another OS, no file passes.
 
 ## Errors

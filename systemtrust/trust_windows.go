@@ -26,7 +26,11 @@ const replaceRights = 0x40 | windows.DELETE | windows.WRITE_DAC | windows.WRITE_
 
 // requireSystemControlled checks path alone. RequireManagedFile also checks
 // the two folders above the file, and %ProgramData% lets any user create a
-// folder or a file. The check reads the owner and the DACL through one
+// folder or a file. It does not check a folder higher up. With the default
+// layout that folder is the root of the volume, whose owner and DACL differ
+// between Windows versions and installs, so a fixed rule there can refuse a
+// valid machine. A standard user cannot rename or delete %ProgramData% on a
+// default install. The check reads the owner and the DACL through one
 // handle that does not follow a link, so the check reads the object at path
 // and not a target that a user chose.
 //

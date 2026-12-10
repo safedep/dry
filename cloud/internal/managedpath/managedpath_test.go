@@ -111,7 +111,7 @@ func TestProbeFind(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := Probe{Sources: func() ([]string, error) { return tc.paths, nil }, Lstat: lstat, Check: check}
+			p := Probe{Sources: func() ([]string, error) { return tc.paths, nil }, Lstat: lstat, RequireSystemControlled: check}
 			path, err := p.Find()
 			assert.Equal(t, tc.wantPath, path)
 			if tc.wantKind == nil {

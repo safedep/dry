@@ -36,7 +36,7 @@ func useSources(t *testing.T, paths ...string) {
 	orig := probe
 	t.Cleanup(func() { probe = orig })
 	probe.Sources = func() ([]string, error) { return paths, nil }
-	probe.Check = func(string) error { return nil }
+	probe.RequireSystemControlled = func(string) error { return nil }
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -144,7 +144,7 @@ func TestDetect(t *testing.T) {
 				}
 			}
 			if tc.checkErr != nil {
-				probe.Check = func(path string) error {
+				probe.RequireSystemControlled = func(path string) error {
 					if path == shared {
 						return tc.checkErr
 					}

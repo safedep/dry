@@ -83,15 +83,14 @@ func Sources() ([]string, error) {
 // sources keeps one Probe in a variable, so that its tests can replace the
 // sources, the stat and the check.
 type Probe struct {
-	Sources func() ([]string, error)
-	Lstat   func(path string) (fs.FileInfo, error)
-	// Check returns nil when only a system account controls the source.
-	Check func(path string) error
+	Sources                 func() ([]string, error)
+	Lstat                   func(path string) (fs.FileInfo, error)
+	RequireSystemControlled func(path string) error
 }
 
 // DefaultProbe returns the probe of this OS.
 func DefaultProbe() Probe {
-	return Probe{Sources: Sources, Lstat: os.Lstat, Check: systemtrust.RequireManagedFile}
+	return Probe{Sources: Sources, Lstat: os.Lstat, RequireSystemControlled: systemtrust.RequireManagedFile}
 }
 
 // warned holds the paths whose check failed in this process. A tool can
@@ -103,17 +102,20 @@ var warned sync.Map
 // Sources:
 //
 //   - No source is present: "" and nil.
-//   - The first present source passes Check: its path and nil.
-//   - The first present source fails Check: its path and an error that
-//     wraps ErrUntrustedSource and the error of Check. The error names the
-//     path and the fix. Find does not try the next source, because a file
-//     that a user can plant must not decide the mode.
+//   - The first present source passes RequireSystemControlled: its path and
+//     nil.
+//   - The first present source fails RequireSystemControlled: its path and
+//     an error that wraps ErrUntrustedSource and the error of
+//     RequireSystemControlled. The error names the path and the fix. Find
+//     does not try the next source, because a file that a user can plant
+//     must not decide the mode.
 //   - The stat of a source fails with an error other than fs.ErrNotExist:
-//     the source counts as present, and Find runs Check on it as above. A
-//     stat that the OS refuses must not turn a managed endpoint into a user
-//     machine. It must not make a trusted source either: a user can plant a
-//     file with a DACL that refuses the stat to other accounts. Check then
-//     usually fails too, and Find returns its error.
+//     the source counts as present, and Find runs RequireSystemControlled on
+//     it as above. A stat that the OS refuses must not turn a managed
+//     endpoint into a user machine. It must not make a trusted source
+//     either: a user can plant a file with a DACL that refuses the stat to
+//     other accounts. RequireSystemControlled then usually fails too, and
+//     Find returns its error.
 //   - The sources cannot be found: UnresolvedSource and nil. There is no
 //     path to check, and a guess at the folder must not decide the mode.
 func (p Probe) Find() (string, error) {
@@ -126,7 +128,7 @@ func (p Probe) Find() (string, error) {
 		if _, err := p.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := p.Check(path); err != nil {
+		if err := p.RequireSystemControlled(path); err != nil {
 			untrusted := fmt.Errorf("%w: %s: %w. %s", ErrUntrustedSource, path, err, systemtrust.Remedy(path, err))
 			warnOnce(path, untrusted.Error())
 			return path, untrusted

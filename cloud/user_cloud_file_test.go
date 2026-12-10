@@ -43,7 +43,7 @@ func useManagedSources(t testing.TB, paths ...string) {
 	orig := managedProbe
 	t.Cleanup(func() { managedProbe = orig })
 	managedProbe.Sources = func() ([]string, error) { return paths, nil }
-	managedProbe.Check = func(string) error { return nil }
+	managedProbe.RequireSystemControlled = func(string) error { return nil }
 }
 
 func writeUserCloudFile(t testing.TB, path, content string) {
@@ -464,7 +464,7 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 				useManagedSources(t, shared)
 			}
 			if tc.untrusted {
-				managedProbe.Check = func(path string) error {
+				managedProbe.RequireSystemControlled = func(path string) error {
 					return fmt.Errorf("%w: %s lets its group write it", systemtrust.ErrNotSystemControlled, path)
 				}
 			}

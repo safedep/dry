@@ -97,3 +97,51 @@ func TestRequireManagedFileRefusesAJunction(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotSystemControlled)
 	assert.ErrorContains(t, err, "is a link or a junction")
 }
+
+// lockedFolderSDDL is the descriptor that an installer gives to
+// %ProgramData%\safedep. Administrators own it, SYSTEM and Administrators
+// have full control, Users read, and P stops the inheritance from
+// %ProgramData%.
+const lockedFolderSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+
+// The folder above the folder of the file is %ProgramData%, where every
+// user can create an entry. A tree that an installer locks must pass, or no
+// Windows machine is managed. The same tree must fail when every user can
+// create a file in the folder of the managed file, or a user can plant it.
+// The test sets Administrators as the owner, which needs an elevated
+// process. The Windows runner of the CI runs elevated.
+func TestRequireManagedFileOnALockedTreeUnderProgramData(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("the test sets Administrators as the owner of a file, which needs an elevated process")
+	}
+	programData := filepath.Join(t.TempDir(), "ProgramData")
+	dir := filepath.Join(programData, "safedep")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	file := filepath.Join(dir, "cloud.yml")
+	require.NoError(t, os.WriteFile(file, []byte("version: 1\n"), 0o644))
+	applySDDL(t, file, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)")
+	applySDDL(t, dir, lockedFolderSDDL)
+	// The owner of the real %ProgramData% is SYSTEM. A process needs
+	// SeRestorePrivilege to set SYSTEM, so the test uses Administrators.
+	applySDDL(t, programData, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)")
+
+	require.NoError(t, RequireManagedFile(file))
+
+	applySDDL(t, dir, lockedFolderSDDL+"(A;CI;0x116;;;BU)")
+	err := RequireManagedFile(file)
+	assert.ErrorIs(t, err, ErrNotSystemControlled)
+	assert.ErrorContains(t, err, `safedep lets BUILTIN\Users change or delete it`)
+}
+
+func applySDDL(t *testing.T, path, sddl string) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	require.NoError(t, err)
+	owner, _, err := sd.Owner()
+	require.NoError(t, err)
+	dacl, _, err := sd.DACL()
+	require.NoError(t, err)
+	require.NoError(t, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		owner, nil, dacl, nil))
+}

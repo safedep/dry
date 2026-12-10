@@ -334,6 +334,8 @@ func giveToAnotherAccount(t *testing.T, path string) {
 		require.NoError(t, os.Lchown(path, 65534, 65534))
 		return
 	}
+	orig := isSystemOwner
+	t.Cleanup(func() { isSystemOwner = orig })
 	isSystemOwner = func(u uint32) bool { return u == 0 }
 }
 

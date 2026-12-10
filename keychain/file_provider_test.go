@@ -403,3 +403,37 @@ func TestFileProviderRefusesANullSecret(t *testing.T) {
 		})
 	}
 }
+
+// A hand edit or a cut write can leave a credential file that does not
+// decode. The person must learn which file to fix, and the error must not
+// show the content, because the file holds the API key and a tool prints
+// the error to logs.
+func TestFileProviderNamesACredentialFileThatDoesNotParse(t *testing.T) {
+	const secret = "sk-pasted-secret-1234"
+	cases := []struct {
+		name     string
+		content  string
+		wantText string
+	}{
+		{name: "a cut write", content: `{"version":1,"secrets":{"default/api_key":{"value":"` + secret, wantText: "is not valid JSON at byte"},
+		{name: "a key pasted as the file", content: secret, wantText: "is not valid JSON at byte 1"},
+		{name: "a value of the wrong type", content: `{"version":1,"secrets":{"` + secret + `":{"value":["` + secret + `"]}}}`, wantText: "has the wrong type"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := newTestFileProvider(t)
+			require.NoError(t, os.MkdirAll(filepath.Dir(fp.filePath), 0o700))
+			require.NoError(t, os.WriteFile(fp.filePath, []byte(tc.content), 0o600))
+
+			_, err := fp.get(context.Background(), "default/api_key")
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrNotFound)
+			assert.ErrorContains(t, err, "keychain: failed to parse credential file "+fp.filePath)
+			assert.ErrorContains(t, err, tc.wantText)
+			assert.ErrorContains(t, err, "Remove the file, then log in again")
+			assert.NotContains(t, err.Error(), secret)
+			assert.NotContains(t, err.Error(), "invalid character", "the error quotes a character of the file")
+		})
+	}
+}

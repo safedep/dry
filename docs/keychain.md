@@ -50,9 +50,11 @@ An absolute `XDG_STATE_HOME` wins on every platform. A relative value is ignored
 
 A file that does not parse, or that holds a null secret such as
 `{"version":1,"secrets":{"default/api_key":null}}`, is an error for `Get`, `Set` and `Delete`. The
-error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. For a
-null secret, the error names the file and the key, and tells the user to remove the entry or the
-file and log in again. The provider does not change the file.
+error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. The error
+names the file. For a file that does not parse, it gives the byte of the fault and tells the user
+to remove the file and log in again. It never quotes the content, because the file holds the API
+key. For a null secret, the error also names the key, and tells the user to remove the entry or
+the file and log in again. The provider does not change the file.
 
 Earlier releases used `$XDG_CONFIG_HOME/<AppName>/creds.json`, default
 `~/.config/<AppName>/creds.json`, on Linux and `~/Library/Application Support/<AppName>/creds.json`

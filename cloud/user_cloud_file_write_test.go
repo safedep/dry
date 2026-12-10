@@ -98,6 +98,16 @@ func TestWriteUserCloudFile(t *testing.T) {
 			wantInvalid: true,
 		},
 		{
+			// A second anchor of the same name would take the alias of the
+			// replaced node. The edit would change copy to keep, and the
+			// tools would still read the new tenant.
+			name:        "a file with a second anchor of the name of the tenant anchor stays",
+			existing:    "other: &t keep\ncloud:\n  tenant: &t old.safedep.io\ncopy: *t\n",
+			storage:     KeyStorageFile,
+			wantInvalid: true,
+			wantErrText: "cannot replace the value of tenant, because it has a YAML anchor",
+		},
+		{
 			// The decoder of the tools drops every field of the file when a
 			// key such as 00 is in it, so the tools would read keychain.
 			name:        "a file that the decoder of the tools misreads stays",
@@ -123,14 +133,14 @@ func TestWriteUserCloudFile(t *testing.T) {
 			wantErrText: "is larger than",
 		},
 		{
-			// The edit drops the anchor, so the decoder of the tools fails
-			// on the alias of the new content. Its message quotes the lines
-			// around the alias.
+			// The edit would drop the anchor and break the alias. The
+			// message of a YAML parser quotes the lines around an alias, so
+			// the refusal must give fixed text only.
 			name:        "a file whose alias the edit breaks stays and the error quotes no line of it",
 			existing:    "cloud:\n  tenant: &t old.safedep.io\napi_key: sk-pasted-key-1234\nnote: *t\n",
 			storage:     KeyStorageFile,
 			wantInvalid: true,
-			wantErrText: "line 5, column 8",
+			wantErrText: "because it has a YAML anchor",
 			marker:      "sk-pasted-key-1234",
 		},
 	}

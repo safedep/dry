@@ -39,8 +39,9 @@ const userCloudFileHeader = "The SafeDep CLI writes this file. Do not edit it."
 // it, so a link cannot make a process with more rights change the target.
 //
 // It does not replace a file that ReadUserCloudFile refuses, a file with
-// more than one YAML document, or a file whose edit the tools would not
-// read. A guess at the content can hide the credential that the user saved.
+// more than one YAML document, a file where the edit would replace a value
+// that has a YAML anchor, or a file whose edit the tools would not read. A
+// guess at the content can hide the credential that the user saved.
 // After the edit, it decodes the new content as ReadUserCloudFile does, and
 // it refuses to write unless the result gives tenant and storage back. Such
 // an error wraps ErrInvalidUserCloudFile, names the file and never quotes
@@ -160,7 +161,9 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 	}
 	root := doc.Content[0]
 	if mappingValue(root, "version") == nil {
-		setScalar(root, "version", "!!int", "1")
+		if err := setScalar(root, "version", "!!int", "1"); err != nil {
+			return nil, err
+		}
 	}
 	cloudNode := mappingValue(root, "cloud")
 	if cloudNode == nil {
@@ -171,8 +174,12 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 	if cloudNode.Kind != yamlv3.MappingNode {
 		return nil, errors.New("cloud is not a YAML mapping")
 	}
-	setScalar(cloudNode, "tenant", "!!str", tenant)
-	setScalar(cloudNode, "key_storage", "!!str", string(storage))
+	if err := setScalar(cloudNode, "tenant", "!!str", tenant); err != nil {
+		return nil, err
+	}
+	if err := setScalar(cloudNode, "key_storage", "!!str", string(storage)); err != nil {
+		return nil, err
+	}
 
 	var buf bytes.Buffer
 	enc := yamlv3.NewEncoder(&buf)
@@ -233,12 +240,20 @@ func mappingKey(m *yamlv3.Node, key string) *yamlv3.Node {
 	return nil
 }
 
-func setScalar(m *yamlv3.Node, key, tag, value string) {
+// setScalar sets the value of key in m. It refuses to replace a node with an
+// anchor. The new node has no anchor, so an alias of the old node would
+// resolve to another anchor of the same name. Another key would then change
+// its value with no error.
+func setScalar(m *yamlv3.Node, key, tag, value string) error {
 	if v := mappingValue(m, key); v != nil {
+		if v.Anchor != "" {
+			return fmt.Errorf("the edit cannot replace the value of %s, because it has a YAML anchor", key)
+		}
 		*v = yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: tag, Value: value, HeadComment: v.HeadComment, LineComment: v.LineComment}
-		return
+		return nil
 	}
 	m.Content = append(m.Content,
 		&yamlv3.Node{Kind: yamlv3.ScalarNode, Value: key},
 		&yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: tag, Value: value})
+	return nil
 }

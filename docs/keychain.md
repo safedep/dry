@@ -277,9 +277,12 @@ if err := cloud.WriteUserCloudFile("acme.safedep.io", cloud.KeyStorageFile); err
   reason.
 - It does not replace a file that `ReadUserCloudFile` refuses, a file with more than one YAML
   document, or a file that is not a YAML mapping.
+- It does not replace a file where `cloud.tenant` or `cloud.key_storage` has a YAML anchor. The new
+  value has no anchor, so an alias of the old value would name no anchor, or another anchor of the
+  same name. Another key would then change its value.
 - After the edit, it decodes the new content with the decoder of `ReadUserCloudFile`. It does not
-  write when the result does not give back the tenant and the key storage. An alias that loses its
-  anchor, or a key such as `00` that makes the decoder drop every field, causes this.
+  write when the result does not give back the tenant and the key storage. A key such as `00`
+  that makes the decoder drop every field causes this.
 - Each refusal is an error that wraps `ErrInvalidUserCloudFile`, names the file and keeps the file
   as it is. The error gives a line and a column at most, and never quotes the content of the file.
 - It replaces the file in one step (`safefile.WriteFile`) with the mode `0600`, and creates the

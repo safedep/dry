@@ -236,8 +236,45 @@ read the key when they open the keychain:
 - `cloud.ReadKeyStorage()` returns the value for a status report, with the rule of a managed
   endpoint. `cloud.ReadUserCloudFile()` returns the path, `cloud.tenant` and `cloud.key_storage`
   of the user cloud file, with the same errors, and reads the file also on a managed endpoint.
-  `cloud.UserCloudFilePath()` returns the path. dry does not write the file. The CLI owns its
-  other keys.
+  `cloud.UserCloudFilePath()` returns the path. The CLI owns the other keys of the file.
+
+### Write the user cloud file
+
+`cloud.WriteUserCloudFile(tenant, storage)` is the one writer of the user cloud file. The SafeDep
+CLI calls it after a sign-in, with the key storage that the sign-in used:
+
+```go
+// The caller checks the mode first. The writer does not.
+st, err := managed.Detect()
+if err != nil {
+	return err
+}
+if st.Mode == managed.ModeManaged {
+	return fmt.Errorf("IT manages SafeDep on this machine through %s", st.Source)
+}
+if err := cloud.WriteUserCloudFile("acme.safedep.io", cloud.KeyStorageFile); err != nil {
+	return err
+}
+```
+
+- It sets `cloud.tenant` and `cloud.key_storage`. It keeps every other key, the comments and
+  `version`. A new file gets `version: 1` and a header comment.
+- It reads the file as `ReadUserCloudFile` does: the same size limit, no file that is not a
+  regular file, and it follows a symlink. A write through a symlink changes the target and keeps
+  the link.
+- It does not replace a file that `ReadUserCloudFile` refuses, a file with more than one YAML
+  document, or a file that is not a YAML mapping.
+- After the edit, it decodes the new content with the decoder of `ReadUserCloudFile`. It does not
+  write when the result does not give back the tenant and the key storage. An alias that loses its
+  anchor, or a key such as `00` that makes the decoder drop every field, causes this.
+- Each refusal is an error that wraps `ErrInvalidUserCloudFile`, names the file and keeps the file
+  as it is. The error gives a line and a column at most, and never quotes the content of the file.
+- It replaces the file in one step (`safefile.WriteFile`) with the mode `0600`, and creates the
+  folder with the mode `0700`.
+- It does not check the mode of the machine. On a managed endpoint the shared managed file
+  decides, so a caller on a managed endpoint must not call it. See [cloud-managed.md](cloud-managed.md).
+- A tenant that is empty or has white space at the start or the end, and a key storage other than
+  `keychain` or `file`, are errors. The writer then writes nothing.
 
 ### API key metadata
 

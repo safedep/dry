@@ -1,0 +1,207 @@
+package cloud
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	yamlv3 "go.yaml.in/yaml/v3"
+
+	"github.com/safedep/dry/safefile"
+)
+
+// userCloudFileHeader is the comment at the start of a new user cloud file.
+const userCloudFileHeader = "The SafeDep CLI writes this file. Do not edit it."
+
+// WriteUserCloudFile sets cloud.tenant and cloud.key_storage in the user
+// cloud file, so that every SafeDep tool finds the tenant and the
+// credential. storage is where the sign-in saved the credential. It is the
+// one writer of the file.
+//
+// The write keeps every other key, every comment and the version of the
+// file, because setup records more keys there. A new file gets version 1.
+// The write replaces the file in one step and gives it the mode 0600. It
+// follows a symlink at the path, as ReadUserCloudFile does, so the write
+// changes the file that the tools read.
+//
+// It does not replace a file that ReadUserCloudFile refuses, a file with
+// more than one YAML document, or a file whose edit the tools would not
+// read. A guess at the content can hide the credential that the user saved.
+// After the edit, it decodes the new content as ReadUserCloudFile does, and
+// it refuses to write unless the result gives tenant and storage back. Such
+// an error wraps ErrInvalidUserCloudFile, names the file and never quotes
+// its content, because a person can paste an API key into the file.
+//
+// It does not check the mode of the machine. On a managed endpoint the
+// shared managed file decides, and a user cloud file must not link the
+// machine. A caller must check managed.Detect first and must not call this
+// function on a managed endpoint.
+func WriteUserCloudFile(tenant string, storage KeyStorage) error {
+	if strings.TrimSpace(tenant) == "" {
+		return errors.New("cloud: no tenant for the user cloud file")
+	}
+	if tenant != strings.TrimSpace(tenant) {
+		return errors.New("cloud: the tenant for the user cloud file has white space at the start or the end")
+	}
+	if storage != KeyStorageKeychain && storage != KeyStorageFile {
+		return fmt.Errorf("cloud: unknown key storage %q", storage)
+	}
+
+	path, err := UserCloudFilePath()
+	if err != nil {
+		return err
+	}
+	path = userCloudFileTarget(path)
+
+	existing, err := readUserCloudFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if _, err := decodeUserCloudFile(path, existing); err != nil {
+			return err
+		}
+	}
+
+	data, err := editUserCloudFile(existing, tenant, storage)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidUserCloudFile, path, err)
+	}
+	if err := checkUserCloudFileEdit(path, data, tenant, storage); err != nil {
+		return err
+	}
+
+	if _, err := safefile.MkdirPrivate(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("cloud: failed to create the folder of %s: %w", path, err)
+	}
+	if err := safefile.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("cloud: failed to write %s: %w", path, err)
+	}
+	return nil
+}
+
+// userCloudFileTarget returns the file that a write of path replaces. A
+// rename over a symlink replaces the link, so the write resolves the link
+// first. When the file does not exist, it resolves the folder, because
+// safefile.MkdirPrivate refuses a folder that is a link.
+func userCloudFileTarget(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
+}
+
+// checkUserCloudFileEdit returns an error unless the tools read tenant and
+// storage from data. The edit is valid YAML for the encoder of the edit, but
+// an alias can lose its anchor, and the decoder of the tools drops every
+// field of a file with a key such as 00. The tools would then miss the
+// credential.
+func checkUserCloudFileEdit(path string, data []byte, tenant string, storage KeyStorage) error {
+	if len(data) > maxUserCloudFileSize {
+		return fmt.Errorf("%w: the edit of %s is larger than %d bytes", ErrInvalidUserCloudFile, path, maxUserCloudFileSize)
+	}
+	got, err := decodeUserCloudFile("the edit of "+path, data)
+	if err != nil {
+		return err
+	}
+	if got.Tenant != tenant || got.KeyStorage != storage {
+		return fmt.Errorf("%w: the SafeDep tools do not read the new tenant and key storage from the edit of %s",
+			ErrInvalidUserCloudFile, path)
+	}
+	return nil
+}
+
+// yamlLine matches the line that the YAML library of the edit puts at the
+// start of a syntax error.
+var yamlLine = regexp.MustCompile(`^yaml: line (\d+):`)
+
+// editFault returns the error of a file that the edit cannot parse. It
+// gives the line when the YAML library names one, and drops the rest of
+// its text. That text can name an anchor or a tag of the file, and a person
+// can paste an API key into the file.
+func editFault(err error) error {
+	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+		return fmt.Errorf("the edit cannot parse the file at line %s", m[1])
+	}
+	return errors.New("the edit cannot parse the file")
+}
+
+// editUserCloudFile returns the YAML document with cloud.tenant and
+// cloud.key_storage set. An empty document becomes a new file with
+// version 1. Every other key and comment stays. A file with a second
+// document is an error, because the edit keeps only the first.
+func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]byte, error) {
+	var doc yamlv3.Node
+	dec := yamlv3.NewDecoder(bytes.NewReader(existing))
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return nil, editFault(err)
+	}
+	var next yamlv3.Node
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, editFault(err)
+		}
+		return nil, errors.New("the file has more than one YAML document")
+	}
+	if doc.Kind == 0 {
+		doc = yamlv3.Node{
+			Kind:        yamlv3.DocumentNode,
+			HeadComment: userCloudFileHeader,
+			Content:     []*yamlv3.Node{{Kind: yamlv3.MappingNode}},
+		}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yamlv3.MappingNode {
+		return nil, errors.New("the file is not a YAML mapping")
+	}
+	root := doc.Content[0]
+	if mappingValue(root, "version") == nil {
+		setScalar(root, "version", "!!int", "1")
+	}
+	cloudNode := mappingValue(root, "cloud")
+	if cloudNode == nil {
+		cloudNode = &yamlv3.Node{Kind: yamlv3.MappingNode}
+		root.Content = append(root.Content, &yamlv3.Node{Kind: yamlv3.ScalarNode, Value: "cloud"}, cloudNode)
+	}
+	if cloudNode.Kind != yamlv3.MappingNode {
+		return nil, errors.New("cloud is not a YAML mapping")
+	}
+	setScalar(cloudNode, "tenant", "!!str", tenant)
+	setScalar(cloudNode, "key_storage", "!!str", string(storage))
+
+	var buf bytes.Buffer
+	enc := yamlv3.NewEncoder(&buf)
+	enc.SetIndent(2)
+	// The tree holds the content of the file, so the error of the encoder
+	// can quote it. The fixed text keeps that content out of the error.
+	if err := errors.Join(enc.Encode(&doc), enc.Close()); err != nil {
+		return nil, errors.New("the edit cannot encode the file")
+	}
+	return buf.Bytes(), nil
+}
+
+func mappingValue(m *yamlv3.Node, key string) *yamlv3.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func setScalar(m *yamlv3.Node, key, tag, value string) {
+	if v := mappingValue(m, key); v != nil {
+		*v = yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: tag, Value: value, HeadComment: v.HeadComment, LineComment: v.LineComment}
+		return
+	}
+	m.Content = append(m.Content,
+		&yamlv3.Node{Kind: yamlv3.ScalarNode, Value: key},
+		&yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: tag, Value: value})
+}

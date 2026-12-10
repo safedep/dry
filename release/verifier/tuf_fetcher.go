@@ -8,8 +8,38 @@ import (
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/util"
+	"github.com/sigstore/sigstore/pkg/httpretry"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
+
+// tufRetry bounds the retry of each TUF download. It is a variable so that
+// a test can make the waits short.
+var tufRetry = struct {
+	maxRetries       int
+	waitMin, waitMax time.Duration
+}{maxRetries: 3, waitMin: time.Second, waitMax: 8 * time.Second}
+
+// newContextFetcher returns a contextFetcher that tries a download again
+// after a transient failure: a network error, a 429 or a 5xx other than 501.
+// A TUF mirror can fail for a moment, and one failed file stops the fetch of
+// the trusted root. The fetcher of sigstore-go retries with the same policy.
+//
+// It tries at most tufRetry.maxRetries more times, with an exponential
+// backoff, and stops the wait at once when ctx ends. It does not try again
+// after another 4xx, after an error of ctx or of TLS, or after a body that
+// TUF then refuses. It does not change client.
+func newContextFetcher(ctx context.Context, client *http.Client) contextFetcher {
+	retrying := *client
+	retrying.Transport = &httpretry.Transport{
+		Base:       client.Transport,
+		MaxRetries: tufRetry.maxRetries,
+		WaitMin:    tufRetry.waitMin,
+		WaitMax:    tufRetry.waitMax,
+		CheckRetry: httpretry.DefaultRetryPolicy,
+		Backoff:    httpretry.DefaultBackoff,
+	}
+	return contextFetcher{ctx: ctx, client: &retrying}
+}
 
 // contextFetcher downloads the TUF metadata and targets with the context of
 // the caller. The default fetcher of go-tuf builds each request with no

@@ -38,8 +38,13 @@ archive, err := v.VerifyArtifact(ctx, m, "pmg", m.Tools["pmg"].Version, "linux/a
   calls `FetchTrustedRootContext(ctx, cacheDir, client)`. Each TUF download uses `ctx`, and the
   error of a fetch that `ctx` stops wraps `context.DeadlineExceeded` or `context.Canceled`. A nil
   `client` is `http.DefaultClient`. It does not change `http.DefaultClient`. The download reads at
-  most the length that TUF names for the file and refuses a longer body. It does not try again
-  after a failure.
+  most the length that TUF names for the file and refuses a longer body.
+- `FetchTrustedRootContext` tries a TUF download again after a transient failure: a network
+  error, a 429 or a 5xx other than 501. It tries at most 3 more times, with an exponential backoff
+  from 1 second to 8 seconds, or the `Retry-After` of the server up to 8 seconds. The wait ends at
+  once when `ctx` ends. Another 4xx, an error of `ctx` or of TLS, and a file that TUF refuses do
+  not try again. The retry uses `httpretry` of `sigstore/sigstore`, which the default fetcher of
+  sigstore-go also uses. It wraps the transport of `client` in a copy and does not change `client`.
 - The verifier matches each field of the signing certificate exactly: the Subject Alternative Name,
   the issuer, the Source Repository Identifier, the Source Repository Ref and the Source Repository
   Digest. It uses no regular expression.

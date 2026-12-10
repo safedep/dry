@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,4 +76,113 @@ func TestContextFetcherDownloadFile(t *testing.T) {
 			assert.Equal(t, tc.want, string(got))
 		})
 	}
+}
+
+// shortRetryWaits makes the waits between the tries of a download short, so
+// that a test of the retry does not wait for seconds.
+func shortRetryWaits(t *testing.T, waitMin, waitMax time.Duration) {
+	t.Helper()
+	orig := tufRetry
+	t.Cleanup(func() { tufRetry = orig })
+	tufRetry.waitMin, tufRetry.waitMax = waitMin, waitMax
+}
+
+// A TUF mirror can fail for a moment. One failed file stops the fetch of the
+// trusted root, and with it the install or the update of a tool. A
+// transient failure tries again a few times. A failure that a new try cannot
+// fix, such as a 404 that ends the root update of TUF, does not.
+func TestContextFetcherRetriesATransientFailure(t *testing.T) {
+	cases := []struct {
+		name     string
+		failures []int // the status of each failed try before the server serves; 0 closes the connection
+		always   int   // a status that the server sends on every try
+		want     string
+		wantErr  error
+		wantHits int32
+	}{
+		{name: "two 503 then the file", failures: []int{503, 503}, want: "root", wantHits: 3},
+		{name: "a 429 then the file", failures: []int{429}, want: "root", wantHits: 2},
+		{name: "a closed connection then the file", failures: []int{0, 0}, want: "root", wantHits: 3},
+		{name: "a 500 on every try stops after the last retry", always: 500, wantErr: &metadata.ErrDownloadHTTP{}, wantHits: int32(tufRetry.maxRetries) + 1},
+		{name: "a 404 does not try again", always: 404, wantErr: &metadata.ErrDownloadHTTP{}, wantHits: 1},
+		{name: "a 403 does not try again", always: 403, wantErr: &metadata.ErrDownloadHTTP{}, wantHits: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shortRetryWaits(t, time.Millisecond, 5*time.Millisecond)
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := int(hits.Add(1))
+				switch {
+				case tc.always != 0:
+					w.WriteHeader(tc.always)
+				case n <= len(tc.failures) && tc.failures[n-1] == 0:
+					conn, _, err := w.(http.Hijacker).Hijack()
+					require.NoError(t, err)
+					require.NoError(t, conn.Close())
+				case n <= len(tc.failures):
+					w.WriteHeader(tc.failures[n-1])
+				default:
+					_, _ = w.Write([]byte("root"))
+				}
+			}))
+			defer srv.Close()
+
+			f := newContextFetcher(context.Background(), srv.Client())
+			got, err := f.DownloadFile(srv.URL+"/2.root.json", 100, 0)
+
+			assert.Equal(t, tc.wantHits, hits.Load(), "the number of tries")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}
+
+// The wait between two tries must not outlast the deadline of the caller.
+// A tool that gives the fetch a few seconds must get an error in that time,
+// not after the whole backoff.
+func TestContextFetcherStopsTheRetryWaitAtTheDeadline(t *testing.T) {
+	shortRetryWaits(t, time.Minute, time.Minute)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	f := newContextFetcher(ctx, srv.Client())
+
+	start := time.Now()
+	got, err := f.DownloadFile(srv.URL+"/2.root.json", 100, 0)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Nil(t, got)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, int32(1), hits.Load(), "the deadline ends the wait before the second try")
+}
+
+// FetchTrustedRootContext must use the fetcher that tries again. A fetch
+// with the plain fetcher would stop at the first 503 of the TUF mirror.
+func TestFetchTrustedRootContextTriesAFailedFileAgain(t *testing.T) {
+	shortRetryWaits(t, time.Millisecond, 5*time.Millisecond)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	opts := tuf.DefaultOptions().WithCachePath(t.TempDir()).WithRepositoryBaseURL(srv.URL)
+
+	tr, err := fetchTrustedRootContext(context.Background(), opts, srv.Client())
+
+	assert.Nil(t, tr)
+	require.ErrorIs(t, err, &metadata.ErrDownloadHTTP{})
+	assert.Equal(t, int32(tufRetry.maxRetries)+1, hits.Load(), "the number of tries of the first file")
 }

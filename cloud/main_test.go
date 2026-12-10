@@ -5,11 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	gokeyring "github.com/zalando/go-keyring"
 )
 
 // TestMain points every user folder at a temporary folder. The keychain
 // resolver and store read the user cloud file, so a cloud.yml in the
 // config folder of the developer would change the result of a test.
+//
+// It also puts the OS keychain in memory. On macOS the security tool finds
+// no login keychain under the temporary HOME and waits for input, so a save
+// hangs until the test times out. On a desktop the tests would also write to
+// the keychain of the developer. The keychain package tests the real OS
+// keychain. On Linux with no D-Bus session bus, dry/keychain still finds no
+// keychain and uses the file.
 func TestMain(m *testing.M) {
 	os.Exit(runIsolated(m))
 }
@@ -41,5 +50,6 @@ func runIsolated(m *testing.M) int {
 	// A shared managed file on the machine of the developer would make
 	// ReadKeyStorage ignore the user cloud file.
 	managedProbe.Sources = func() ([]string, error) { return []string{filepath.Join(root, "managed", "cloud.yml")}, nil }
+	gokeyring.MockInit()
 	return m.Run()
 }

@@ -77,7 +77,8 @@ var managedProbe = managedpath.DefaultProbe()
 //   - macOS: ~/Library/Application Support/safedep/cloud.yml
 //   - Windows: %APPDATA%\safedep\cloud.yml
 //
-// The SafeDep CLI writes the file. Tools only read it.
+// The SafeDep CLI writes the file with WriteUserCloudFile. Other tools only
+// read it.
 func UserCloudFilePath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -148,9 +149,23 @@ func ReadUserCloudFile() (UserCloudFile, error) {
 		return UserCloudFile{}, err
 	}
 
+	f, err := decodeUserCloudFile(path, data)
+	if err != nil {
+		return UserCloudFile{}, err
+	}
+	f.Path = path
+	return f, nil
+}
+
+// decodeUserCloudFile returns the tenant and the key storage of the content
+// of a user cloud file. ReadUserCloudFile and WriteUserCloudFile both use
+// it, so that the writer checks its edit with the decoder of the tools.
+// name is the subject of the error, such as the path of the file. An error
+// wraps ErrInvalidUserCloudFile.
+func decodeUserCloudFile(name string, data []byte) (UserCloudFile, error) {
 	var f userCloudFileYAML
 	if err := yaml.Unmarshal(data, &f); err != nil {
-		return UserCloudFile{}, notValidYAML(path, err)
+		return UserCloudFile{}, notValidYAML(name, err)
 	}
 
 	var storage KeyStorage
@@ -161,24 +176,24 @@ func ReadUserCloudFile() (UserCloudFile, error) {
 		storage = KeyStorageFile
 	default:
 		return UserCloudFile{}, fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
-			ErrInvalidUserCloudFile, path, KeyStorageKeychain, KeyStorageFile)
+			ErrInvalidUserCloudFile, name, KeyStorageKeychain, KeyStorageFile)
 	}
-	return UserCloudFile{Path: path, Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage}, nil
+	return UserCloudFile{Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage}, nil
 }
 
-// notValidYAML returns the error of a file that does not decode. It gives
+// notValidYAML returns the error of content that does not decode. It gives
 // the line and the column of the fault and drops the text of the parser.
 // That text can quote a name or a line of the file, and a person can paste
 // an API key into the file. A tool prints this error to logs and to status.
-func notValidYAML(path string, err error) error {
+func notValidYAML(name string, err error) error {
 	var yerr yaml.Error
 	if errors.As(err, &yerr) {
 		if tok := yerr.GetToken(); tok != nil && tok.Position != nil {
 			return fmt.Errorf("%w: %s is not valid YAML at line %d, column %d",
-				ErrInvalidUserCloudFile, path, tok.Position.Line, tok.Position.Column)
+				ErrInvalidUserCloudFile, name, tok.Position.Line, tok.Position.Column)
 		}
 	}
-	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalidUserCloudFile, path)
+	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalidUserCloudFile, name)
 }
 
 // readUserCloudFile reads a regular file of at most maxUserCloudFileSize

@@ -115,7 +115,7 @@ func (f *fileProvider) readStore() (*fileStore, error) {
 
 	var store fileStore
 	if err := json.Unmarshal(data, &store); err != nil {
-		return nil, fmt.Errorf("keychain: failed to parse credential file: %w", err)
+		return nil, credentialFileFault(f.filePath, err)
 	}
 
 	if store.Secrets == nil {
@@ -123,15 +123,36 @@ func (f *fileProvider) readStore() (*fileStore, error) {
 	}
 
 	// A null entry has no value to return. A read that skips it would show a
-	// missing secret, and a tool would run with no key and no error.
-	for key, secret := range store.Secrets {
+	// missing secret, and a tool would run with no key and no error. The
+	// error does not name the key, because a person can paste an API key
+	// as a key of the file.
+	for _, secret := range store.Secrets {
 		if secret == nil {
-			return nil, fmt.Errorf("keychain: failed to parse credential file %s: the secret %q is null. Remove the entry or the file, then log in again",
-				f.filePath, key)
+			return nil, fmt.Errorf("keychain: failed to parse credential file %s: a secret is null. Remove the entry or the file, then log in again",
+				f.filePath)
 		}
 	}
 
 	return &store, nil
+}
+
+// credentialFileFault returns the error of a credential file that does not
+// decode. It names the file, the byte of the fault and the fix. It drops
+// the text of the JSON decoder, because that text can quote a character or
+// a key of the file, and the file holds the API key.
+func credentialFileFault(path string, err error) error {
+	const fix = "Remove the file, then log in again"
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return fmt.Errorf("keychain: failed to parse credential file %s: it is not valid JSON at byte %d. %s",
+			path, syntaxErr.Offset, fix)
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return fmt.Errorf("keychain: failed to parse credential file %s: the value at byte %d has the wrong type. %s",
+			path, typeErr.Offset, fix)
+	}
+	return fmt.Errorf("keychain: failed to parse credential file %s: it is not valid JSON. %s", path, fix)
 }
 
 func (f *fileProvider) writeStore(store *fileStore) error {

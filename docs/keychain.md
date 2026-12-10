@@ -50,9 +50,12 @@ An absolute `XDG_STATE_HOME` wins on every platform. A relative value is ignored
 
 A file that does not parse, or that holds a null secret such as
 `{"version":1,"secrets":{"default/api_key":null}}`, is an error for `Get`, `Set` and `Delete`. The
-error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. For a
-null secret, the error names the file and the key, and tells the user to remove the entry or the
-file and log in again. The provider does not change the file.
+error starts with `keychain: failed to parse credential file` and is not `ErrNotFound`. The error
+names the file. For a file that does not parse, it gives the byte of the fault and tells the user
+to remove the file and log in again. It never quotes the content, because the file holds the API
+key. For a null secret, the error tells the user to remove the entry or the file and log in again.
+It does not name the key, because a person can paste an API key as a key of the file. The provider
+does not change the file.
 
 Earlier releases used `$XDG_CONFIG_HOME/<AppName>/creds.json`, default
 `~/.config/<AppName>/creds.json`, on Linux and `~/Library/Application Support/<AppName>/creds.json`
@@ -236,8 +239,58 @@ read the key when they open the keychain:
 - `cloud.ReadKeyStorage()` returns the value for a status report, with the rule of a managed
   endpoint. `cloud.ReadUserCloudFile()` returns the path, `cloud.tenant` and `cloud.key_storage`
   of the user cloud file, with the same errors, and reads the file also on a managed endpoint.
-  `cloud.UserCloudFilePath()` returns the path. dry does not write the file. The CLI owns its
-  other keys.
+  `cloud.UserCloudFilePath()` returns the path. The CLI owns the other keys of the file.
+
+### Write the user cloud file
+
+`cloud.WriteUserCloudFile(tenant, storage)` is the one writer of the user cloud file. The SafeDep
+CLI calls it after a sign-in, with the key storage that the sign-in used:
+
+```go
+// The caller checks the mode first. The writer does not.
+st, err := managed.Detect()
+if err != nil {
+	return err
+}
+if st.Mode == managed.ModeManaged {
+	return fmt.Errorf("IT manages SafeDep on this machine through %s", st.Source)
+}
+if err := cloud.WriteUserCloudFile("acme.safedep.io", cloud.KeyStorageFile); err != nil {
+	return err
+}
+```
+
+- It sets `cloud.tenant` and `cloud.key_storage`. It keeps every other key, the comments and
+  `version`. A file with no key, such as a new file, an empty file or a file of comments, gets
+  `version: 1` and a header comment above its old comments.
+- A null document, such as a file that holds only `---`, and a `cloud` key with no value count as
+  empty mappings, as they do for the reader.
+- It encodes the file again and does not keep the format. Blank lines between keys, the
+  indentation (it writes 2 spaces), the style of a scalar, CRLF line ends (it writes LF), a byte
+  order mark and a `---` marker at the start can change or go away.
+- It reads the file as `ReadUserCloudFile` does: the same size limit, no file that is not a
+  regular file, and it follows a symlink.
+- It writes to the path of the user cloud file and never through a symlink. A link at the path
+  becomes a regular file, and the target of the link does not change. A process with more rights,
+  such as `sudo` with the `HOME` of the user, then cannot change a file that the link names.
+  A link in place of the folder `safedep` is an error of `safefile.MkdirPrivate`, for the same
+  reason.
+- It does not replace a file that `ReadUserCloudFile` refuses, a file with more than one YAML
+  document, or a file that is not a YAML mapping.
+- It does not replace a file where `cloud.tenant` or `cloud.key_storage` has a YAML anchor. The new
+  value has no anchor, so an alias of the old value would name no anchor, or another anchor of the
+  same name. Another key would then change its value.
+- After the edit, it decodes the new content with the decoder of `ReadUserCloudFile`. It does not
+  write when the result does not give back the tenant and the key storage. A key such as `00`
+  that makes the decoder drop every field causes this.
+- Each refusal is an error that wraps `ErrInvalidUserCloudFile`, names the file and keeps the file
+  as it is. The error gives a line and a column at most, and never quotes the content of the file.
+- It replaces the file in one step (`safefile.WriteFile`) with the mode `0600`, and creates the
+  folder with the mode `0700`.
+- It does not check the mode of the machine. On a managed endpoint the shared managed file
+  decides, so a caller on a managed endpoint must not call it. See [cloud-managed.md](cloud-managed.md).
+- A tenant that is empty or has white space at the start or the end, and a key storage other than
+  `keychain` or `file`, are errors. The writer then writes nothing.
 
 ### API key metadata
 

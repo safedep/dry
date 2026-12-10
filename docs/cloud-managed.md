@@ -46,6 +46,9 @@ case managed.ModeUnconfigured:
 - A user cloud file that is not valid is an error that wraps `cloud.ErrInvalidUserCloudFile`. The
   error names the file and never quotes its content. See [keychain.md](keychain.md) for the rules
   of the user cloud file.
+- `cloud.WriteUserCloudFile` writes the user cloud file and does not call `Detect`. A caller calls
+  `Detect` first and does not write on a managed endpoint or when `Detect` returns an error. See
+  [keychain.md](keychain.md#write-the-user-cloud-file).
 
 ## Managed sources
 

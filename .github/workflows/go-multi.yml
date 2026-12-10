@@ -51,6 +51,11 @@ jobs:
           ## keychains available out of the box.
           KEYCHAIN_ENABLE_E2E_TEST: ${{ runner.os != 'Linux' && 'true' || '' }}
 
+      ## The user cloud file has a path of its own on each OS. Its writer
+      ## replaces the file with a rename and sets the mode, and both differ by OS.
+      - name: Test cloud package
+        run: go test -v ./cloud/
+
       ## These caches replace files while other readers may still hold them.
       ## File sharing and rename semantics differ by OS.
       - name: Test cloud cache packages

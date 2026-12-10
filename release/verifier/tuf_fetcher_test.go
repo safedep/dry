@@ -173,6 +173,40 @@ func TestContextFetcherStopsTheRetryWaitAtTheDeadline(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load(), "the deadline ends the wait before the second try")
 }
 
+// A server can send the headers of a 503 and then stop the body. The retry
+// must not wait for that body, or it uses up the deadline of the caller and
+// the fetch fails with no second try.
+func TestContextFetcherRetriesA503WithAStalledBody(t *testing.T) {
+	shortRetryWaits(t, time.Millisecond, 5*time.Millisecond)
+	stop := make(chan struct{})
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) > 1 {
+			_, _ = w.Write([]byte("root"))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	f := newContextFetcher(ctx, srv.Client())
+
+	got, err := f.DownloadFile(srv.URL+"/2.root.json", 100, 0)
+
+	require.NoError(t, err)
+	assert.Equal(t, "root", string(got))
+	assert.Equal(t, int32(2), hits.Load(), "the number of tries")
+}
+
 // FetchTrustedRootContext must use the fetcher that tries again. A fetch
 // with the plain fetcher would stop at the first 503 of the TUF mirror.
 func TestFetchTrustedRootContextTriesAFailedFileAgain(t *testing.T) {

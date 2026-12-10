@@ -32,8 +32,12 @@ var tufRetry = struct {
 // refuses. It does not change client.
 func newContextFetcher(ctx context.Context, client *http.Client) contextFetcher {
 	retrying := *client
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
 	retrying.Transport = &httpretry.Transport{
-		Base:       client.Transport,
+		Base:       skipRetriedBody{base: base},
 		MaxRetries: tufRetry.maxRetries,
 		WaitMin:    tufRetry.waitMin,
 		WaitMax:    tufRetry.waitMax,
@@ -41,6 +45,33 @@ func newContextFetcher(ctx context.Context, client *http.Client) contextFetcher 
 		Backoff:    httpretry.DefaultBackoff,
 	}
 	return contextFetcher{ctx: ctx, client: &retrying}
+}
+
+// skipRetriedBody gives an empty body to each response that the retry
+// policy tries again. httpretry reads up to 2 MiB of such a body before the
+// next try, with no time limit. A server that sends the headers of a 503 and
+// then stops the body would hold the fetch until ctx ends, and no retry
+// would happen. DownloadFile never reads the body of a status other than
+// 200, so only the reuse of the connection is lost.
+type skipRetriedBody struct {
+	base http.RoundTripper
+}
+
+func (s skipRetriedBody) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := s.base.RoundTrip(req)
+	if err == nil && httpretry.DefaultRetryPolicy(req, res, nil) {
+		res.Body = emptyBody{Closer: res.Body}
+	}
+	return res, err
+}
+
+// emptyBody reads nothing and closes the body that it replaces.
+type emptyBody struct {
+	io.Closer
+}
+
+func (emptyBody) Read([]byte) (int, error) {
+	return 0, io.EOF
 }
 
 // contextFetcher downloads the TUF metadata and targets with the context of

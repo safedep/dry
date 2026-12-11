@@ -62,6 +62,9 @@ func Marshal(d Document) ([]byte, error) {
 		return nil, fmt.Errorf("cloud/managed: encode cloud.yml: %w", err)
 	}
 	out := buf.Bytes()
+	if len(out) > maxFileSize {
+		return nil, fmt.Errorf("%w: cloud.yml is larger than %d bytes, which Load does not read", ErrInvalidConfig, maxFileSize)
+	}
 	if _, err := parse("cloud.yml", out, scopeManaged, true); err != nil {
 		return nil, err
 	}

@@ -52,6 +52,7 @@ func TestMarshalRefusesADocumentThatIsNotStrictlyValid(t *testing.T) {
 		{name: "a stale time out of range", doc: Document{Cloud: Cloud{Tenant: tenant.Tenant, StaleAfter: "100d"}}, want: "cloud.stale_after"},
 		{name: "a lock with an effect on another path", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "a.b", Effect: LockEffectTrust}}}, want: "only on core.package_rules"},
 		{name: "an unknown lock effect", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "core.package_rules", Effect: "BLOCK"}}}, want: "lock[0].effect must be TRUST"},
+		{name: "a file larger than Load reads", doc: Document{Cloud: tenant, Network: Network{CAFile: "/" + strings.Repeat("a", maxFileSize)}}, want: "larger than"},
 		{name: "a proxy with a path, which only the schema refuses", doc: Document{Cloud: tenant, Network: Network{Proxy: "http://proxy:3128/Zq9Secret"}}, want: "does not match its schema at network.proxy"},
 	}
 	for _, tc := range tests {
@@ -77,10 +78,27 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, allow_loosen: true}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, effect: BLOCK}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nuse_cases: {Packages: {enabled: true}}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 91d}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 2161h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 0h}\n",
+		"version: 1\nmin_cli_version: 1.8.0-01\ncloud: {tenant: a.b.safedep.io}\n",
+		"version: 1\nmin_cli_version: 1.8.0-rc.01\ncloud: {tenant: a.b.safedep.io}\n",
 	} {
 		assert.Error(t, validateSchema([]byte(doc)), doc)
 		_, err := parse("cloud.yml", []byte(doc), scopeManaged, true)
 		assert.Error(t, err, doc)
+	}
+	for _, doc := range []string{
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 2160h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1d}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 90d}\n",
+		"version: 1\nmin_cli_version: 1.8.0-0\ncloud: {tenant: a.b.safedep.io}\n",
+		"version: 1\nmin_cli_version: 1.8.0-rc.10.0a\ncloud: {tenant: a.b.safedep.io}\n",
+	} {
+		assert.NoError(t, validateSchema([]byte(doc)), doc)
+		_, err := parse("cloud.yml", []byte(doc), scopeManaged, true)
+		assert.NoError(t, err, doc)
 	}
 	assert.NoError(t, validateSchema([]byte("version: 1\ncloud: {enabled: false}\n")), "a file with the cloud link off needs no tenant")
 }
@@ -205,6 +223,8 @@ func FuzzParsePlist(f *testing.F) {
 	}
 	f.Add([]byte(`{ version = 1; }`))
 	f.Add([]byte("bplist00"))
+	f.Add(plistBomb())
+	f.Add(binaryPlist([][]byte{{0xD2, 1, 1, 2, 2}, plistString("version"), {0x10, 0x01}}))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, err := parse("/Library/Managed Preferences/io.safedep.cloud.plist", data, scopeManaged, false)
 		if err != nil && bytes.Contains(data, []byte(secret)) {

@@ -12,6 +12,7 @@ import (
 	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/toolcontract"
 )
@@ -185,19 +186,17 @@ func loadManaged(source string) Snapshot {
 // issues and the unknown keys. A file that it cannot read is one issue, and
 // it never changes the mode or the tenant.
 func loadUser() Snapshot {
-	f, err := cloud.ReadUserCloudFile()
+	f, err := usercloud.Read()
 	if err != nil {
 		path, _ := cloud.UserCloudFilePath()
 		return Snapshot{Mode: LoadedInvalidConfig, Source: path, Err: fmt.Errorf("%w: %w", ErrInvalidConfig, err)}
 	}
-	if f.Path == "" {
+	if f.Path == "" || f.Data == nil {
 		return Snapshot{Mode: LoadedUnconfigured}
 	}
 	s := Snapshot{Mode: LoadedUser, Source: f.Path}
-	c, err := readDocument(f.Path, scopeUser)
+	c, err := checkDocument(f.Path, f.Data, scopeUser)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return Snapshot{Mode: LoadedUnconfigured}
 	case err != nil:
 		detail := "the reader of version 1 cannot read the file, so only the tenant, the key storage and the endpoint id apply: " + err.Error()
 		warnOnce(f.Path, detail)
@@ -207,7 +206,7 @@ func loadUser() Snapshot {
 		s.Document, s.Issues, s.UnknownKeys = c.doc, c.issues, c.unknown
 	}
 	s.Document.Cloud.Tenant = f.Tenant
-	s.Document.Cloud.KeyStorage = string(f.KeyStorage)
+	s.Document.Cloud.KeyStorage = f.KeyStorage
 	s.Document.Cloud.EndpointID = ""
 	if f.EndpointID != "" {
 		if endpointidentity.ValidateEndpointID(f.EndpointID) == nil {
@@ -234,6 +233,12 @@ func readDocument(path string, sc scope) (*checker, error) {
 		e := &ConfigError{Source: path, Reason: "cannot be read"}
 		return nil, fmt.Errorf("%w: %w", e, err)
 	}
+	return checkDocument(path, data, sc)
+}
+
+// checkDocument checks the content of the file at path and warns once of
+// each unknown key and each issue.
+func checkDocument(path string, data []byte, sc scope) (*checker, error) {
 	c, err := parse(path, data, sc, false)
 	if err != nil {
 		return nil, err

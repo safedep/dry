@@ -450,6 +450,7 @@ func (c *checker) locks(v *node, path string) error {
 			return &fault{line: item.line, key: p, reason: "is not a map with a path"}
 		}
 		var l Lock
+		unknown := false
 		err := c.each(item, p, func(k, kp string, fv *node, fl int) error {
 			var err error
 			switch k {
@@ -463,6 +464,7 @@ func (c *checker) locks(v *node, path string) error {
 			case "effect":
 				l.Effect, err = c.lockEffect(fv, kp)
 			default:
+				unknown = true
 				err = c.unknownKey(k, kp, fl)
 			}
 			return err
@@ -475,6 +477,11 @@ func (c *checker) locks(v *node, path string) error {
 		}
 		if l.Effect != "" && l.Path != packageRulesPath {
 			return &fault{line: item.line, key: p + ".effect", reason: "is allowed only on " + packageRulesPath}
+		}
+		// A key that this version does not know can narrow the effect, so
+		// the entry locks the whole path.
+		if unknown {
+			l.Effect = ""
 		}
 		c.doc.Lock = append(c.doc.Lock, l)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/log"
 )
 
@@ -179,25 +180,39 @@ func ReadUserEndpointID() (string, error) {
 // file that does not decode, the line and the column. It never quotes the
 // content of the file, because a person can paste an API key into it.
 func ReadUserCloudFile() (UserCloudFile, error) {
+	f, _, err := readUserCloudFileContent()
+	return f, err
+}
+
+func init() {
+	usercloud.Read = func() (usercloud.File, error) {
+		f, data, err := readUserCloudFileContent()
+		return usercloud.File{Path: f.Path, Tenant: f.Tenant, KeyStorage: string(f.KeyStorage), EndpointID: f.EndpointID, Data: data}, err
+	}
+}
+
+// readUserCloudFileContent returns the result of ReadUserCloudFile and the
+// content that it decoded.
+func readUserCloudFileContent() (UserCloudFile, []byte, error) {
 	path, err := UserCloudFilePath()
 	if err != nil {
-		return UserCloudFile{KeyStorage: KeyStorageKeychain}, nil
+		return UserCloudFile{KeyStorage: KeyStorageKeychain}, nil, nil
 	}
 
 	data, err := readUserCloudFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return UserCloudFile{Path: path, KeyStorage: KeyStorageKeychain}, nil
+		return UserCloudFile{Path: path, KeyStorage: KeyStorageKeychain}, nil, nil
 	}
 	if err != nil {
-		return UserCloudFile{}, err
+		return UserCloudFile{}, nil, err
 	}
 
 	f, err := decodeUserCloudFile(path, data)
 	if err != nil {
-		return UserCloudFile{}, err
+		return UserCloudFile{}, nil, err
 	}
 	f.Path = path
-	return f, nil
+	return f, data, nil
 }
 
 // decodeUserCloudFile returns the tenant and the key storage of the content

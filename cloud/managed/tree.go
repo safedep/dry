@@ -245,16 +245,26 @@ func decodePlist(data []byte) (tree *node, err error) {
 	// stop the tool. The tool then drops the cloud layer.
 	defer func() {
 		if r := recover(); r != nil {
-			tree, err = nil, &fault{reason: "is not a valid property list"}
+			tree, err = nil, errBadPlist
 		}
 	}()
+	if bytes.HasPrefix(data, []byte("bplist")) {
+		if err := checkBinaryPlist(data); err != nil {
+			return nil, err
+		}
+	}
 	var v any
 	format, perr := plist.Unmarshal(data, &v)
 	if perr != nil {
-		return nil, &fault{reason: "is not a valid property list"}
+		return nil, errBadPlist
 	}
 	if format != plist.XMLFormat && format != plist.BinaryFormat {
 		return nil, &fault{reason: "is not an XML or a binary property list"}
+	}
+	if format == plist.XMLFormat {
+		if err := checkXMLPlistKeys(data); err != nil {
+			return nil, err
+		}
 	}
 	return fromPlist(v, "", 0)
 }

@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"howett.net/plist"
 
 	"github.com/safedep/dry/cloud"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/systemtrust"
 	"github.com/safedep/dry/toolcontract"
 )
@@ -269,12 +271,15 @@ lock:
   - { path: package_admission.cooldown.min_age, allow_loosen: true }
   - { path: core.package_rules, effect: ALLOW }
   - { path: package_admission.cooldown.min_age, effect: "" }
+  - { path: core.package_rules, effect: TRUST, future: true }
+  - { path: core.package_rules, future: true, effect: TRUST }
+  - { path: core.package_rules, effect: TRUST }
 `
 	snap, _ := loadShared(t, "cloud.yml", content)
 
 	require.NoError(t, snap.Err)
 	assert.Equal(t, LoadedManaged, snap.Mode)
-	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "?", "?", "lock[0].allow_loosen"}, snap.UnknownKeys,
+	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "?", "?", "lock[0].allow_loosen", "lock[3].future", "lock[4].future"}, snap.UnknownKeys,
 		"a key that is not a plain name shows as ?, so a pasted token never reaches the check-in")
 	var unsupported []string
 	for _, is := range snap.Issues {
@@ -287,7 +292,10 @@ lock:
 	assert.Equal(t, "image", doc.ToolSetup("pmg"), "the caller sees the value and reports the tool as unsupported")
 	assert.True(t, doc.UseCaseEnabled("scan"))
 	assert.False(t, doc.ToolCloud("gryph"))
-	assert.Equal(t, []Lock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}, {Path: "package_admission.cooldown.min_age"}}, doc.Lock,
+	assert.Equal(t, []Lock{
+		{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}, {Path: "package_admission.cooldown.min_age"},
+		{Path: "core.package_rules"}, {Path: "core.package_rules"}, {Path: "core.package_rules", Effect: LockEffectTrust},
+	}, doc.Lock,
 		"a lock entry with an unknown key, an unknown effect or an empty effect still locks its whole path")
 }
 
@@ -350,6 +358,86 @@ func TestLoadNamesTheKeyOfAFaultInTheProfile(t *testing.T) {
 	snap, _ = loadShared(t, "io.safedep.cloud.plist", `{ version = 1; }`)
 	require.ErrorAs(t, snap.Err, &ce)
 	assert.Equal(t, "is not an XML or a binary property list", ce.Reason)
+}
+
+// The plist library gives a key twice as its last value, and it copies an
+// array for each reference to it. A profile with a key twice must fail as
+// the YAML file does, and a file of a few hundred bytes must not expand to
+// gigabytes of memory.
+func TestLoadRefusesAProfileWithAKeyTwiceOrATreeThatExpands(t *testing.T) {
+	str := plistString
+	one := []byte{0x10, 0x01}
+	tests := []struct {
+		name    string
+		data    []byte
+		wantKey string
+		reason  string
+	}{
+		{
+			name:    "an XML key twice",
+			data:    []byte(`<plist><dict><key>version</key><integer>1</integer><key>cloud</key><dict><key>tenant</key><string>a.b.c</string><key>tenant</key><string>x.y.z</string></dict></dict></plist>`),
+			wantKey: "cloud.tenant",
+			reason:  "appears twice",
+		},
+		{
+			name:    "a binary key twice",
+			data:    binaryPlist([][]byte{{0xD2, 1, 1, 2, 2}, str("version"), one}),
+			wantKey: "version",
+			reason:  "appears twice",
+		},
+		{name: "a binary array shared many times", data: plistBomb(), wantKey: "x", reason: "too many values"},
+		{name: "a binary array that holds itself", data: binaryPlist([][]byte{{0xD1, 1, 2}, str("x"), {0xA1, 2}}), reason: "nested too deep"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, _ := loadShared(t, "io.safedep.cloud.plist", string(tc.data))
+
+			var ce *ConfigError
+			require.ErrorAs(t, snap.Err, &ce)
+			assert.True(t, strings.HasPrefix(ce.Key, tc.wantKey), ce.Key)
+			assert.Contains(t, ce.Reason, tc.reason)
+		})
+	}
+
+	// CFPropertyList writes a string or a number once and refers to it
+	// from each place, so a shared scalar is one value.
+	snap, _ := loadShared(t, "io.safedep.cloud.plist", string(binaryPlist([][]byte{
+		{0xD3, 1, 2, 8, 3, 4, 9}, str("version"), str("labels"), one, {0xD2, 5, 6, 7, 7}, str("ring"), str("tier"), str("x"),
+		str("cloud"), {0xD1, 10, 11}, str("enabled"), {0x08},
+	})))
+	require.NoError(t, snap.Err)
+	assert.Equal(t, map[string]string{"ring": "x", "tier": "x"}, snap.Document.Labels)
+}
+
+// plistBomb is a binary property list of about 100 bytes. Object 5 is an
+// array that holds object 4 four times, object 6 holds object 5 four times,
+// and so on. The 13 levels expand to 4^13 values.
+func plistBomb() []byte {
+	objects := [][]byte{{0xD2, 1, 2, 3, 17}, plistString("version"), plistString("x"), {0x10, 0x01}, plistString("a")}
+	for i := byte(4); i < 17; i++ {
+		objects = append(objects, []byte{0xA4, i, i, i, i})
+	}
+	return binaryPlist(objects)
+}
+
+func plistString(s string) []byte { return append([]byte{0x50 | byte(len(s))}, s...) }
+
+// binaryPlist writes objects into a binary property list with one-byte
+// offsets and references. Object 0 is the top object.
+func binaryPlist(objects [][]byte) []byte {
+	out := []byte("bplist00")
+	var offsets []byte
+	for _, o := range objects {
+		offsets = append(offsets, byte(len(out)))
+		out = append(out, o...)
+	}
+	table := len(out)
+	out = append(out, offsets...)
+	trailer := make([]byte, 32)
+	trailer[6], trailer[7] = 1, 1
+	binary.BigEndian.PutUint64(trailer[8:], uint64(len(objects)))
+	binary.BigEndian.PutUint64(trailer[24:], uint64(table))
+	return append(out, trailer...)
 }
 
 // Root writes both the profile and the file, so the profile wins. IT must
@@ -651,6 +739,28 @@ func TestReadUserCloudFileAndLoadAgreeOnAValidUserCloudFile(t *testing.T) {
 			assert.Equal(t, f.EndpointID, snap.Document.Cloud.EndpointID)
 		})
 	}
+}
+
+// The tenant and the other keys of the user cloud file come from one read.
+// A file that the user edits while the tool reads it must not give the
+// tenant of one version and the use cases of the next.
+func TestLoadReadsTheTenantAndTheKeysOfTheUserCloudFileFromOneRead(t *testing.T) {
+	path := useUserConfigDir(t)
+	writeFile(t, path, "version: 1\ncloud: {tenant: platform-eng.acme.safedep.io}\nuse_cases: {packages: {enabled: true}}\n")
+	useSources(t)
+	read := usercloud.Read
+	t.Cleanup(func() { usercloud.Read = read })
+	usercloud.Read = func() (usercloud.File, error) {
+		f, err := read()
+		writeFile(t, path, "version: 1\ncloud: {tenant: other.acme.safedep.io}\nuse_cases: {packages: {enabled: false}}\n")
+		return f, err
+	}
+
+	snap := Load()
+
+	require.NoError(t, snap.Err)
+	assert.Equal(t, "platform-eng.acme.safedep.io", snap.Document.Cloud.Tenant)
+	assert.True(t, snap.Document.UseCaseEnabled("packages"))
 }
 
 // A tool reads a key through its accessor, so every tool applies the same

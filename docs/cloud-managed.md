@@ -162,7 +162,8 @@ case managed.LoadedUnconfigured:
   always agree: see [Scopes](#scopes).
 - `Load` reads the macOS profile as a property list, in the XML or the binary form, and every other
   source as YAML. Both forms decode into one tree, and one validator checks the tree. So the profile
-  and the file follow the same rules.
+  and the file follow the same rules. A key twice in one map is an error in each form. A tree of more
+  than 10000 values is an error, also when a binary property list refers to one array many times.
 - A managed source and the user cloud file must be a regular file of at most 1 MiB. `Load` does not
   wait on a FIFO.
 - `Snapshot.Issues` holds the problems that do not stop the config, with the issue codes of

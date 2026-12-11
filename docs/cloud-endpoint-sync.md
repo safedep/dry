@@ -294,8 +294,9 @@ says to set `SAFEDEP_ENDPOINT_ID`.
 | --- | --- | --- |
 | 1 | the tool's own id: a flag, a tool variable such as `PMG_CLOUD_ENDPOINT_ID`, or a tool config key | `tool` |
 | 2 | `SAFEDEP_ENDPOINT_ID` | `variable` |
-| 3 | the `EndpointID` of the first host of `env` that has one, in the order of `env.Hosts()` | the `Kind` of the host, such as `ci` or `kubernetes` |
-| 4 | empty: the host name and the machine id of the host. The machine is the last host of `env.Hosts()`, and its `EndpointID` is empty | `machine` |
+| 3 | `cloud.endpoint_id` of the user cloud file (`cloud.ReadUserEndpointID`) | `user-cloud-file` |
+| 4 | the `EndpointID` of the first host of `env` that has one, in the order of `env.Hosts()` | the `Kind` of the host, such as `ci` or `kubernetes` |
+| 5 | empty: the host name and the machine id of the host. The machine is the last host of `env.Hosts()`, and its `EndpointID` is empty | `machine` |
 
 The built-in hosts give these ids. [environment.md](environment.md) has the rules.
 
@@ -317,6 +318,19 @@ The built-in hosts give these ids. [environment.md](environment.md) has the rule
   resolver writes a debug log line for it. A CI file such as `SAFEDEP_ENDPOINT_ID: ${{ vars.X }}`
   sets it to empty when the CI variable has no value, and that must not stop the check-in of every
   tool.
+- `cloud.endpoint_id` of the user cloud file names the endpoint for every tool that a shell or a
+  scheduler starts with no `SAFEDEP_ENDPOINT_ID`. The SafeDep CLI writes it at setup with
+  `cloud.WriteUserCloudEndpointID`, on a host that nothing else names, such as a container with no
+  `/etc/machine-id`. The writer checks the id with `ValidateEndpointID` and keeps every other key
+  of the file. `WriteUserCloudFile` keeps the id.
+- `cloud.ReadUserEndpointID` gives no id on a managed endpoint, as `cloud.ReadKeyStorage` gives
+  `keychain` there (see [cloud-managed.md](cloud-managed.md)). The daemon names a managed
+  endpoint, and a file that a user can write must not move it.
+- A user cloud file that cannot be read, or whose `cloud.endpoint_id` fails `ValidateEndpointID`,
+  is an error that wraps `cloud.ErrInvalidUserCloudFile`, and `ErrInvalidEndpointID` for a bad id.
+  It names the file and `SAFEDEP_ENDPOINT_ID`, and does not quote the value, because a person can
+  paste an API key into the file. The resolver does not skip to the next step, for the reason
+  above. `SAFEDEP_ENDPOINT_ID` comes before the file, so setting it is the fix.
 - A host with an empty id, such as a self-hosted runner, lets the next host apply.
 - A host id must pass `ValidateEndpointID`. `KUBE_CLUSTER_NAME` is free text, and a long cluster,
   namespace and workload name can make the id longer than 200 characters. An invalid id is an

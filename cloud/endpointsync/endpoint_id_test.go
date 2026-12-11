@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"unicode"
 
+	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/systemtrust"
 	"github.com/stretchr/testify/assert"
@@ -35,14 +35,35 @@ var (
 	selfHostedCI   = fixedHost{kind: environment.HostKindCI}
 )
 
+// isolateUserCloudFile points the user config directory of every OS at a
+// temp dir, so that the resolver never reads the user cloud file of the
+// person who runs the test. A non-empty id goes to cloud.endpoint_id there.
+// It returns the path of the user cloud file.
+func isolateUserCloudFile(t *testing.T, id string) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("APPDATA", filepath.Join(root, "appdata"))
+	if id != "" {
+		require.NoError(t, cloud.WriteUserCloudEndpointID(id))
+	}
+	path, err := cloud.UserCloudFilePath()
+	require.NoError(t, err)
+	return path
+}
+
 // Every SafeDep tool on one endpoint must send the same id, or SafeDep Cloud
 // shows one machine as many endpoints. One variable names the endpoint for
-// every tool, and a tool's own id still wins for that tool.
+// every tool, and a tool's own id still wins for that tool. The id that setup
+// stored in the user cloud file names the endpoint for a tool that a shell
+// or a scheduler starts with no variable.
 func TestResolveEndpointID(t *testing.T) {
 	cases := []struct {
 		name     string
 		toolID   string
 		variable string
+		userFile string
 		hosts    []environment.Host
 		want     ResolvedEndpointID
 	}{
@@ -50,6 +71,7 @@ func TestResolveEndpointID(t *testing.T) {
 			name:     "the tool id wins over every other source",
 			toolID:   "team/service",
 			variable: "runner-7",
+			userFile: "box-1",
 			hosts:    []environment.Host{ciHost, kubernetesHost},
 			want:     ResolvedEndpointID{ID: "team/service", Source: EndpointIDSourceTool},
 		},
@@ -59,10 +81,22 @@ func TestResolveEndpointID(t *testing.T) {
 			want:   ResolvedEndpointID{ID: "CICD GHA PMG", Source: EndpointIDSourceTool},
 		},
 		{
-			name:     "SAFEDEP_ENDPOINT_ID wins over every host",
+			name:     "SAFEDEP_ENDPOINT_ID wins over the user cloud file and every host",
 			variable: "runner-7",
+			userFile: "box-1",
 			hosts:    []environment.Host{ciHost, kubernetesHost},
 			want:     ResolvedEndpointID{ID: "runner-7", Source: EndpointIDSourceVariable},
+		},
+		{
+			name:     "the user cloud file wins over every host",
+			userFile: "box-1",
+			hosts:    []environment.Host{ciHost, kubernetesHost},
+			want:     ResolvedEndpointID{ID: "box-1", Source: EndpointIDSourceUserCloudFile},
+		},
+		{
+			name:     "the user cloud file names a host with no other id",
+			userFile: "box-1",
+			want:     ResolvedEndpointID{ID: "box-1", Source: EndpointIDSourceUserCloudFile},
 		},
 		{
 			name:  "the first host names the endpoint",
@@ -92,6 +126,7 @@ func TestResolveEndpointID(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateUserCloudFile(t, tc.userFile)
 			t.Setenv(EndpointIDEnvVar, tc.variable)
 			var env *environment.Environment
 			if tc.hosts != nil {
@@ -123,6 +158,7 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	// A CI file that maps a CI variable with no value sets the variable to
 	// empty. That must not stop the check-in of every tool.
 	t.Run("an empty variable is the same as an unset one", func(t *testing.T) {
+		isolateUserCloudFile(t, "")
 		t.Setenv(EndpointIDEnvVar, "")
 
 		got, err := ResolveEndpointID("", environment.New(ciHost))
@@ -139,6 +175,7 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 			"holds a space": "k8s:prod eu/payments/checkout",
 		} {
 			t.Run(name, func(t *testing.T) {
+				isolateUserCloudFile(t, "")
 				t.Setenv(EndpointIDEnvVar, "")
 				bad := fixedHost{kind: environment.HostKindKubernetes, id: id}
 
@@ -149,6 +186,29 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 				assert.Equal(t, ResolvedEndpointID{}, got)
 			})
 		}
+	})
+
+	// A hand edit can break the stored id. A fall back to a host or the
+	// machine id would move the endpoint with no notice, so the resolver
+	// fails, names the variable that wins over the file, and does not quote
+	// the file, because a person can paste an API key into it.
+	t.Run("an invalid id in the user cloud file is an error", func(t *testing.T) {
+		path := isolateUserCloudFile(t, "")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		writeFile(t, path, "cloud:\n  endpoint_id: \"box 1\"\n")
+		t.Setenv(EndpointIDEnvVar, "")
+
+		got, err := ResolveEndpointID("", environment.New(ciHost))
+		require.ErrorIs(t, err, ErrInvalidEndpointID)
+		require.ErrorIs(t, err, cloud.ErrInvalidUserCloudFile)
+		assert.ErrorContains(t, err, EndpointIDEnvVar)
+		assert.NotContains(t, err.Error(), "box 1")
+		assert.Equal(t, ResolvedEndpointID{}, got)
+
+		t.Setenv(EndpointIDEnvVar, "runner-7")
+		got, err = ResolveEndpointID("", environment.New(ciHost))
+		require.NoError(t, err)
+		assert.Equal(t, ResolvedEndpointID{ID: "runner-7", Source: EndpointIDSourceVariable}, got)
 	})
 
 	t.Run("a tool id hides an invalid variable", func(t *testing.T) {
@@ -349,73 +409,4 @@ func TestResolveManagedEndpointIDFailsWhenTheFolderCannotBeFound(t *testing.T) {
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-}
-
-func TestValidateEndpointID(t *testing.T) {
-	cases := []struct {
-		id    string
-		valid bool
-	}{
-		{"runner-7", true},
-		{"gh:safedep/pmg", true},
-		{"k8s:prod-eu/payments/checkout", true},
-		{"ordinateur-de-zo\u00e9", true},
-		{strings.Repeat("a", maxEndpointIDLength), true},
-		{strings.Repeat("\u00e9", maxEndpointIDLength), true},
-		{"", false},
-		{strings.Repeat("a", maxEndpointIDLength+1), false},
-		{"runner 7", false},
-		{"runner-7\n", false},
-		{"runner\u00a07", false},
-		{"runner\u20287", false},
-		{"runner\x7f7", false},
-		{"\ufeffrunner-7", false},
-		{"runner\u200b7", false},
-		{"runner\u00ad7", false},
-		{"runner\xff7", false},
-	}
-
-	for _, tc := range cases {
-		t.Run(strings.ToValidUTF8(tc.id, "?"), func(t *testing.T) {
-			err := ValidateEndpointID(tc.id)
-			if tc.valid {
-				assert.NoError(t, err)
-				return
-			}
-			assert.ErrorIs(t, err, ErrInvalidEndpointID)
-		})
-	}
-}
-
-// FuzzValidateEndpointID checks that an id that passes is one that SafeDep
-// Cloud accepts and that names one endpoint: valid UTF-8, 1 to 200
-// characters, and no character that a script or a terminal can hide.
-func FuzzValidateEndpointID(f *testing.F) {
-	for _, seed := range []string{
-		"runner-7", "gh:safedep/pmg", "", " ", "a b", "a\n", "\x00", "\xff", "\u00e9", "\u2028", "\ufeffa", "a\u200bb",
-		strings.Repeat("a", maxEndpointIDLength+1),
-	} {
-		f.Add(seed)
-	}
-
-	f.Fuzz(func(t *testing.T, id string) {
-		if ValidateEndpointID(id) != nil {
-			return
-		}
-		require.True(t, utf8ValidAndBounded(id), "accepted %q", id)
-		for _, r := range id {
-			require.False(t, r <= ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x85 || r == 0xa0 ||
-				r == 0x1680 || (r >= 0x2000 && r <= 0x200a) || r == 0x2028 || r == 0x2029 ||
-				r == 0x202f || r == 0x205f || r == 0x3000 ||
-				r == 0xfeff || (r >= 0x200b && r <= 0x200f) || r == 0x00ad || unicode.In(r, unicode.Cf),
-				"accepted %q with %U", id, r)
-		}
-	})
-}
-
-func utf8ValidAndBounded(id string) bool {
-	if id == "" || strings.ToValidUTF8(id, "\x00") != id {
-		return false
-	}
-	return len([]rune(id)) <= maxEndpointIDLength
 }

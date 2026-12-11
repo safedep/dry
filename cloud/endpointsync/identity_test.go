@@ -129,16 +129,19 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 		name           string
 		toolID         string
 		variable       string
+		userFile       string
 		hosts          []environment.Host
 		wantIdentifier string
 	}{
 		{name: "the tool id", toolID: "team/service", wantIdentifier: "team/service"},
 		{name: "SAFEDEP_ENDPOINT_ID", variable: "runner-7", hosts: []environment.Host{ciHost}, wantIdentifier: "runner-7"},
+		{name: "the user cloud file", userFile: "box-1", wantIdentifier: "box-1"},
 		{name: "a CI job", hosts: []environment.Host{ciHost}, wantIdentifier: "gh:safedep/pmg"},
 		{name: "a Kubernetes Pod", hosts: []environment.Host{kubernetesHost}, wantIdentifier: "k8s:prod-eu/payments/checkout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateUserCloudFile(t, tc.userFile)
 			t.Setenv(EndpointIDEnvVar, tc.variable)
 
 			identity, err := NewDefaultEndpointIdentityResolver(tc.toolID, environment.New(tc.hosts...)).Resolve()
@@ -150,6 +153,7 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 	}
 
 	t.Run("nothing names the endpoint", func(t *testing.T) {
+		isolateUserCloudFile(t, "")
 		t.Setenv(EndpointIDEnvVar, "")
 
 		_, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()
@@ -182,6 +186,7 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 func TestDefaultEndpointIdentityResolverFallsBackToTheMachine(t *testing.T) {
 	t.Cleanup(func() { protectedMachineID = machineid.ProtectedID })
 	protectedMachineID = func(string) (string, error) { return "machine-hash", nil }
+	isolateUserCloudFile(t, "")
 	t.Setenv(EndpointIDEnvVar, "")
 
 	identity, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()

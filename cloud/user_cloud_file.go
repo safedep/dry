@@ -11,6 +11,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
 	"github.com/safedep/dry/log"
 )
@@ -56,6 +57,10 @@ type UserCloudFile struct {
 	// KeyStorage is cloud.key_storage. It is KeyStorageKeychain when the
 	// file does not exist or has no cloud.key_storage.
 	KeyStorage KeyStorage
+	// EndpointID is cloud.endpoint_id as the file holds it. It is empty when
+	// the file does not exist or names no endpoint id. ReadUserCloudFile does
+	// not check it. ReadUserEndpointID does.
+	EndpointID string
 }
 
 // userCloudFileYAML is the shape of the user cloud file. The file has more
@@ -65,6 +70,7 @@ type userCloudFileYAML struct {
 	Cloud struct {
 		Tenant     string `yaml:"tenant"`
 		KeyStorage string `yaml:"key_storage"`
+		EndpointID string `yaml:"endpoint_id"`
 	} `yaml:"cloud"`
 }
 
@@ -116,6 +122,43 @@ func ReadKeyStorage() (KeyStorage, error) {
 		return "", err
 	}
 	return f.KeyStorage, nil
+}
+
+// ReadUserEndpointID returns cloud.endpoint_id of the user cloud file. The
+// SafeDep CLI writes it with WriteUserCloudEndpointID on a host where nothing
+// else names the endpoint, such as a container with no machine id. Every tool
+// and every scheduled job of the user then checks in as one endpoint, also
+// with no SAFEDEP_ENDPOINT_ID in its environment.
+//
+// On a managed endpoint it returns no id and reads no file, as
+// ReadKeyStorage does. The daemon names the endpoint there, and a file that a
+// user can write must not move it.
+//
+// Otherwise it reads the file as ReadUserCloudFile does, with the same
+// errors. An id that does not pass endpointidentity.ValidateEndpointID is an
+// error that wraps ErrInvalidUserCloudFile and
+// endpointidentity.ErrInvalidEndpointID. The error names the file and not
+// the value, because a person can paste an API key into the file.
+func ReadUserEndpointID() (string, error) {
+	if source, err := managedProbe.Find(); source != "" {
+		if err == nil {
+			log.Debugf("cloud: %s makes a managed endpoint, so the user cloud file does not name the endpoint", source)
+		}
+		return "", nil
+	}
+
+	f, err := ReadUserCloudFile()
+	if err != nil {
+		return "", err
+	}
+	if f.EndpointID == "" {
+		return "", nil
+	}
+	if endpointidentity.ValidateEndpointID(f.EndpointID) != nil {
+		return "", fmt.Errorf("%w: %s: cloud.endpoint_id is not a valid endpoint id: %w",
+			ErrInvalidUserCloudFile, f.Path, endpointidentity.ErrInvalidEndpointID)
+	}
+	return f.EndpointID, nil
 }
 
 // ReadUserCloudFile returns the tenant and the key storage of the user
@@ -178,7 +221,7 @@ func decodeUserCloudFile(name string, data []byte) (UserCloudFile, error) {
 		return UserCloudFile{}, fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
 			ErrInvalidUserCloudFile, name, KeyStorageKeychain, KeyStorageFile)
 	}
-	return UserCloudFile{Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage}, nil
+	return UserCloudFile{Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage, EndpointID: f.Cloud.EndpointID}, nil
 }
 
 // notValidYAML returns the error of content that does not decode. It gives

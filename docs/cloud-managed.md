@@ -111,11 +111,11 @@ Windows. A standard user can plant such a file, so it must not make a managed en
   is a new owner or a narrower ACL. `systemtrust.Remedy` gives the text of the fix.
 - `Detect` and `ReadKeyStorage` write a warning to the log once for each such path in a process.
 
-| Case | `Detect` | `ReadKeyStorage` |
-| --- | --- | --- |
-| no managed source | the mode of the user cloud file | `cloud.key_storage` of the user cloud file |
-| a source that only a system account controls | `managed` | `keychain` |
-| a source that another account can change | error, `ErrUntrustedSource` | `keychain` |
-| a source that the process cannot inspect | error, `ErrUntrustedSource` and `fs.ErrPermission` | `keychain` |
-| a source whose stat the OS refuses | the result of the check, as in the rows above | `keychain` |
-| no ProgramData folder, so no path to check | `managed`, with the source `%ProgramData%\safedep\cloud.yml` | `keychain` |
+| Case | `Detect` | `ReadKeyStorage` | `ReadUserEndpointID` |
+| --- | --- | --- | --- |
+| no managed source | the mode of the user cloud file | `cloud.key_storage` of the user cloud file | `cloud.endpoint_id` of the user cloud file |
+| a source that only a system account controls | `managed` | `keychain` | no id |
+| a source that another account can change | error, `ErrUntrustedSource` | `keychain` | no id |
+| a source that the process cannot inspect | error, `ErrUntrustedSource` and `fs.ErrPermission` | `keychain` | no id |
+| a source whose stat the OS refuses | the result of the check, as in the rows above | `keychain` | no id |
+| no ProgramData folder, so no path to check | `managed`, with the source `%ProgramData%\safedep\cloud.yml` | `keychain` | no id |

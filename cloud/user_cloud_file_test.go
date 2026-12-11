@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/keychain"
 	"github.com/safedep/dry/systemtrust"
 )
@@ -482,6 +483,51 @@ func TestReadKeyStorageIgnoresTheUserCloudFileOnAManagedEndpoint(t *testing.T) {
 			got, err := ReadKeyStorage()
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// The stored endpoint id names the endpoint for every tool of the user. On a
+// managed endpoint the daemon names it, and a file that a user can write must
+// not move it. A stored id that is not valid fails visibly, and the error
+// does not quote the file.
+func TestReadUserEndpointID(t *testing.T) {
+	cases := []struct {
+		name     string
+		userFile string
+		managed  bool
+		want     string
+		wantErr  bool
+	}{
+		{name: "no user cloud file names no endpoint"},
+		{name: "a file with no endpoint id names no endpoint", userFile: "cloud:\n  tenant: acme.safedep.io\n"},
+		{name: "the stored id names the endpoint", userFile: "cloud:\n  endpoint_id: box-1\n", want: "box-1"},
+		{name: "a managed endpoint ignores the stored id", userFile: "cloud:\n  endpoint_id: box-1\n", managed: true},
+		{name: "a stored id that is not valid is an error", userFile: "cloud:\n  endpoint_id: \"box 1\"\n", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := isolateUserDirs(t)
+			if tc.userFile != "" {
+				writeUserCloudFile(t, path, tc.userFile)
+			}
+			if tc.managed {
+				shared := filepath.Join(t.TempDir(), "cloud.yml")
+				require.NoError(t, os.WriteFile(shared, []byte("version: 1\n"), 0o600))
+				useManagedSources(t, shared)
+			}
+
+			got, err := ReadUserEndpointID()
+
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrInvalidUserCloudFile)
+				require.ErrorIs(t, err, endpointidentity.ErrInvalidEndpointID)
+				assert.ErrorContains(t, err, path)
+				assert.NotContains(t, err.Error(), "box 1")
 				return
 			}
 			require.NoError(t, err)

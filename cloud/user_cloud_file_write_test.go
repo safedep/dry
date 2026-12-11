@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/safedep/dry/cloud/endpointidentity"
 )
 
 // The user cloud file gives every tool the tenant and the place of the
@@ -212,6 +214,52 @@ func TestWriteUserCloudFileRefusesABadArgument(t *testing.T) {
 	}
 }
 
+// Setup stores the endpoint id of a host that nothing else names, such as a
+// container with no machine id. The write must keep the tenant and the key
+// storage that the tools read, and a later sign-in must keep the id, or the
+// tools check in as another endpoint.
+func TestWriteUserCloudEndpointID(t *testing.T) {
+	t.Run("a new file names only the endpoint", func(t *testing.T) {
+		path := isolateUserDirs(t)
+
+		require.NoError(t, WriteUserCloudEndpointID("box-1"))
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "# The SafeDep CLI writes this file. Do not edit it.\n\n"+
+			"version: 1\ncloud:\n  endpoint_id: box-1\n", string(data))
+	})
+
+	t.Run("the id and the sign-in keep each other", func(t *testing.T) {
+		path := isolateUserDirs(t)
+		writeUserCloudFile(t, path, "version: 2\ncloud:\n  tenant: acme.safedep.io # set by setup\n  key_storage: file\n")
+
+		require.NoError(t, WriteUserCloudEndpointID("box-1"))
+		got, err := ReadUserCloudFile()
+		require.NoError(t, err)
+		assert.Equal(t, UserCloudFile{Path: path, Tenant: "acme.safedep.io", KeyStorage: KeyStorageFile, EndpointID: "box-1"}, got)
+
+		require.NoError(t, WriteUserCloudFile("other.safedep.io", KeyStorageKeychain))
+		got, err = ReadUserCloudFile()
+		require.NoError(t, err)
+		assert.Equal(t, UserCloudFile{Path: path, Tenant: "other.safedep.io", KeyStorage: KeyStorageKeychain, EndpointID: "box-1"}, got)
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "# set by setup")
+	})
+
+	t.Run("an invalid id writes nothing", func(t *testing.T) {
+		path := isolateUserDirs(t)
+
+		err := WriteUserCloudEndpointID("box 1")
+
+		require.ErrorIs(t, err, endpointidentity.ErrInvalidEndpointID)
+		_, statErr := os.Stat(path)
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "the refusal wrote a file")
+	})
+}
+
 // A process with no user config directory has no place for the file. The
 // error names the cause, so that the person can fix the environment.
 func TestWriteUserCloudFileWithNoUserConfigDirNamesTheCause(t *testing.T) {
@@ -351,7 +399,7 @@ func TestEditUserCloudFileErrorQuotesNoContent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := editUserCloudFile([]byte(tc.existing), "acme.safedep.io", KeyStorageKeychain)
+			_, err := editUserCloudFile([]byte(tc.existing), cloudValue{"tenant", "acme.safedep.io"}, cloudValue{"key_storage", string(KeyStorageKeychain)})
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), tc.marker)

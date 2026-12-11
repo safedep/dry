@@ -33,9 +33,9 @@ const (
 	// CaseVersion: version -o json matches the schema, names a contract
 	// that the CLI supports and the name of the tool.
 	CaseVersion = "version"
-	// CaseStatus: status -o json prints one report with a state, with the
-	// network denied, and writes no file outside the state and the cache
-	// folders of the user.
+	// CaseStatus: status -o json prints one report with a state and exits
+	// by that state, with the network denied, and writes no file outside the
+	// state and the cache folders of the user.
 	CaseStatus = "status"
 	// CaseSetup: setup install -o json twice. The second run reports
 	// changed false and does not touch a file that the first run wrote.
@@ -53,6 +53,20 @@ const (
 // CaseNames returns the names of the cases, in the order of Run.
 func CaseNames() []string {
 	return []string{CaseVersion, CaseStatus, CaseSetup, CaseSystem}
+}
+
+// StrictEnv is the environment variable that makes a case that cannot deny
+// the network fail instead of skip. A tool sets it to 1 in the CI job that
+// must run every case.
+const StrictEnv = "SAFEDEP_CONFORMANCE_STRICT"
+
+// noNetworkDenial skips the case, or fails it when StrictEnv is 1.
+func noNetworkDenial(r *result, why string) {
+	if os.Getenv(StrictEnv) == "1" {
+		r.fail("%s, and %s=1 requires every case to run", why, StrictEnv)
+		return
+	}
+	r.skip = why
 }
 
 // commandTimeout bounds one command of the tool. A status command must
@@ -221,7 +235,7 @@ func checkVersion(r *result, tool Tool, tmp string) {
 func checkStatus(r *result, tool Tool, tmp string) {
 	deny, why := denyNetwork()
 	if deny == nil {
-		r.skip = why
+		noNetworkDenial(r, why)
 		return
 	}
 	u, err := newUserEnv(tmp)
@@ -240,8 +254,12 @@ func checkStatus(r *result, tool Tool, tmp string) {
 		return
 	}
 	rep, ok := decodeReport(r, "status -o json", tool, out)
-	if ok && rep.State == "" {
+	switch {
+	case !ok:
+	case rep.State == "":
 		r.fail("status -o json: the report has no state")
+	case out.code != rep.State.ExitCode():
+		r.fail("status -o json: the state %s wants exit code %d, got %d", rep.State, rep.State.ExitCode(), out.code)
 	}
 	after, err := snapshot(u.home)
 	if err != nil {

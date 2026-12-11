@@ -85,8 +85,13 @@ func status() {
 		rep.State, rep.Result, rep.Changed = "", toolcontract.ResultOK, new(bool)
 	case "status-writes-home":
 		_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".faketool-status"), []byte("ok\n"), 0o600)
+	case "status-exit-code":
+		rep.State = toolcontract.StateDegraded
+		print(rep)
+		return
 	}
 	print(rep)
+	os.Exit(rep.State.ExitCode())
 }
 
 func userFile() string {

@@ -35,7 +35,7 @@ func checkSystem(r *result, tool Tool, tmp string) {
 	}
 	deny, why := denyNetwork()
 	if deny == nil {
-		r.skip = why
+		noNetworkDenial(r, why)
 		return
 	}
 	trapDir := filepath.Join(tmp, "user-bin")

@@ -43,6 +43,7 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 		{bug: "status-two-documents", kase: CaseStatus, want: "stdout is not one report"},
 		{bug: "status-no-state", kase: CaseStatus, want: "the report has no state"},
 		{bug: "status-writes-home", kase: CaseStatus, want: "outside the state and the cache folders"},
+		{bug: "status-exit-code", kase: CaseStatus, want: "the state degraded wants exit code 10, got 0"},
 		{bug: "setup-rewrites", kase: CaseSetup, want: "(second run) touched"},
 		{bug: "setup-exit-code", kase: CaseSetup, want: "the result partial wants exit code 10, got 0"},
 		{bug: "remove-leaves-file", kase: CaseSetup, want: "setup remove -o json left"},
@@ -63,6 +64,23 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 			assert.Contains(t, strings.Join(r.failures, "\n"), tc.want)
 		})
 	}
+}
+
+// A tool CI that must run every case sets the strict variable. A case that
+// cannot deny the network then fails, so a broken sandbox does not pass in
+// silence.
+func TestStrictTurnsAMissingNetworkDenialIntoAFailure(t *testing.T) {
+	var r result
+	noNetworkDenial(&r, "cannot deny the network on plan9")
+	assert.Equal(t, "cannot deny the network on plan9", r.skip)
+	assert.Empty(t, r.failures)
+
+	t.Setenv(StrictEnv, "1")
+	r = result{}
+	noNetworkDenial(&r, "cannot deny the network on plan9")
+	assert.Empty(t, r.skip)
+	require.Len(t, r.failures, 1)
+	assert.Contains(t, r.failures[0], StrictEnv+"=1")
 }
 
 // Each tool keeps one row of its catalog for each case, so the names are a

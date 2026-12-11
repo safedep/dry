@@ -274,16 +274,19 @@ machine as many endpoints. A tool detects its environment with the `environment`
 
 ```go
 env := environment.Detect()
-resolved, err := endpointsync.ResolveEndpointID(cfg.Cloud.EndpointID, env)
-if err != nil {
-    return err
-}
-identity := endpointsync.NewEndpointIdentityResolver(endpointsync.WithEndpointID(resolved.ID))
-// resolved.Source says where the id comes from, for a status report.
+identity := endpointsync.NewDefaultEndpointIdentityResolver(cfg.Cloud.EndpointID, env)
 
 inv := endpointsync.InvocationContext(env) // the CI job, the Kubernetes Pod and the agent
 inv.SetCommand(command)
 ```
+
+`NewDefaultEndpointIdentityResolver` calls `ResolveEndpointID` on each `Resolve`, then builds the
+identity with `WithEndpointID`. A tool that also shows where the id comes from, such as in a status
+report, calls `ResolveEndpointID` itself and reads `Source`.
+
+With no id from any step, the identity is the host name and the machine id. A host with no machine
+id, such as a container with no `/etc/machine-id`, gives an error that wraps `ErrNoMachineID` and
+says to set `SAFEDEP_ENDPOINT_ID`.
 
 `ResolveEndpointID` serves an endpoint with no daemon. It takes the first step that gives an id:
 
@@ -377,4 +380,5 @@ if cfg.Locked {
 | `ErrWALFull` | WAL has reached MaxPending limit | Run sync, then continue emitting |
 | `ErrMissingTransport` | No transport provided to NewSyncClient | Programming error, fix caller |
 | `ErrMissingIdentity` | No identity resolver provided | Programming error, fix caller |
+| `ErrNoMachineID` | No step names the endpoint and the host has no machine id | Set `SAFEDEP_ENDPOINT_ID` |
 | `ErrWALOpen` | SQLite database cannot be opened | Check file permissions, disk space |

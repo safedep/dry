@@ -73,3 +73,47 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
   can replace the file between the check and the read.
 - `cloud/managed`, `cloud.ReadKeyStorage` and `endpointsync.ResolveManagedEndpointID` use the check.
   See [cloud-managed.md](cloud-managed.md) and [cloud-endpoint-sync.md](cloud-endpoint-sync.md).
+
+## Write a system file
+
+The writer side gives a file that passes the check of every reader. The SafeDep CLI and pmg write the
+shared managed file and their other system files with it.
+
+```go
+changed, err := systemtrust.WriteSystemFile("/etc/safedep/cloud.yml", data)
+if err != nil {
+	return err // the error of RequireManagedFile when the result still fails
+}
+report.Changed = changed
+```
+
+- `PrepareSystemDir(path)` creates the folder, or repairs it, so that only a system account controls it.
+  The folder above must exist, and only a system account may replace it. `PrepareSystemDir` does not
+  create or change that folder.
+  - On Linux and macOS the folder gets the owner root and the group 0 (wheel on macOS). A new folder
+    gets the mode `0755`. An existing folder loses the write bits of its group and of other accounts,
+    and keeps its other bits. The owner and the mode change through a handle that does not follow a
+    link.
+  - On Windows a new folder gets the protected DACL
+    `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)` in the call that creates it, so no
+    other account can create a file in it first. An existing folder that fails the check gets the same
+    owner and DACL. A user who created `%ProgramData%\safedep` first loses control of it.
+  - A link or a junction at the path is an error.
+  - An entry that another account created in a repaired folder stays. It fails the check when a tool
+    reads it.
+  - The folder lets every account read the files in it. Do not use it for the folder of the API key.
+    That folder must not inherit the read entry of `Users`.
+- `WriteSystemFile(path, data)` prepares the folder of the file, then writes the file only when it
+  differs: other bytes, or an owner, a group or a mode other than root, 0 and `0644` on Linux and
+  macOS, or an ACL that fails the check on Windows.
+  - A write of the same bytes changes the time of the file, and on macOS that starts each launchd job
+    that watches the path. So a second run with the same bytes writes nothing.
+  - The write goes to a temporary file in the same folder. The temporary file gets the owner and the
+    mode, or on Windows the protected DACL
+    `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a rename replaces the path. The
+    default owner of a file that an administrator creates can be the account and not
+    `Administrators`, so the descriptor sets the owner.
+- Both report whether they created or changed something, so a setup report can say `changed: false`
+  on a second run. Both check the result and return the error of the check.
+- Both run as root or as an elevated administrator. On another OS they return an error that wraps
+  `errors.ErrUnsupported`.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,6 +17,10 @@ import (
 func buildFakeTool(t *testing.T, bug, systemDir string) Tool {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "faketool")
+	// Windows starts only a file with an extension of PATHEXT.
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	cmd := exec.Command("go", "build", "-o", bin,
 		"-ldflags", "-X main.bug="+bug+" -X main.systemDir="+systemDir,
 		"github.com/safedep/dry/toolcontract/conformance/internal/faketool")

@@ -220,6 +220,8 @@ func boolOr(b *bool, def bool) bool {
 
 // parseStaleAfter reads a count and a unit: h for hours, d for days, as in
 // 7d or 36h. The range is 1 hour to 90 days.
+const maxStaleAfter = 90 * 24 * time.Hour
+
 func parseStaleAfter(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
@@ -240,8 +242,13 @@ func parseStaleAfter(s string) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
 	}
+	// The count is checked before the multiplication, so a large count
+	// cannot overflow into a duration that passes the range.
+	if n > uint64(maxStaleAfter/unit) {
+		return 0, fmt.Errorf("must be from 1h to 90d")
+	}
 	d := time.Duration(n) * unit
-	if d < time.Hour || d > 90*24*time.Hour {
+	if d < time.Hour || d > maxStaleAfter {
 		return 0, fmt.Errorf("must be from 1h to 90d")
 	}
 	return d, nil

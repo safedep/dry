@@ -138,6 +138,7 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "a relative API key file", content: head + "  api_key_file: cloud/api-key\n", wantLine: 4, wantKey: "cloud.api_key_file", reason: "absolute path"},
 		{name: "a stale time under 1 hour", content: head + "  stale_after: 0h\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "count and a unit"},
 		{name: "a stale time over 90 days", content: head + "  stale_after: 91d\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
+		{name: "a stale time whose count overflows a duration", content: head + "  stale_after: 213505d\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
 		{name: "a stale time in minutes", content: head + "  stale_after: 90m\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "count and a unit"},
 		{name: "a cloud switch that is not a boolean", content: "version: 1\ncloud:\n  enabled: \"yes\"\n", wantLine: 3, wantKey: "cloud.enabled", reason: "true or false"},
 		{name: "a label value over 256 characters", content: head + "labels:\n  ring: " + strings.Repeat("a", 257) + "\n", wantLine: 5, wantKey: "labels.ring", reason: "longer than 256"},

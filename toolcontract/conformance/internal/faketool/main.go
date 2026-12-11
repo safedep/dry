@@ -1,0 +1,136 @@
+// Command faketool is a tool of the tool contract for the tests of the
+// conformance harness. The link flag -X main.bug=<rule> makes it break one
+// rule of the contract, so each check of the harness has a tool that fails
+// it.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/safedep/dry/toolcontract"
+)
+
+var (
+	// bug names the rule that the tool breaks. Empty is a good tool.
+	bug string
+	// systemDir is the folder of the files of setup install --system.
+	systemDir string
+)
+
+const name = "faketool"
+
+func main() {
+	args := strings.Join(os.Args[1:], " ")
+	switch args {
+	case "version -o json":
+		version()
+	case "status -o json":
+		status()
+	case "setup install -o json":
+		install(userFile(), "user")
+	case "setup remove -o json":
+		remove(userFile())
+	case "setup install --system -o json":
+		if bug == "system-path-helper" {
+			_ = exec.Command("id").Run()
+		}
+		install(filepath.Join(systemDir, "faketool.conf"), "system")
+	case "setup remove --system -o json":
+		remove(filepath.Join(systemDir, "faketool.conf"))
+	default:
+		fmt.Fprintf(os.Stderr, "faketool: unknown command %q\n", args)
+		os.Exit(toolcontract.ExitInvalidInput)
+	}
+}
+
+func print(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(data))
+}
+
+func version() {
+	v := toolcontract.Version{Tool: name, Version: "1.0.0", OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Contract: "safedep.tool/1", UseCases: []string{"packages"}}
+	switch bug {
+	case "version-name":
+		v.Tool = "othertool"
+	case "version-legacy":
+		v.Contract = ""
+	}
+	print(v)
+}
+
+func status() {
+	rep := toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, State: toolcontract.StateOK, Issues: []toolcontract.Issue{}}
+	state := filepath.Join(os.Getenv("XDG_STATE_HOME"), name)
+	if err := os.MkdirAll(state, 0o700); err == nil {
+		_ = os.WriteFile(filepath.Join(state, "last-status"), []byte("ok\n"), 0o600)
+	}
+	switch bug {
+	case "status-two-documents":
+		print(rep)
+	case "status-no-state":
+		rep.State, rep.Result, rep.Changed = "", toolcontract.ResultOK, new(bool)
+	case "status-writes-home":
+		_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".faketool-status"), []byte("ok\n"), 0o600)
+	}
+	print(rep)
+}
+
+func userFile() string {
+	return filepath.Join(os.Getenv("HOME"), ".faketool", "hook")
+}
+
+func install(path, scope string) {
+	want := []byte("hook of faketool\n")
+	changed := false
+	old, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(old, want) || bug == "setup-rewrites" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			fail(err)
+		}
+		if err := os.WriteFile(path, want, 0o644); err != nil {
+			fail(err)
+		}
+		changed = true
+	}
+	if bug == "setup-rewrites" {
+		changed = false
+	}
+	rep := toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: toolcontract.ResultOK, Changed: &changed,
+		Issues: []toolcontract.Issue{}, Wrote: []toolcontract.Wrote{{Kind: toolcontract.WroteFile, Path: path, Scope: scope}}}
+	if bug == "setup-exit-code" {
+		rep.Result = toolcontract.ResultPartial
+	}
+	print(rep)
+}
+
+func remove(path string) {
+	changed := false
+	if bug != "remove-leaves-file" {
+		err := os.Remove(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fail(err)
+		}
+		changed = err == nil
+	}
+	print(toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: toolcontract.ResultOK, Changed: &changed, Issues: []toolcontract.Issue{}})
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	print(toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: toolcontract.ResultFailed, Changed: new(bool), Issues: []toolcontract.Issue{}})
+	os.Exit(toolcontract.ExitFailed)
+}

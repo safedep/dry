@@ -1,0 +1,72 @@
+package conformance
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// buildFakeTool builds the fake tool with one broken rule, or a good tool
+// for an empty bug.
+func buildFakeTool(t *testing.T, bug, systemDir string) Tool {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "faketool")
+	cmd := exec.Command("go", "build", "-o", bin,
+		"-ldflags", "-X main.bug="+bug+" -X main.systemDir="+systemDir,
+		"github.com/safedep/dry/toolcontract/conformance/internal/faketool")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	return Tool{Binary: bin, Name: "faketool"}
+}
+
+// A tool that follows the contract passes every case. If it did not, every
+// tool would fail its acceptance suite on a bug of the harness.
+func TestRunPassesAToolThatFollowsTheContract(t *testing.T) {
+	Run(t, buildFakeTool(t, "", t.TempDir()))
+}
+
+// Each rule of the contract has a tool that breaks it, and the case of the
+// rule must fail on that tool. A check that never fails lets a broken tool
+// into the suite.
+func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
+	tests := []struct {
+		bug, kase, want string
+		root            bool
+	}{
+		{bug: "version-name", kase: CaseVersion, want: `want tool "faketool", got "othertool"`},
+		{bug: "version-legacy", kase: CaseVersion, want: "names no contract"},
+		{bug: "status-two-documents", kase: CaseStatus, want: "stdout is not one report"},
+		{bug: "status-no-state", kase: CaseStatus, want: "the report has no state"},
+		{bug: "status-writes-home", kase: CaseStatus, want: "outside the state and the cache folders"},
+		{bug: "setup-rewrites", kase: CaseSetup, want: "(second run) touched"},
+		{bug: "setup-exit-code", kase: CaseSetup, want: "the result partial wants exit code 10, got 0"},
+		{bug: "remove-leaves-file", kase: CaseSetup, want: "setup remove -o json left"},
+		{bug: "system-path-helper", kase: CaseSystem, want: "/id from PATH", root: true},
+		{bug: "setup-rewrites", kase: CaseSystem, want: "(second run) touched", root: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.bug+"/"+tc.kase, func(t *testing.T) {
+			if tc.root && os.Geteuid() != 0 {
+				t.Skip("the system case runs as root")
+			}
+			tool := buildFakeTool(t, tc.bug, t.TempDir())
+			r := runCase(tc.kase, tool, t.TempDir())
+			if r.skip != "" {
+				t.Skip(r.skip)
+			}
+			require.NotEmpty(t, r.failures)
+			assert.Contains(t, strings.Join(r.failures, "\n"), tc.want)
+		})
+	}
+}
+
+// Each tool keeps one row of its catalog for each case, so the names are a
+// contract with the acceptance suites of the tools.
+func TestCaseNamesAreStable(t *testing.T) {
+	assert.Equal(t, []string{"version", "status", "setup", "system"}, CaseNames())
+}

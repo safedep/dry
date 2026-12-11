@@ -104,10 +104,19 @@ func TestRunEndsACommandWhoseChildHoldsStdout(t *testing.T) {
 	t.Cleanup(func() { commandTimeout = orig })
 	commandTimeout = time.Second
 
+	// Windows stops only the tool, and the child keeps the file of the tool
+	// open until it ends. The folder of the tool can go only after that.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for os.Remove(tool.Binary) != nil && time.Now().Before(deadline) {
+			time.Sleep(time.Second)
+		}
+	})
+
 	start := time.Now()
 	r := runCase(CaseVersion, tool, t.TempDir())
 
-	assert.Less(t, time.Since(start), 20*time.Second, "the child sleeps for a minute")
+	assert.Less(t, time.Since(start), 12*time.Second, "the child sleeps for 15s")
 	require.Len(t, r.failures, 1)
 	assert.Contains(t, r.failures[0], "did not end in 1s")
 }

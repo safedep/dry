@@ -35,7 +35,7 @@ func main() {
 	case "version -o json":
 		version()
 	case "sleep":
-		time.Sleep(time.Minute)
+		time.Sleep(15 * time.Second)
 	case "status -o json":
 		status()
 	case "setup install -o json":

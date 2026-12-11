@@ -6,6 +6,9 @@ import "encoding/json"
 const ReportSchema = "safedep.tool.report/1"
 
 // Version is the output of "<tool> version -o json".
+//
+// Do not embed Version in another struct. Its MarshalJSON method would
+// write the JSON of Version alone, and drop the fields of the outer struct.
 type Version struct {
 	Tool    string `json:"tool"`
 	Version string `json:"version"`
@@ -55,6 +58,9 @@ func (s State) ExitCode() int {
 // A tool adds its own keys under ToolData. A key that a tool already
 // publishes keeps its place: a reader takes an object with more properties
 // than this type names.
+//
+// Do not embed Report in another struct. Its MarshalJSON method would
+// write the JSON of Report alone, and drop the fields of the outer struct.
 type Report struct {
 	Schema  string   `json:"schema"`
 	Tool    string   `json:"tool"`
@@ -167,6 +173,9 @@ type Wrote struct {
 
 // ConfigShow is the output of "<tool> config show --origin -o json". The
 // CLI renders it for "safedep config show <tool>".
+//
+// Do not embed ConfigShow in another struct. Its MarshalJSON method would
+// write the JSON of ConfigShow alone, and drop the fields of the outer struct.
 type ConfigShow struct {
 	// File is the config file of the user that the tool reads, if any.
 	File        string      `json:"file,omitempty"`

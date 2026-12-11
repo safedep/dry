@@ -67,7 +67,8 @@ The setup commands and the status command print one report with the schema `safe
   `Wrote` with data that the schema did not check. An object that the tool owns, such as `tool_data`,
   can hold any key.
 - `Report`, `Version` and `ConfigShow` write a nil list as `[]`, so the output of a tool with no issue
-  passes the schema.
+  passes the schema. Do not embed one of them in another struct: its `MarshalJSON` would write it
+  alone and drop the fields of the outer struct.
 
 ## Exit codes
 

@@ -12,6 +12,7 @@ import (
 
 	yamlv3 "go.yaml.in/yaml/v3"
 
+	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/safefile"
 )
 
@@ -62,26 +63,63 @@ func WriteUserCloudFile(tenant string, storage KeyStorage) error {
 		return fmt.Errorf("cloud: unknown key storage %q", storage)
 	}
 
+	return setUserCloudValues("tenant and key storage",
+		func(f *UserCloudFile) { f.Tenant, f.KeyStorage = tenant, storage },
+		cloudValue{"tenant", tenant}, cloudValue{"key_storage", string(storage)})
+}
+
+// WriteUserCloudEndpointID sets cloud.endpoint_id in the user cloud file, so
+// that every SafeDep tool of the user checks in as the endpoint id, also a
+// tool that a scheduler starts with no SAFEDEP_ENDPOINT_ID. See
+// ReadUserEndpointID. id must pass endpointidentity.ValidateEndpointID.
+//
+// The write keeps every other key and comment, and refuses the same files,
+// as WriteUserCloudFile does. It does not check the mode of the machine
+// either. A caller must check managed.Detect first.
+func WriteUserCloudEndpointID(id string) error {
+	if err := endpointidentity.ValidateEndpointID(id); err != nil {
+		return fmt.Errorf("cloud: the endpoint id for the user cloud file: %w", err)
+	}
+	return setUserCloudValues("endpoint id",
+		func(f *UserCloudFile) { f.EndpointID = id },
+		cloudValue{"endpoint_id", id})
+}
+
+// cloudValue is a key under cloud in the user cloud file and its value.
+type cloudValue struct {
+	key, value string
+}
+
+// setUserCloudValues sets values under cloud in the user cloud file. set
+// makes the same change to what the tools read from the file before the
+// edit, and the edit must give that result back, so a key that the write
+// does not set stays as the tools read it. what names the new values in the
+// error of an edit that the tools would not read.
+func setUserCloudValues(what string, set func(*UserCloudFile), values ...cloudValue) error {
 	path, err := UserCloudFilePath()
 	if err != nil {
 		return err
 	}
 
+	want := UserCloudFile{KeyStorage: KeyStorageKeychain}
 	existing, err := readUserCloudFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err == nil {
-		if _, err := decodeUserCloudFile(path, existing); err != nil {
+		old, err := decodeUserCloudFile(path, existing)
+		if err != nil {
 			return err
 		}
+		want = old
 	}
+	set(&want)
 
-	data, err := editUserCloudFile(existing, tenant, storage)
+	data, err := editUserCloudFile(existing, values...)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInvalidUserCloudFile, path, err)
 	}
-	if err := checkUserCloudFileEdit(path, data, tenant, storage); err != nil {
+	if err := checkUserCloudFileEdit(path, data, what, want); err != nil {
 		return err
 	}
 
@@ -94,12 +132,11 @@ func WriteUserCloudFile(tenant string, storage KeyStorage) error {
 	return nil
 }
 
-// checkUserCloudFileEdit returns an error unless the tools read tenant and
-// storage from data. The edit is valid YAML for the encoder of the edit, but
-// an alias can lose its anchor, and the decoder of the tools drops every
-// field of a file with a key such as 00. The tools would then miss the
-// credential.
-func checkUserCloudFileEdit(path string, data []byte, tenant string, storage KeyStorage) error {
+// checkUserCloudFileEdit returns an error unless the tools read want from
+// data. The edit is valid YAML for the encoder of the edit, but an alias can
+// lose its anchor, and the decoder of the tools drops every field of a file
+// with a key such as 00. The tools would then miss the credential.
+func checkUserCloudFileEdit(path string, data []byte, what string, want UserCloudFile) error {
 	if len(data) > maxUserCloudFileSize {
 		return fmt.Errorf("%w: the edit of %s is larger than %d bytes", ErrInvalidUserCloudFile, path, maxUserCloudFileSize)
 	}
@@ -107,9 +144,9 @@ func checkUserCloudFileEdit(path string, data []byte, tenant string, storage Key
 	if err != nil {
 		return err
 	}
-	if got.Tenant != tenant || got.KeyStorage != storage {
-		return fmt.Errorf("%w: the SafeDep tools do not read the new tenant and key storage from the edit of %s",
-			ErrInvalidUserCloudFile, path)
+	if got != want {
+		return fmt.Errorf("%w: the SafeDep tools do not read the new %s from the edit of %s",
+			ErrInvalidUserCloudFile, what, path)
 	}
 	return nil
 }
@@ -129,11 +166,11 @@ func editFault(err error) error {
 	return errors.New("the edit cannot parse the file")
 }
 
-// editUserCloudFile returns the YAML document with cloud.tenant and
-// cloud.key_storage set. An empty document becomes a new file with
-// version 1. Every other key and comment stays. A file with a second
-// document is an error, because the edit keeps only the first.
-func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]byte, error) {
+// editUserCloudFile returns the YAML document with values set under cloud.
+// An empty document becomes a new file with version 1. Every other key and
+// comment stays. A file with a second document is an error, because the edit
+// keeps only the first.
+func editUserCloudFile(existing []byte, values ...cloudValue) ([]byte, error) {
 	var doc yamlv3.Node
 	dec := yamlv3.NewDecoder(bytes.NewReader(existing))
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
@@ -174,11 +211,10 @@ func editUserCloudFile(existing []byte, tenant string, storage KeyStorage) ([]by
 	if cloudNode.Kind != yamlv3.MappingNode {
 		return nil, errors.New("cloud is not a YAML mapping")
 	}
-	if err := setScalar(cloudNode, "tenant", "!!str", tenant); err != nil {
-		return nil, err
-	}
-	if err := setScalar(cloudNode, "key_storage", "!!str", string(storage)); err != nil {
-		return nil, err
+	for _, v := range values {
+		if err := setScalar(cloudNode, v.key, "!!str", v.value); err != nil {
+			return nil, err
+		}
 	}
 
 	var buf bytes.Buffer

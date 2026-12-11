@@ -1,6 +1,8 @@
 // Package endpointidentity derives the MachineId of an endpoint from its
-// endpoint ID. It imports only the standard library, so a server can check a
-// client's MachineId without the client packages of cloud/endpointsync.
+// endpoint ID, and checks an endpoint ID. It imports only the standard
+// library, so a server can check a client's MachineId without the client
+// packages of cloud/endpointsync, and the cloud package can check the endpoint
+// ID that it stores.
 package endpointidentity
 
 import (

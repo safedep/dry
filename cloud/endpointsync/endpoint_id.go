@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/safedep/dry/cloud"
+	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
 	"github.com/safedep/dry/environment"
 	"github.com/safedep/dry/log"
@@ -25,8 +25,9 @@ const EndpointIDEnvVar = "SAFEDEP_ENDPOINT_ID"
 
 // ErrInvalidEndpointID is returned for an endpoint id that is empty, holds
 // white space or a control character, is not valid UTF-8, or is longer than
-// SafeDep Cloud accepts.
-var ErrInvalidEndpointID = errors.New("endpointsync: invalid endpoint id")
+// SafeDep Cloud accepts. It is endpointidentity.ErrInvalidEndpointID, so
+// errors.Is matches the error of either package.
+var ErrInvalidEndpointID = endpointidentity.ErrInvalidEndpointID
 
 // EndpointIDSource says where an endpoint id comes from. A status report and
 // a check-in show it, so that a person can find the setting to change. An id
@@ -40,6 +41,9 @@ const (
 	EndpointIDSourceTool EndpointIDSource = "tool"
 	// EndpointIDSourceVariable is SAFEDEP_ENDPOINT_ID.
 	EndpointIDSourceVariable EndpointIDSource = "variable"
+	// EndpointIDSourceUserCloudFile is cloud.endpoint_id of the user cloud
+	// file, which the SafeDep CLI writes at setup.
+	EndpointIDSourceUserCloudFile EndpointIDSource = "user-cloud-file"
 	// EndpointIDSourceCI is a CI host, such as "gh:<repository>" on a hosted
 	// GitHub runner.
 	EndpointIDSourceCI = EndpointIDSource(environment.HostKindCI)
@@ -61,13 +65,6 @@ type ResolvedEndpointID struct {
 	Source EndpointIDSource
 }
 
-// maxEndpointIDLength is the max_len of EndpointIdentity.identifier in the
-// SafeDep API. A longer id fails each sync and check-in.
-const maxEndpointIDLength = 200
-
-// maxManagedEndpointIDFileSize limits the read of the endpoint id file.
-const maxManagedEndpointIDFileSize = 4096
-
 // ValidateEndpointID returns an error that wraps ErrInvalidEndpointID when
 // id is empty, holds white space, a control character or a format character
 // (Unicode category Cf, such as a byte order mark or a zero width space), is
@@ -76,22 +73,15 @@ const maxManagedEndpointIDFileSize = 4096
 // an editor. Each such value would name a different endpoint from the one
 // that the operator meant, and a person cannot see the difference.
 func ValidateEndpointID(id string) error {
-	switch {
-	case id == "":
-		return fmt.Errorf("%w: it is empty", ErrInvalidEndpointID)
-	case !utf8.ValidString(id):
-		return fmt.Errorf("%w: it is not valid UTF-8", ErrInvalidEndpointID)
-	case utf8.RuneCountInString(id) > maxEndpointIDLength:
-		return fmt.Errorf("%w: it is longer than %d characters", ErrInvalidEndpointID, maxEndpointIDLength)
-	case strings.IndexFunc(id, invisibleRune) >= 0:
-		return fmt.Errorf("%w: %q holds white space, a control character or a format character", ErrInvalidEndpointID, id)
-	}
-	return nil
+	return endpointidentity.ValidateEndpointID(id)
 }
 
-func invisibleRune(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-}
+// readUserEndpointID is a variable so that tests can stand in for the user
+// cloud file and the managed sources of the host.
+var readUserEndpointID = cloud.ReadUserEndpointID
+
+// maxManagedEndpointIDFileSize limits the read of the endpoint id file.
+const maxManagedEndpointIDFileSize = 4096
 
 // utf8BOM is the byte order mark that some Windows tools write at the start
 // of a UTF-8 file, such as Set-Content -Encoding UTF8 of PowerShell 5.1.
@@ -104,10 +94,13 @@ const utf8BOM = "\ufeff"
 //
 //  1. toolID, the tool's own id from its flag, variable or config key.
 //  2. SAFEDEP_ENDPOINT_ID.
-//  3. the first host of env whose EndpointID is not empty, such as
+//  3. cloud.endpoint_id of the user cloud file (see cloud.ReadUserEndpointID).
+//     The SafeDep CLI writes it at setup, so the tools that a shell or a
+//     scheduler starts with no SAFEDEP_ENDPOINT_ID name the same endpoint.
+//  4. the first host of env whose EndpointID is not empty, such as
 //     "gh:<repository>" on a GitHub-hosted runner, or
 //     "k8s:<cluster>/<namespace>/<workload>" in a Kubernetes Pod.
-//  4. the machine id of the host, with an empty ID. The last host of env is
+//  5. the machine id of the host, with an empty ID. The last host of env is
 //     always the environment.Machine, whose EndpointID is empty.
 //
 // A nil env is the Machine alone.
@@ -126,6 +119,10 @@ const utf8BOM = "\ufeff"
 // ValidateEndpointID. An invalid value is an error and not a skip. A fall
 // back to the machine id would merge the machines of a pool that share a
 // cloned machine id, which is the case that the variable is for.
+//
+// A user cloud file that cannot be read, or whose cloud.endpoint_id is not
+// valid, is an error for the same reason. SAFEDEP_ENDPOINT_ID comes before
+// the file, so it is the fix that the error names.
 //
 // A host id that fails ValidateEndpointID is an error for the same reason. A
 // long KUBE_CLUSTER_NAME, namespace and workload name can make a Kubernetes
@@ -147,6 +144,14 @@ func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEnd
 			return ResolvedEndpointID{}, fmt.Errorf("%s: %w. Set it to the name of the endpoint, or unset it", EndpointIDEnvVar, err)
 		}
 		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
+	}
+
+	id, err := readUserEndpointID()
+	if err != nil {
+		return ResolvedEndpointID{}, fmt.Errorf("%w. Set %s to the name of the endpoint", err, EndpointIDEnvVar)
+	}
+	if id != "" {
+		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceUserCloudFile}, nil
 	}
 
 	for _, host := range env.Hosts() {

@@ -28,6 +28,13 @@ const (
 // JSON or fails its schema.
 var ErrInvalidOutput = errors.New("toolcontract: the output does not match the contract")
 
+// kindTypes are the types that each output decodes into.
+var kindTypes = map[Kind]reflect.Type{
+	KindVersion:    reflect.TypeFor[Version](),
+	KindReport:     reflect.TypeFor[Report](),
+	KindConfigShow: reflect.TypeFor[ConfigShow](),
+}
+
 // maxOutputSize limits an output that a decode reads. A tool prints a few
 // kilobytes.
 const maxOutputSize = 4 << 20
@@ -85,7 +92,7 @@ func Validate(k Kind, data []byte) error {
 	if len(data) > maxOutputSize {
 		return fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidOutput, k, maxOutputSize)
 	}
-	if err := rejectDuplicateKeys(data); err != nil {
+	if err := rejectDuplicateKeys(data, kindTypes[k]); err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
@@ -128,32 +135,16 @@ func decode(k Kind, data []byte, out any) error {
 	return nil
 }
 
-// fieldNames are the JSON names of the fields of the types of the contract.
-var fieldNames = sync.OnceValue(func() map[string]bool {
-	names := map[string]bool{}
-	for _, v := range []any{Report{}, Issue{}, Check{}, Cloud{}, Updates{}, Wrote{}, Version{},
-		ConfigShow{}, Directory{}, ConfigKey{}, Origin{}, Locked{}} {
-		rt := reflect.TypeOf(v)
-		for i := range rt.NumField() {
-			names[strings.Split(rt.Field(i).Tag.Get("json"), ",")[0]] = true
-		}
-	}
-	return names
-})
-
-// opaqueKeys hold data of a tool that the decode keeps as it is, so their
-// keys map to no field.
-var opaqueKeys = map[string]bool{"tool_data": true, "value": true}
-
 // rejectDuplicateKeys fails when an object of data names one key twice, and
-// when a key differs from the name of a field only in case. encoding/json
-// matches a name with no regard to case, so the schema would pass "Wrote" as
-// an extra property and the decode would fill the field Wrote with data that
-// the schema did not check.
-func rejectDuplicateKeys(data []byte) error {
+// when a key of an object that decodes into a struct of the contract differs
+// from the name of a field only in case. encoding/json matches a name with no
+// regard to case, so the schema would pass "Wrote" as an extra property and
+// the decode would fill the field Wrote with data that the schema did not
+// check. An object that a tool owns, such as tool_data, can hold any key.
+func rejectDuplicateKeys(data []byte, target reflect.Type) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walkJSONValue(dec, nil, true); err != nil {
+	if err := walkJSONValue(dec, nil, target); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err == nil {
@@ -162,7 +153,46 @@ func rejectDuplicateKeys(data []byte) error {
 	return nil
 }
 
-func walkJSONValue(dec *json.Decoder, path []string, fields bool) error {
+// fieldOf returns the type of the field of the struct t that has the JSON
+// name key. ok is false when no field has that name.
+func fieldOf(t reflect.Type, key string) (reflect.Type, bool) {
+	for i := range t.NumField() {
+		if strings.Split(t.Field(i).Tag.Get("json"), ",")[0] == key {
+			return t.Field(i).Type, true
+		}
+	}
+	return nil, false
+}
+
+// foldsToField reports whether key differs from a field name of the struct
+// t only in case.
+func foldsToField(t reflect.Type, key string) bool {
+	for i := range t.NumField() {
+		if strings.EqualFold(strings.Split(t.Field(i).Tag.Get("json"), ",")[0], key) {
+			return true
+		}
+	}
+	return false
+}
+
+// elem gives the struct type behind a pointer or a slice, or nil for a type
+// that holds data of a tool, such as json.RawMessage, a map or any.
+func elem(t reflect.Type) reflect.Type {
+	for t != nil && (t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice) {
+		if t == reflect.TypeFor[json.RawMessage]() {
+			return nil
+		}
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	return t
+}
+
+// walkJSONValue reads one value. target is the struct that the value decodes
+// into, or nil.
+func walkJSONValue(dec *json.Decoder, path []string, target reflect.Type) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -180,10 +210,15 @@ func walkJSONValue(dec *json.Decoder, path []string, fields bool) error {
 				return fmt.Errorf("/%s: duplicate key", strings.Join(append(path, key), "/"))
 			}
 			seen[key] = true
-			if fields && !fieldNames()[key] && foldsToField(key) {
-				return fmt.Errorf("/%s: the key differs from the name of a field only in case", strings.Join(append(path, key), "/"))
+			var child reflect.Type
+			if t := elem(target); t != nil {
+				ft, ok := fieldOf(t, key)
+				if !ok && foldsToField(t, key) {
+					return fmt.Errorf("/%s: the key differs from the name of a field only in case", strings.Join(append(path, key), "/"))
+				}
+				child = ft
 			}
-			if err := walkJSONValue(dec, append(path, key), fields && !opaqueKeys[key]); err != nil {
+			if err := walkJSONValue(dec, append(path, key), child); err != nil {
 				return err
 			}
 		}
@@ -191,7 +226,7 @@ func walkJSONValue(dec *json.Decoder, path []string, fields bool) error {
 		return err
 	case json.Delim('['):
 		for i := 0; dec.More(); i++ {
-			if err := walkJSONValue(dec, append(path, strconv.Itoa(i)), fields); err != nil {
+			if err := walkJSONValue(dec, append(path, strconv.Itoa(i)), target); err != nil {
 				return err
 			}
 		}
@@ -199,13 +234,4 @@ func walkJSONValue(dec *json.Decoder, path []string, fields bool) error {
 		return err
 	}
 	return nil
-}
-
-func foldsToField(key string) bool {
-	for name := range fieldNames() {
-		if strings.EqualFold(key, name) {
-			return true
-		}
-	}
-	return false
 }

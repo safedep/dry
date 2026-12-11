@@ -42,14 +42,13 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "category": { "type": "string", "minLength": 1 },
-        "status": { "enum": ["pass", "warn", "fail"] },
+        "status": { "enum": ["pass", "warn", "fail", "off"] },
         "message": { "type": "string" },
         "fix": { "type": "string" }
       }
     },
     "cloud": {
       "type": "object",
-      "required": ["enabled", "apply_state"],
       "properties": {
         "enabled": { "type": "boolean" },
         "source": { "type": "string" },
@@ -57,7 +56,18 @@
         "fetcher": { "enum": ["daemon", "tool"] },
         "key_storage": { "type": "string" },
         "apply_state": { "enum": ["APPLIED", "STALE", "REJECTED", "DISABLED", "NONE"] },
-        "revision": { "type": "integer", "minimum": 0 }
+        "revision": { "type": "integer", "minimum": 0 },
+        "locks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "effect": { "type": "string" }
+            }
+          }
+        }
       }
     },
     "wrote": {

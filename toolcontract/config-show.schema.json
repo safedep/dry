@@ -4,7 +4,7 @@
   "title": "safedep.tool/1 config show",
   "description": "The output of <tool> config show --origin -o json. A tool adds fields within a major, so every object allows more properties.",
   "type": "object",
-  "required": ["directories", "keys"],
+  "required": ["keys"],
   "properties": {
     "file": { "type": "string" },
     "directories": {
@@ -41,7 +41,7 @@
             "type": "object",
             "required": ["by"],
             "properties": {
-              "by": { "type": "string", "minLength": 1 },
+              "by": { "description": "lock for a lock in cloud.yml, or the name of the lockdown switch of the tool, such as global_lockdown.", "type": "string", "minLength": 1 },
               "source": { "type": "string" },
               "contract_path": { "type": "string" }
             }

@@ -24,7 +24,8 @@ var fullReport = Report{
 	Issues:  []Issue{{Code: IssueConfigLocked, Detail: "package_admission.cooldown.min_age is locked"}},
 	Checks:  []Check{{Name: "shims.path_order", Category: "setup", Status: CheckFail, Message: "a user shim comes first", Fix: "safedep setup sync"}},
 	Cloud: &Cloud{Enabled: true, Source: "/etc/safedep/cloud.yml", Tenant: "platform-eng.acme.safedep.io", Fetcher: "daemon",
-		KeyStorage: "keychain", ApplyState: ApplyStateApplied, Revision: 52},
+		KeyStorage: "keychain", ApplyState: ApplyStateApplied, Revision: 52,
+		Locks: []CloudLock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules", Effect: "TRUST"}}},
 	Updates:  &Updates{SelfUpdate: "off"},
 	Wrote:    []Wrote{{Kind: WroteFile, Path: "/opt/safedep/pmg/shims/npm", Scope: "system"}, {Kind: WroteUnit, Name: "io.safedep.pmg", Scope: "system"}},
 	ToolData: json.RawMessage(`{"profile":"strict"}`),
@@ -38,7 +39,7 @@ var fullConfigShow = ConfigShow{
 	Keys: []ConfigKey{{
 		Key: "cooldown.days", Value: float64(3),
 		Origin: Origin{Layer: LayerCloud, Source: "https://api.safedep.io", ContractPath: "package_admission.cooldown.min_age", Revision: 52},
-		Locked: &Locked{By: LayerSharedManaged, Source: "/etc/safedep/cloud.yml", ContractPath: "package_admission.cooldown.min_age"},
+		Locked: &Locked{By: LockedByLock, Source: "/etc/safedep/cloud.yml", ContractPath: "package_admission.cooldown.min_age"},
 	}},
 }
 
@@ -102,6 +103,7 @@ func TestEachTypeNamesTheFieldsOfItsSchema(t *testing.T) {
 	assert.Equal(t, fields(Issue{}), props(report, "$defs", "issue"))
 	assert.Equal(t, fields(Check{}), props(report, "$defs", "check"))
 	assert.Equal(t, fields(Cloud{}), props(report, "$defs", "cloud"))
+	assert.Equal(t, fields(CloudLock{}), props(report, "$defs", "cloud", "properties", "locks", "items"))
 	assert.Equal(t, fields(Updates{}), props(report, "properties", "updates"))
 	assert.Equal(t, fields(Wrote{}), props(report, "$defs", "wrote"))
 	assert.Equal(t, fields(Version{}), props(version))
@@ -135,27 +137,105 @@ func TestDecodeReportTakesTheFieldsOfANewerTool(t *testing.T) {
 // the decode and not pass as a zero value.
 func TestDecodeReportRefusesABrokenReport(t *testing.T) {
 	for name, data := range map[string]string{
-		"no issues":                    `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok"}`,
-		"null issues":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":null}`,
-		"another schema":               `{"schema":"safedep.tool.report/2","tool":"pmg","state":"ok","issues":[]}`,
-		"no result and no state":       `{"schema":"safedep.tool.report/1","tool":"pmg","issues":[]}`,
-		"a result with no changed":     `{"schema":"safedep.tool.report/1","tool":"pmg","result":"ok","issues":[]}`,
-		"an unknown state":             `{"schema":"safedep.tool.report/1","tool":"pmg","state":"fine","issues":[]}`,
-		"an unknown result":            `{"schema":"safedep.tool.report/1","tool":"pmg","result":"done","changed":true,"issues":[]}`,
-		"an issue code in lower":       `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[{"code":"locked"}]}`,
-		"a check with no status":       `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"checks":[{"name":"a","category":"b"}]}`,
-		"a relative path in wrote":     `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","path":"shims/npm"}]}`,
-		"a wrote entry with no key":    `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file"}]}`,
-		"a key twice":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","state":"broken","issues":[]}`,
-		"two documents":                `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[]} {}`,
-		"not JSON":                     `state: ok`,
-		"a field name in another case": `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrotE":[{}]}`,
-		"a field name with a long s":   `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"\u017ftate":"bad"}`,
+		"no issues":                               `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok"}`,
+		"null issues":                             `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":null}`,
+		"another schema":                          `{"schema":"safedep.tool.report/2","tool":"pmg","state":"ok","issues":[]}`,
+		"no result and no state":                  `{"schema":"safedep.tool.report/1","tool":"pmg","issues":[]}`,
+		"a result with no changed":                `{"schema":"safedep.tool.report/1","tool":"pmg","result":"ok","issues":[]}`,
+		"an unknown state":                        `{"schema":"safedep.tool.report/1","tool":"pmg","state":"fine","issues":[]}`,
+		"an unknown result":                       `{"schema":"safedep.tool.report/1","tool":"pmg","result":"done","changed":true,"issues":[]}`,
+		"an issue code in lower":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[{"code":"locked"}]}`,
+		"a check with no status":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"checks":[{"name":"a","category":"b"}]}`,
+		"a relative path in wrote":                `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","path":"shims/npm"}]}`,
+		"a wrote entry with no key":               `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file"}]}`,
+		"a key twice":                             `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","state":"broken","issues":[]}`,
+		"two documents":                           `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[]} {}`,
+		"not JSON":                                `state: ok`,
+		"a field name in another case":            `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrotE":[{}]}`,
+		"a field name in another case in a check": `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"checks":[{"name":"a","category":"b","status":"pass","STATUS":"fail"}]}`,
+		"a field name with a long s":              `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"\u017ftate":"bad"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := DecodeReport([]byte(data))
 			assert.ErrorIs(t, err, ErrInvalidOutput)
 		})
+	}
+}
+
+// pmg prints its status report with keys that it published before the
+// contract: schema_version, health, a cloud object with policy, and checks
+// with the status off. Once it adds schema, tool, state and issues, the CLI
+// must read the report, so pmg keeps its keys in place.
+func TestDecodeReportTakesTheStatusReportOfPmg(t *testing.T) {
+	data := []byte(`{
+	  "schema": "safedep.tool.report/1", "tool": "pmg", "state": "degraded", "issues": [],
+	  "schema_version": 1, "version": "2.4.0", "commit": "8957dc6", "health": "degraded", "protected": true,
+	  "config": {"path": "/etc/safedep/pmg/config.yml", "source": "global_locked", "proxy_install_only": false},
+	  "security": {"trusted_packages": [], "telemetry": true, "event_logging": true},
+	  "shell_integration": {"shell": "zsh", "aliases": true, "shims_in_path": true,
+	    "user_shims": {"installed": false}, "system_shims": {"installed": true, "dir": "/opt/safedep/pmg/shims"}},
+	  "layers": {"threat_intel": true, "cooldown": {"enabled": true, "days": 7},
+	    "sandbox": {"enabled": false, "driver": "", "ready": false, "enforce_always": false},
+	    "ca": {"trusted": true, "scope": "system", "installed": true},
+	    "proxy": {"running": false, "registries": [{"name": "npmjs", "ecosystem": "npm"}]}},
+	  "cloud": {"enabled": true, "endpoint_id": "ep_1", "credentials": "keychain",
+	    "policy": {"enabled": true, "state": "APPLIED", "revision": 52, "block_entries": 1, "trust_entries": 0,
+	      "keys": [{"key": "cooldown.days", "path": "package_admission.cooldown.min_age"}]}},
+	  "checks": [{"name": "ca.trusted", "category": "proxy", "status": "off", "message": "Not checked"},
+	    {"name": "shims.path_order", "category": "shell", "status": "warn", "fix": "safedep setup sync"}]
+	}`)
+	r, err := DecodeReport(data)
+	require.NoError(t, err)
+	assert.Equal(t, StateDegraded, r.State)
+	assert.True(t, r.Cloud.Enabled)
+	assert.Equal(t, CheckOff, r.Checks[0].Status)
+}
+
+// An object that a tool owns can hold a key that differs from a field name
+// of the contract only in case. Only an object that decodes into a struct of
+// the contract refuses such a key.
+func TestDecodeReportTakesAnyKeyInAnObjectOfTheTool(t *testing.T) {
+	data := []byte(`{"schema":"safedep.tool.report/1","tool":"gryph","state":"ok","issues":[],
+	  "profile":{"Name":"strict","State":"x"},"tool_data":{"Wrote":[1],"Issues":{"Code":2}},
+	  "cloud":{"policy":{"Enabled":true}}}`)
+	_, err := DecodeReport(data)
+	assert.NoError(t, err)
+}
+
+// A tool builds its output from these types. A nil list must write [], or
+// the output of a tool with no issue fails the schema that the CLI checks.
+func TestNilListsWriteAnEmptyList(t *testing.T) {
+	for kind, v := range map[Kind]any{
+		KindReport:     Report{Schema: ReportSchema, Tool: "pmg", State: StateOK},
+		KindVersion:    Version{Tool: "pmg", Version: "1.0.0", OS: "linux", Arch: "amd64"},
+		KindConfigShow: ConfigShow{},
+	} {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		assert.NoError(t, Validate(kind, data), string(data))
+	}
+}
+
+// The config show example of the design decodes: a tool can leave out its
+// folders, and a lock of cloud.yml shows as "lock".
+func TestDecodeConfigShowTakesTheExampleOfTheDesign(t *testing.T) {
+	data := []byte(`{ "file": "/etc/safedep/pmg/config.yml",
+	  "keys": [
+	    { "key": "dependency_cooldown.days", "value": 14,
+	      "origin": { "layer": "managed", "source": "/etc/safedep/pmg/config.yml" },
+	      "locked": { "by": "lock", "source": "/etc/safedep/cloud.yml",
+	                  "contract_path": "package_admission.cooldown.min_age" } } ] }`)
+	c, err := DecodeConfigShow(data)
+	require.NoError(t, err)
+	assert.Equal(t, LockedByLock, c.Keys[0].Locked.By)
+	assert.Equal(t, float64(14), c.Keys[0].Value)
+}
+
+// The status command exits by its state, as the compliance values of the
+// CLI do, so a script of an MDM can read the exit code alone.
+func TestStateExitCode(t *testing.T) {
+	for s, want := range map[State]int{StateOK: 0, StateDegraded: 10, StateBroken: 1, StateNotSetUp: 1, "unknown": 1} {
+		assert.Equal(t, want, s.ExitCode(), s)
 	}
 }
 

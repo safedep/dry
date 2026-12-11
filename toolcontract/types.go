@@ -33,6 +33,20 @@ const (
 	StateNotSetUp State = "not_set_up"
 )
 
+// ExitCode returns the exit code of the status command for the state s: ok
+// 0, degraded 10, broken 1 and not_set_up 1. They are the exit codes of the
+// matching compliance values of the SafeDep CLI. An unknown state exits with
+// 1.
+func (s State) ExitCode() int {
+	switch s {
+	case StateOK:
+		return ExitOK
+	case StateDegraded:
+		return ExitPartial
+	}
+	return ExitFailed
+}
+
 // Report is the output of the setup commands and of the status command, with
 // the schema safedep.tool.report/1. A setup command fills Result and
 // Changed. The status command fills State. Issues is never nil, so the JSON
@@ -67,6 +81,8 @@ const (
 	CheckPass CheckStatus = "pass"
 	CheckWarn CheckStatus = "warn"
 	CheckFail CheckStatus = "fail"
+	// CheckOff: the check does not apply, because its feature is off.
+	CheckOff CheckStatus = "off"
 )
 
 // Check is one check of a status report.
@@ -88,7 +104,9 @@ const (
 	ApplyStateNone     = "NONE"
 )
 
-// Cloud is the cloud link of a tool in a status report.
+// Cloud is the cloud link of a tool in a status report. A tool keeps the
+// keys of the cloud link that it already publishes, such as the policy
+// object of pmg, so no field is required.
 type Cloud struct {
 	// Enabled reports whether the tool links to SafeDep Cloud.
 	Enabled bool `json:"enabled"`
@@ -101,10 +119,21 @@ type Cloud struct {
 	// KeyStorage is the key storage of the user cloud file, in user mode.
 	KeyStorage string `json:"key_storage,omitempty"`
 	// ApplyState is one of the ApplyState values.
-	ApplyState string `json:"apply_state"`
+	ApplyState string `json:"apply_state,omitempty"`
 	// Revision is the revision of the policy that the tool applies. It is 0
 	// when the tool applies none.
 	Revision uint64 `json:"revision,omitempty"`
+	// Locks are the entries of the lock list of the shared managed file
+	// that apply to the tool: each path that the tool binds to a key.
+	Locks []CloudLock `json:"locks,omitempty"`
+}
+
+// CloudLock is one lock of the shared managed file that applies to a tool.
+type CloudLock struct {
+	// Path is the contract path, such as package_admission.cooldown.min_age.
+	Path string `json:"path"`
+	// Effect is set only on core.package_rules, as in the file.
+	Effect string `json:"effect,omitempty"`
 }
 
 // Updates is the update state of a tool in a status report.
@@ -141,7 +170,7 @@ type Wrote struct {
 type ConfigShow struct {
 	// File is the config file of the user that the tool reads, if any.
 	File        string      `json:"file,omitempty"`
-	Directories []Directory `json:"directories"`
+	Directories []Directory `json:"directories,omitempty"`
 	Keys        []ConfigKey `json:"keys"`
 }
 
@@ -185,10 +214,46 @@ type Origin struct {
 	Revision uint64 `json:"revision,omitempty"`
 }
 
+// LockedByLock is the value of Locked.By for a lock in the shared managed
+// file.
+const LockedByLock = "lock"
+
 // Locked says which lock keeps the value of a key.
 type Locked struct {
-	// By is the layer that holds the lock, such as shared_managed.
+	// By is LockedByLock for a lock in the shared managed file, or the name
+	// of the lockdown switch of the tool, such as global_lockdown of pmg or
+	// managed.lockdown of vet.
 	By           string `json:"by"`
 	Source       string `json:"source,omitempty"`
 	ContractPath string `json:"contract_path,omitempty"`
+}
+
+// MarshalJSON writes an empty list for nil Issues, because the schema needs
+// the list in every report.
+func (r Report) MarshalJSON() ([]byte, error) {
+	type plain Report
+	if r.Issues == nil {
+		r.Issues = []Issue{}
+	}
+	return json.Marshal(plain(r))
+}
+
+// MarshalJSON writes an empty list for nil UseCases, because the schema needs
+// the list.
+func (v Version) MarshalJSON() ([]byte, error) {
+	type plain Version
+	if v.UseCases == nil {
+		v.UseCases = []string{}
+	}
+	return json.Marshal(plain(v))
+}
+
+// MarshalJSON writes an empty list for nil Keys, because the schema needs the
+// list.
+func (c ConfigShow) MarshalJSON() ([]byte, error) {
+	type plain ConfigShow
+	if c.Keys == nil {
+		c.Keys = []ConfigKey{}
+	}
+	return json.Marshal(plain(c))
 }

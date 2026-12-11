@@ -30,4 +30,3 @@ func TestTheSchemaAndLoadAcceptTheExamplesOfTheDocs(t *testing.T) {
 		assert.NoError(t, err, "example %d", i)
 	}
 }
-

@@ -20,70 +20,70 @@ import (
 // the accessors are a stable API for the meaning of a key. A tool reads a key
 // through its accessor, so that every tool applies the same default.
 type Document struct {
-	Version       int                `yaml:"version" json:"version"`
-	MinCLIVersion string             `yaml:"min_cli_version,omitempty" json:"min_cli_version,omitempty"`
-	Cloud         Cloud              `yaml:"cloud,omitempty" json:"cloud,omitempty"`
-	Endpoint      Endpoint           `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Labels        map[string]string  `yaml:"labels,omitempty" json:"labels,omitempty"`
-	UseCases      map[string]UseCase `yaml:"use_cases,omitempty" json:"use_cases,omitempty"`
-	Tools         map[string]Tool    `yaml:"tools,omitempty" json:"tools,omitempty"`
-	Distribution  Distribution       `yaml:"distribution,omitempty" json:"distribution,omitempty"`
-	Network       Network            `yaml:"network,omitempty" json:"network,omitempty"`
-	Support       Support            `yaml:"support,omitempty" json:"support,omitempty"`
-	Integrity     Integrity          `yaml:"integrity,omitempty" json:"integrity,omitempty"`
-	Lock          []Lock             `yaml:"lock,omitempty" json:"lock,omitempty"`
+	Version       int                `yaml:"version"`
+	MinCLIVersion string             `yaml:"min_cli_version,omitempty"`
+	Cloud         Cloud              `yaml:"cloud,omitempty"`
+	Endpoint      Endpoint           `yaml:"endpoint,omitempty"`
+	Labels        map[string]string  `yaml:"labels,omitempty"`
+	UseCases      map[string]UseCase `yaml:"use_cases,omitempty"`
+	Tools         map[string]Tool    `yaml:"tools,omitempty"`
+	Distribution  Distribution       `yaml:"distribution,omitempty"`
+	Network       Network            `yaml:"network,omitempty"`
+	Support       Support            `yaml:"support,omitempty"`
+	Integrity     Integrity          `yaml:"integrity,omitempty"`
+	Lock          []Lock             `yaml:"lock,omitempty"`
 }
 
 // Cloud is the cloud link. KeyStorage and EndpointID are keys of the user
 // cloud file only. EndpointURL is a key of the shared managed file only.
 type Cloud struct {
-	Enabled     *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Tenant      string `yaml:"tenant,omitempty" json:"tenant,omitempty"`
-	EndpointURL string `yaml:"endpoint_url,omitempty" json:"endpoint_url,omitempty"`
-	APIKeyFile  string `yaml:"api_key_file,omitempty" json:"api_key_file,omitempty"`
-	StaleAfter  string `yaml:"stale_after,omitempty" json:"stale_after,omitempty"`
-	KeyStorage  string `yaml:"key_storage,omitempty" json:"key_storage,omitempty"`
-	EndpointID  string `yaml:"endpoint_id,omitempty" json:"endpoint_id,omitempty"`
+	Enabled     *bool  `yaml:"enabled,omitempty"`
+	Tenant      string `yaml:"tenant,omitempty"`
+	EndpointURL string `yaml:"endpoint_url,omitempty"`
+	APIKeyFile  string `yaml:"api_key_file,omitempty"`
+	StaleAfter  string `yaml:"stale_after,omitempty"`
+	KeyStorage  string `yaml:"key_storage,omitempty"`
+	EndpointID  string `yaml:"endpoint_id,omitempty"`
 }
 
 // Endpoint describes the machine to SafeDep Cloud.
 type Endpoint struct {
-	AssetTag string `yaml:"asset_tag,omitempty" json:"asset_tag,omitempty"`
+	AssetTag string `yaml:"asset_tag,omitempty"`
 }
 
 // UseCase is one entry of use_cases.
 type UseCase struct {
-	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
 // Tool is one entry of tools. Binary is a key of the shared managed file only.
 type Tool struct {
-	Cloud  *bool  `yaml:"cloud,omitempty" json:"cloud,omitempty"`
-	Setup  string `yaml:"setup,omitempty" json:"setup,omitempty"`
-	Binary string `yaml:"binary,omitempty" json:"binary,omitempty"`
+	Cloud  *bool  `yaml:"cloud,omitempty"`
+	Setup  string `yaml:"setup,omitempty"`
+	Binary string `yaml:"binary,omitempty"`
 }
 
 // Distribution says which tool versions IT installs.
 type Distribution struct {
-	Channel string `yaml:"channel,omitempty" json:"channel,omitempty"`
-	Suite   string `yaml:"suite,omitempty" json:"suite,omitempty"`
+	Channel string `yaml:"channel,omitempty"`
+	Suite   string `yaml:"suite,omitempty"`
 }
 
 // Network is the route to SafeDep Cloud of a managed endpoint.
 type Network struct {
-	Proxy  string `yaml:"proxy,omitempty" json:"proxy,omitempty"`
-	CAFile string `yaml:"ca_file,omitempty" json:"ca_file,omitempty"`
+	Proxy  string `yaml:"proxy,omitempty"`
+	CAFile string `yaml:"ca_file,omitempty"`
 }
 
 // Support is the help desk text that a tool shows in a block message.
 type Support struct {
-	Contact string `yaml:"contact,omitempty" json:"contact,omitempty"`
-	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+	Contact string `yaml:"contact,omitempty"`
+	URL     string `yaml:"url,omitempty"`
 }
 
 // Integrity says what the per-user job does when a tool setup changed.
 type Integrity struct {
-	Response string `yaml:"response,omitempty" json:"response,omitempty"`
+	Response string `yaml:"response,omitempty"`
 }
 
 // Lock is one entry of lock. It names a path of the policy contract, such as
@@ -92,15 +92,17 @@ type Integrity struct {
 // cloud and refuses an environment variable or a flag for the key.
 //
 // Effect is set only on core.package_rules. With TRUST the tool drops the
-// trust entries from the cloud and keeps the block entries.
+// trust entries from the cloud and keeps the block entries. An effect that
+// this version does not know reads as no effect, so the lock holds the whole
+// path, and Load reports it.
 //
 // A lock is fixed: the value at its path never changes. An entry with a key
 // that this version does not know is still a lock on its path. The reader
 // reports the key and keeps the lock, so a newer file never loosens a lock
 // on an older tool.
 type Lock struct {
-	Path   string `yaml:"path" json:"path"`
-	Effect string `yaml:"effect,omitempty" json:"effect,omitempty"`
+	Path   string `yaml:"path"`
+	Effect string `yaml:"effect,omitempty"`
 }
 
 // The values of the enumerated keys that this version knows. A value that
@@ -116,7 +118,6 @@ const (
 	ChannelStable = "stable"
 
 	LockEffectTrust = "TRUST"
-	LockEffectBlock = "BLOCK"
 )
 
 // defaultStaleAfter is the default of cloud.stale_after.

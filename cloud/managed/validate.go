@@ -1,13 +1,14 @@
 package managed
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/toolcontract"
-	"github.com/safedep/dry/log"
 )
 
 // scope is the file that a document comes from. The user cloud file has the
@@ -33,6 +34,13 @@ var userOnly = map[string]bool{"cloud.key_storage": true, "cloud.endpoint_id": t
 // checker reads a tree into a Document. Load reads with strict false: an
 // unknown key is a warning and an unknown value of an enumerated key is an
 // issue. Marshal reads with strict true, and both are faults.
+//
+// The user cloud file is lenient in one more way. Tools that read it with
+// cloud.ReadUserCloudFile take only the tenant, the key storage and the
+// endpoint id, and accept every other content. So a key with a value that is
+// not valid there is an issue, and the reader drops the key. Only a fault
+// that cloud.ReadUserCloudFile also refuses, such as an unknown key storage,
+// makes the file invalid.
 type checker struct {
 	scope   scope
 	strict  bool
@@ -74,8 +82,9 @@ func check(tree *node, sc scope, strict bool) (*checker, error) {
 }
 
 // each calls fn for each key of the map n. A null value is a key that is not
-// set, so fn does not see it.
-func each(n *node, path string, fn func(key, child string, v *node, line int) error) error {
+// set, so fn does not see it. In the user cloud file, a fault of fn that is
+// not hard becomes an issue, and the key is dropped.
+func (c *checker) each(n *node, path string, fn func(key, child string, v *node, line int) error) error {
 	for i, k := range n.keys {
 		v := n.vals[i]
 		if v.kind == kindNull {
@@ -85,15 +94,30 @@ func each(n *node, path string, fn func(key, child string, v *node, line int) er
 		if line == 0 {
 			line = v.line
 		}
-		if err := fn(k, join(path, k), v, line); err != nil {
+		if err := c.soften(fn(k, join(path, k), v, line)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// soften turns a fault of the user cloud file that is not hard into an
+// issue.
+func (c *checker) soften(err error) error {
+	var f *fault
+	if err == nil || c.scope != scopeUser || c.strict || !errors.As(err, &f) || f.hard {
+		return err
+	}
+	c.issue(f.key + " " + f.reason + ". The tools ignore the key")
+	return nil
+}
+
+func (c *checker) issue(detail string) {
+	c.issues = append(c.issues, toolcontract.Issue{Code: toolcontract.IssueUnsupportedValue, Detail: detail})
+}
+
 func (c *checker) root(n *node) error {
-	return each(n, "", func(k, path string, v *node, line int) error {
+	return c.each(n, "", func(k, path string, v *node, line int) error {
 		if err := c.scoped(path, line); err != nil {
 			return err
 		}
@@ -146,10 +170,10 @@ func (c *checker) scoped(path string, line int) error {
 	return nil
 }
 
-func (c *checker) unknownKey(k, path string, line int) error {
-	if !unknownKeyName.MatchString(k) {
-		return &fault{line: line, key: path, reason: "is not a key name. A key is a plain name of letters, digits, _ and -"}
-	}
+// unknownKey records a key that version 1 does not know. path names the key
+// only when it is a plain name, as join makes it, so a token that a person
+// pasted as a key never reaches the log or the check-in.
+func (c *checker) unknownKey(_, path string, line int) error {
 	if c.strict {
 		return &fault{line: line, key: path, reason: "is not a key of version 1 of the file"}
 	}
@@ -161,7 +185,7 @@ func (c *checker) mapOf(v *node, path string, fn func(k, path string, v *node, l
 	if v.kind != kindMap {
 		return &fault{line: v.line, key: path, reason: "is not a map of keys"}
 	}
-	return each(v, path, func(k, child string, cv *node, line int) error {
+	return c.each(v, path, func(k, child string, cv *node, line int) error {
 		if err := c.scoped(child, line); err != nil {
 			return err
 		}
@@ -175,6 +199,9 @@ func (c *checker) cloud(k, path string, v *node, line int) error {
 	case "enabled":
 		c.doc.Cloud.Enabled, err = boolValue(v, path)
 	case "tenant":
+		if c.scope == scopeUser {
+			return c.userTenant(v, path)
+		}
 		c.doc.Cloud.Tenant, err = c.str(v, path, c.rules.checkTenant)
 	case "endpoint_url":
 		c.doc.Cloud.EndpointURL, err = c.str(v, path, func(s string) string { return checkURL(s, "https") })
@@ -193,6 +220,25 @@ func (c *checker) cloud(k, path string, v *node, line int) error {
 	return err
 }
 
+// userTenant reads the tenant of the user cloud file as
+// cloud.ReadUserCloudFile does: with no white space at the start or the end,
+// and a blank tenant is no tenant. A tenant that is not a tenant domain is an
+// issue and stays, so that Load and Detect agree on user mode.
+func (c *checker) userTenant(v *node, path string) error {
+	s, err := textValue(v, path)
+	if err != nil {
+		return err
+	}
+	s = strings.TrimSpace(s)
+	if s != "" {
+		if r := c.rules.checkTenant(s); r != "" {
+			c.issue(path + " " + r)
+		}
+	}
+	c.doc.Cloud.Tenant = s
+	return nil
+}
+
 // cloudScoped reads the keys of cloud that only the user cloud file has.
 func (c *checker) cloudScoped(k, path string, v *node, line int) error {
 	if userOnly[path] && c.scope == scopeManaged && c.strict {
@@ -204,12 +250,18 @@ func (c *checker) cloudScoped(k, path string, v *node, line int) error {
 	var err error
 	switch k {
 	case "key_storage":
+		// cloud.ReadUserCloudFile refuses an unknown key storage, because a
+		// wrong guess reads a plaintext file that the user did not choose.
 		c.doc.Cloud.KeyStorage, err = c.str(v, path, func(s string) string {
 			if s != string(cloud.KeyStorageKeychain) && s != string(cloud.KeyStorageFile) {
 				return fmt.Sprintf("must be %s or %s", cloud.KeyStorageKeychain, cloud.KeyStorageFile)
 			}
 			return ""
 		})
+		var f *fault
+		if errors.As(err, &f) {
+			f.hard = true
+		}
 	case "endpoint_id":
 		c.doc.Cloud.EndpointID, err = c.str(v, path, func(s string) string {
 			if endpointidentity.ValidateEndpointID(s) != nil {
@@ -241,7 +293,7 @@ func (c *checker) labels(v *node, path string, keyLine int) error {
 		return &fault{line: v.line, key: path, reason: "is not a map of labels"}
 	}
 	labels := map[string]string{}
-	err := each(v, path, func(k, child string, lv *node, line int) error {
+	err := c.each(v, path, func(k, child string, lv *node, line int) error {
 		value, err := textValue(lv, child)
 		if err != nil {
 			return err
@@ -269,7 +321,7 @@ func (c *checker) useCases(v *node, path string) error {
 		return &fault{line: v.line, key: path, reason: "is not a map of use cases"}
 	}
 	out := map[string]UseCase{}
-	err := each(v, path, func(id, child string, uv *node, line int) error {
+	err := c.each(v, path, func(id, child string, uv *node, line int) error {
 		if !useCaseID.MatchString(id) {
 			return &fault{line: line, key: child, reason: "is not a use case id: a lower case letter, then 1 to 40 lower case letters, digits or _"}
 		}
@@ -299,7 +351,7 @@ func (c *checker) tools(v *node, path string) error {
 		return &fault{line: v.line, key: path, reason: "is not a map of tools"}
 	}
 	out := map[string]Tool{}
-	err := each(v, path, func(name, child string, tv *node, line int) error {
+	err := c.each(v, path, func(name, child string, tv *node, line int) error {
 		if !toolName.MatchString(name) {
 			return &fault{line: line, key: child, reason: "is not a tool name: a lower case letter, then 1 to 30 lower case letters, digits or -"}
 		}
@@ -307,7 +359,7 @@ func (c *checker) tools(v *node, path string) error {
 			return &fault{line: tv.line, key: child, reason: "is not a map of keys"}
 		}
 		var t Tool
-		err := each(tv, child, func(k, p string, fv *node, fl int) error {
+		err := c.each(tv, child, func(k, p string, fv *node, fl int) error {
 			if c.scope == scopeUser && managedOnly["tools."+k] {
 				return &fault{line: fl, key: p, reason: "is a key of the shared managed file only. The user cloud file cannot set it"}
 			}
@@ -407,7 +459,7 @@ func (c *checker) locks(v *node, path string) error {
 			return &fault{line: item.line, key: p, reason: "is not a map with a path"}
 		}
 		var l Lock
-		err := each(item, p, func(k, kp string, fv *node, fl int) error {
+		err := c.each(item, p, func(k, kp string, fv *node, fl int) error {
 			var err error
 			switch k {
 			case "path":
@@ -418,12 +470,7 @@ func (c *checker) locks(v *node, path string) error {
 					return ""
 				})
 			case "effect":
-				l.Effect, err = c.str(fv, kp, func(s string) string {
-					if s != LockEffectTrust && s != LockEffectBlock {
-						return fmt.Sprintf("must be %s or %s", LockEffectTrust, LockEffectBlock)
-					}
-					return ""
-				})
+				l.Effect, err = c.lockEffect(fv, kp)
 			default:
 				err = c.unknownKey(k, kp, fl)
 			}
@@ -441,6 +488,21 @@ func (c *checker) locks(v *node, path string) error {
 		c.doc.Lock = append(c.doc.Lock, l)
 	}
 	return nil
+}
+
+// lockEffect reads the effect of a lock. An effect that this version does
+// not know leaves no effect, so the entry locks the whole path: a tool that
+// cannot honour an entry drops the cloud value at its path.
+func (c *checker) lockEffect(v *node, path string) (string, error) {
+	s, err := c.str(v, path, func(string) string { return "" })
+	if err != nil || s == LockEffectTrust {
+		return s, err
+	}
+	if c.strict {
+		return "", &fault{line: v.line, key: path, reason: "must be " + LockEffectTrust}
+	}
+	c.issue(path + " has a value that this version does not know, so the lock holds the whole path")
+	return "", nil
 }
 
 // str reads a string scalar and checks it with rule, which returns the
@@ -473,11 +535,7 @@ func (c *checker) enum(v *node, path string, known ...string) (string, error) {
 	if c.strict {
 		return "", &fault{line: v.line, key: path, reason: "has a value that this version does not know"}
 	}
-	log.Warnf("cloud/managed: %s has a value that this version does not know, so the entry does nothing", path)
-	c.issues = append(c.issues, toolcontract.Issue{
-		Code:   toolcontract.IssueUnsupportedValue,
-		Detail: path + " has a value that this version does not know, so the entry does nothing",
-	})
+	c.issue(path + " has a value that this version does not know, so the entry does nothing")
 	return s, nil
 }
 

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -87,7 +90,37 @@ func validateSchema(data []byte) error {
 		return fmt.Errorf("cloud/managed: convert cloud.yml to JSON: %w", err)
 	}
 	if err := s.Validate(doc); err != nil {
-		return fmt.Errorf("%w: cloud.yml does not match its schema: %w", ErrInvalidConfig, err)
+		// The text of the validator can quote a value, so the error names
+		// only the keys.
+		var ve *jsonschema.ValidationError
+		if errors.As(err, &ve) {
+			return fmt.Errorf("%w: cloud.yml does not match its schema at %s", ErrInvalidConfig, strings.Join(schemaFaults(ve), ", "))
+		}
+		return fmt.Errorf("%w: cloud.yml does not match its schema", ErrInvalidConfig)
 	}
 	return nil
+}
+
+// schemaFaults returns the dotted path of each value that fails, with "?"
+// for a key that is not a plain name, as join writes it.
+func schemaFaults(ve *jsonschema.ValidationError) []string {
+	if len(ve.Causes) == 0 {
+		path := ""
+		for _, k := range ve.InstanceLocation {
+			path = join(path, k)
+		}
+		if path == "" {
+			path = "the top level"
+		}
+		return []string{path}
+	}
+	var out []string
+	for _, c := range ve.Causes {
+		for _, p := range schemaFaults(c) {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }

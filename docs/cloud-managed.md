@@ -152,13 +152,14 @@ case managed.LoadedUnconfigured:
 | `invalid_config` | the first managed source fails the check of the owner | that source | wraps `ErrUntrustedSource` |
 | `invalid_config` | the first managed source fails a check of the content, or cannot be read | that source | `*ConfigError`, wraps `ErrInvalidConfig` |
 | `invalid_config` | the folder of the managed sources cannot be found | `%ProgramData%\safedep\cloud.yml` | wraps `ErrInvalidConfig` |
-| `invalid_config` | no managed source, and the user cloud file fails a check | the user cloud file | `*ConfigError`, wraps `ErrInvalidConfig` and `cloud.ErrInvalidUserCloudFile` |
+| `invalid_config` | no managed source, and the user cloud file cannot be read, does not parse, or has an unknown `cloud.key_storage` | the user cloud file | `*ConfigError`, wraps `ErrInvalidConfig` and `cloud.ErrInvalidUserCloudFile` |
 | `user` | no managed source, and a valid user cloud file names a tenant | the user cloud file | nil |
 | `unconfigured` | no managed source, and no user cloud file or no tenant in it | empty | nil |
 
 - In `invalid_config` mode every tool drops the cloud layer, and the user cloud file does not decide.
-- `Load` and `Detect` agree on the mode of a valid file. Where the content is not valid, `Detect`
-  returns `managed` or `user` and `Load` returns `invalid_config`.
+- `Load` and `Detect` agree on the mode of a valid file. Where the content of a managed source is not
+  valid, `Detect` returns `managed` and `Load` returns `invalid_config`. On a user cloud file they
+  always agree: see [Scopes](#scopes).
 - `Load` reads the macOS profile as a property list, in the XML or the binary form, and every other
   source as YAML. Both forms decode into one tree, and one validator checks the tree. So the profile
   and the file follow the same rules.
@@ -171,10 +172,11 @@ case managed.LoadedUnconfigured:
   | --- | --- |
   | `CONFIG_CONFLICT` | a second managed source is present. The first one applies. On macOS the profile wins over the file |
   | `SHADOWED_USER_CLOUD_FILE` | a user cloud file is present on a managed endpoint. No tool reads it there |
-  | `UNSUPPORTED_VALUE` | an enumerated key has a value that this version does not know. The entry that holds it does nothing |
+  | `UNSUPPORTED_VALUE` | an enumerated key has a value that this version does not know, and the entry that holds it does nothing. In the user cloud file, also a key with a value that is not valid, which the reader drops |
 
-- `Snapshot.UnknownKeys` holds the dotted path of each key that version 1 does not know. `Load` writes
-  a warning to the log for each one, and check-in carries them.
+- `Snapshot.UnknownKeys` holds the dotted path of each key that version 1 does not know. Check-in
+  carries them. `Load` writes a warning to the log for each unknown key and each issue, once for each
+  source in a process.
 
 ### Errors
 
@@ -184,8 +186,11 @@ so the error of the profile names only the key.
 
 - An error never quotes a value. A person can paste an API key into the file, and status output and
   logs show the error.
-- An error names a key that the person chose, such as a label name, only when it is a plain name. It
-  shows any other key as `?`.
+- An error and `UnknownKeys` name a key only when it is a plain name: at most 40 lower case letters,
+  digits, `_` and `-`. They show any other key as `?`, so a token that a person pasted as a key never
+  reaches a log or the check-in.
+- An error of `Marshal` against the JSON Schema names only the keys that fail, and not the text of the
+  validator, which can quote a value.
 - The parse errors of the YAML and the property list libraries can quote the file. `Load` keeps only
   the line.
 
@@ -231,7 +236,7 @@ lock:
 | `version` | `1` | required in the shared managed file. The user cloud file can leave it out | both |
 | `min_cli_version` | a semantic version, such as `1.8.0` | none (`OutdatedFor`) | both |
 | `cloud.enabled` | `true` or `false`. `false` turns the cloud link off for every tool | `true` (`CloudEnabled`) | both |
-| `cloud.tenant` | a tenant domain, `<team>.<organization>.<host>`, in lower case | required in the shared managed file when the cloud link is on | both |
+| `cloud.tenant` | a tenant domain, `<team>.<organization>.<host>` | required in the shared managed file when the cloud link is on | both |
 | `cloud.endpoint_url` | an `https` URL with no user and no password | `https://api.safedep.io` | managed |
 | `cloud.api_key_file` | an absolute path | `cloud/api-key` in the machine folder (`APIKeyFilePath`) | both |
 | `cloud.stale_after` | a count and `h` or `d`, from `1h` to `90d` | `7d` (`StaleAfter`) | both |
@@ -254,8 +259,10 @@ lock:
 
 - The fields of `Document` hold the values of the file and nothing else. The defaults are in the
   accessors, and only the accessors are a stable API for the meaning of a key.
-- A tenant domain has at least three labels, because the server splits it at the first two dots. The
-  API limits it to 253 characters.
+- A tenant domain has at least three parts that are not empty, because the server splits it at the
+  first two dots and looks up the team and the organization by their slugs. A slug can hold `_` and
+  has no length limit of a DNS label, so `my_team.acme-com.safedep.io` is valid. A tenant domain holds
+  no white space, control or format character, and the API limits it to 253 characters.
 - A label name and a label value follow the rules of the API for the label `managed/<name>`, which the
   daemon sends: the name has at most 75 letters, digits and the characters `_ . $ # -`, and the value
   has at most 256 characters. The file holds at most 30 labels: the check-in takes 32, and every tool
@@ -275,24 +282,35 @@ IT keeps the file in MDM for years, so a newer file must work with an older tool
 | --- | --- |
 | `version` is not 1 | `invalid_config`. A higher major can change what a key means |
 | a key that version 1 does not know | a warning, and the dotted path in `UnknownKeys` |
-| a key that is not a plain name: letters, digits, `_` and `-` | `invalid_config`. No version of the file has such a key |
+| a key that is not a plain name | a warning, and `?` in its place in `UnknownKeys` |
 | a value of `tools.<tool>.setup`, `integrity.response` or `distribution.channel` that this version does not know | `UNSUPPORTED_VALUE`. The value stays in the document, and the entry does nothing |
+| a value of `lock[].effect` that this version does not know | `UNSUPPORTED_VALUE`. The entry stays as a lock on its whole path |
 | a value that is not valid | `invalid_config` |
 | a YAML alias, a key twice, or a second YAML document | `invalid_config` |
 
 ### Scopes
 
 The user cloud file has the keys of version 1, less the keys that only IT may set: `distribution`,
-`network`, `support`, `labels`, `endpoint`, `lock`, `tools.<tool>.binary` and `cloud.endpoint_url`. Such
-a key in the user cloud file is `invalid_config`. A label of the user could move the endpoint into a
-policy override that IT made for another group.
+`network`, `support`, `labels`, `endpoint`, `lock`, `tools.<tool>.binary` and `cloud.endpoint_url`. A
+label of the user could move the endpoint into a policy override that IT made for another group.
 
 `cloud.key_storage` and `cloud.endpoint_id` are keys of the user cloud file only. In the shared managed
 file they are unknown keys, so a later version can add them there.
 
-`cloud.ReadUserCloudFile` keeps its result and its errors. It reads the tenant, the key storage and the
-endpoint id, and it does not apply the other checks of version 1. A test checks that it and `Load`
-agree on a valid user cloud file.
+The reader of the user cloud file is as lenient as `cloud.ReadUserCloudFile`, which `Detect` uses. A
+tool can read the file with either, and two tools on one machine must agree on user mode:
+
+- A file that `cloud.ReadUserCloudFile` refuses is `invalid_config`: it cannot be read, it is not a
+  regular file, it is larger than 1 MiB, it does not parse, or it has an unknown `cloud.key_storage`.
+- Any other fault is an issue, and the reader drops the key: a key that only IT may set, a `version`
+  other than 1, a `cloud.endpoint_id` that is not valid (`cloud.ReadUserEndpointID` refuses it too),
+  or a value of the wrong type.
+- The tenant has no white space at the start or the end, and a blank tenant is no tenant. A tenant
+  that is not a tenant domain is an issue, and stays.
+- The reader resolves a YAML alias and a merge key, skips a key that is not a string, and reads only
+  the first YAML document, as the YAML library of `cloud.ReadUserCloudFile` does.
+
+A test checks that `Load` and `Detect` agree on the mode of each such file.
 
 ### Locks
 
@@ -311,9 +329,10 @@ the key.
 - `path` is a contract path, such as `package_admission.cooldown.min_age`. dry holds no list of the
   fields of the contract. A tool that cannot apply a lock drops the value from the cloud at that path.
 - `effect` is allowed only on `core.package_rules`. With `TRUST` the tool drops the trust entries from
-  the cloud and keeps the block entries. With `BLOCK` it drops the block entries.
-- A lock entry with a key that this version does not know is still a lock on its path. The reader
-  reports the key and keeps the lock, so a newer file never loosens a lock.
+  the cloud and keeps the block entries. `TRUST` is the only effect.
+- A lock entry with a key or an effect that this version does not know is still a lock on its whole
+  path. The reader reports the key or the effect and keeps the lock, so a newer file never loosens a
+  lock.
 - `Load` reads the locks and returns them in `Document.Lock`. A tool applies them through its binding
   table.
 
@@ -335,3 +354,7 @@ is true when a managed source is present, also one that fails the check of the o
 system account can replace the binary of the tool (`systemtrust.RequireManagedFile`). In both cases IT
 or the package manager of the system owns the update, and a notice such as "run brew upgrade" sends the
 user to a fix that they must not make. `Quiet` reads no content and makes no network call.
+
+On Windows the clause of the binary does not hold for a tool under `Program Files`: `TrustedInstaller`
+owns that folder, and the check accepts only `Administrators` and `SYSTEM`. There only a managed source
+makes `Quiet` true.

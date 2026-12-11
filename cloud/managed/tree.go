@@ -56,6 +56,9 @@ type fault struct {
 	line   int
 	key    string
 	reason string
+	// hard marks a fault that makes the user cloud file invalid. Other
+	// faults of that file are issues. See checker.
+	hard bool
 }
 
 func (f *fault) Error() string { return f.reason }
@@ -64,9 +67,23 @@ func (f *fault) Error() string { return f.reason }
 // the text of the library can quote the file, so it is dropped.
 var yamlLine = regexp.MustCompile(`^yaml: line ([0-9]+):`)
 
+// maxNodes limits the values of a document. A YAML alias can repeat a large
+// value many times, so the limit keeps a hostile file from a large tree.
+const maxNodes = 10000
+
+// yamlReader builds a tree from a YAML document. The shared managed file
+// refuses a YAML alias, a merge key, a key that is not a string and a second
+// document. The user cloud file follows the YAML library of
+// cloud.ReadUserCloudFile: it resolves an alias and a merge key, skips a key
+// that is not a string, and reads the first document only.
+type yamlReader struct {
+	lenient bool
+	nodes   int
+}
+
 // decodeYAML reads one YAML document into a tree. An empty document gives a
 // nil tree.
-func decodeYAML(data []byte) (*node, error) {
+func decodeYAML(data []byte, lenient bool) (*node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil {
@@ -75,21 +92,24 @@ func decodeYAML(data []byte) (*node, error) {
 		}
 		return nil, yamlSyntaxFault(err)
 	}
-	var next yaml.Node
-	switch err := dec.Decode(&next); {
-	case errors.Is(err, io.EOF):
-	case err != nil:
-		return nil, yamlSyntaxFault(err)
-	default:
-		return nil, &fault{line: next.Line, reason: "the file holds more than one YAML document"}
+	if !lenient {
+		var next yaml.Node
+		switch err := dec.Decode(&next); {
+		case errors.Is(err, io.EOF):
+		case err != nil:
+			return nil, yamlSyntaxFault(err)
+		default:
+			return nil, &fault{line: next.Line, reason: "holds more than one YAML document"}
+		}
 	}
+	r := &yamlReader{lenient: lenient}
 	if doc.Kind == yaml.DocumentNode {
 		if len(doc.Content) == 0 {
 			return nil, nil
 		}
-		return fromYAML(doc.Content[0], "", 0)
+		return r.read(doc.Content[0], "", 0)
 	}
-	return fromYAML(&doc, "", 0)
+	return r.read(&doc, "", 0)
 }
 
 func yamlSyntaxFault(err error) error {
@@ -100,39 +120,23 @@ func yamlSyntaxFault(err error) error {
 	return &fault{reason: "is not valid YAML"}
 }
 
-func fromYAML(n *yaml.Node, path string, depth int) (*node, error) {
-	if depth > maxDepth {
-		return nil, &fault{line: n.Line, key: path, reason: "is nested too deep"}
+func (r *yamlReader) read(n *yaml.Node, path string, depth int) (*node, error) {
+	r.nodes++
+	if depth > maxDepth || r.nodes > maxNodes {
+		return nil, &fault{line: n.Line, key: path, reason: "is nested too deep or holds too many values"}
 	}
 	switch n.Kind {
 	case yaml.AliasNode:
-		return nil, &fault{line: n.Line, key: path, reason: "is a YAML alias, which the file does not allow"}
-	case yaml.MappingNode:
-		out := &node{kind: kindMap, line: n.Line}
-		seen := map[string]bool{}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
-			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-				return nil, &fault{line: k.Line, key: path, reason: "has a key that is not a string"}
-			}
-			child := join(path, k.Value)
-			if seen[k.Value] {
-				return nil, &fault{line: k.Line, key: child, reason: "appears twice"}
-			}
-			seen[k.Value] = true
-			c, err := fromYAML(v, child, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out.keys = append(out.keys, k.Value)
-			out.keyAt = append(out.keyAt, k.Line)
-			out.vals = append(out.vals, c)
+		if !r.lenient || n.Alias == nil {
+			return nil, &fault{line: n.Line, key: path, reason: "is a YAML alias, which the file does not allow"}
 		}
-		return out, nil
+		return r.read(n.Alias, path, depth+1)
+	case yaml.MappingNode:
+		return r.mapping(n, path, depth)
 	case yaml.SequenceNode:
 		out := &node{kind: kindList, line: n.Line}
 		for i, item := range n.Content {
-			c, err := fromYAML(item, fmt.Sprintf("%s[%d]", path, i), depth+1)
+			c, err := r.read(item, fmt.Sprintf("%s[%d]", path, i), depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -143,6 +147,63 @@ func fromYAML(n *yaml.Node, path string, depth int) (*node, error) {
 		return yamlScalar(n), nil
 	}
 	return nil, &fault{line: n.Line, key: path, reason: "is not a YAML value that the file allows"}
+}
+
+func (r *yamlReader) mapping(n *yaml.Node, path string, depth int) (*node, error) {
+	out := &node{kind: kindMap, line: n.Line}
+	seen := map[string]bool{}
+	var merged []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if r.lenient && k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge" {
+			merged = append(merged, v)
+			continue
+		}
+		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+			if r.lenient {
+				continue
+			}
+			return nil, &fault{line: k.Line, key: path, reason: "has a key that is not a string"}
+		}
+		child := join(path, k.Value)
+		if seen[k.Value] {
+			return nil, &fault{line: k.Line, key: child, reason: "appears twice"}
+		}
+		seen[k.Value] = true
+		c, err := r.read(v, child, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		out.keys = append(out.keys, k.Value)
+		out.keyAt = append(out.keyAt, k.Line)
+		out.vals = append(out.vals, c)
+	}
+	// A key of the map wins over the same key of a merged map, as YAML
+	// defines a merge key.
+	for _, m := range merged {
+		src, err := r.read(m, path, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		sources := []*node{src}
+		if src.kind == kindList {
+			sources = src.items
+		}
+		for _, s := range sources {
+			if s.kind != kindMap {
+				continue
+			}
+			for i, k := range s.keys {
+				if !seen[k] {
+					seen[k] = true
+					out.keys = append(out.keys, k)
+					out.keyAt = append(out.keyAt, s.keyAt[i])
+					out.vals = append(out.vals, s.vals[i])
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func yamlScalar(n *yaml.Node) *node {
@@ -203,7 +264,7 @@ func decodePlist(data []byte) (tree *node, err error) {
 
 func fromPlist(v any, path string, depth int) (*node, error) {
 	if depth > maxDepth {
-		return nil, &fault{key: path, reason: "is nested too deep"}
+		return nil, &fault{key: path, reason: "is nested too deep or holds too many values"}
 	}
 	switch x := v.(type) {
 	case map[string]any:
@@ -254,10 +315,10 @@ func fromPlist(v any, path string, depth int) (*node, error) {
 	return &node{kind: kindScalar, value: otherScalar{}}, nil
 }
 
-// plainKey matches a key that an error may name. A key with other
-// characters can be a secret that a person pasted in the wrong place, so a
-// path names it as "?".
-var plainKey = regexp.MustCompile(`^[A-Za-z0-9_.$#-]{1,75}$`)
+// plainKey matches a key that an error, the log and the check-in may name. A
+// key with other characters can be a secret that a person pasted in the
+// wrong place, so a path names it as "?".
+var plainKey = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 
 func join(path, key string) string {
 	if !plainKey.MatchString(key) {

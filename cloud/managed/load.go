@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"sync"
 
 	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/cloud/internal/managedpath"
@@ -26,7 +27,7 @@ const (
 	// LoadedInvalidConfig is a machine whose config does not apply: a
 	// managed source that fails the owner check or the checks of the content,
 	// a folder of the managed sources that cannot be found, or a user cloud
-	// file that is not valid. Every tool drops the cloud layer, and the
+	// file that cloud.ReadUserCloudFile also refuses. Every tool drops the cloud layer, and the
 	// user cloud file does not decide. Snapshot.Err says why.
 	LoadedInvalidConfig LoadedMode = "invalid_config"
 
@@ -131,13 +132,15 @@ const maxFileSize = 1 << 20
 // source that is present as CONFIG_CONFLICT.
 //
 // With no managed source, the user cloud file decides. It has the keys of
-// version 1, less the keys that only IT may set. A valid file with a tenant
-// makes user mode. A file that is not valid makes invalid_config. No file, or
-// a file with no tenant, makes unconfigured.
+// version 1, less the keys that only IT may set. Its reader is as lenient as
+// cloud.ReadUserCloudFile: a file that cloud.ReadUserCloudFile refuses makes
+// invalid_config, and any other fault is an issue that drops its key. A file
+// with a tenant makes user mode. No file, or a file with no tenant, makes
+// unconfigured. So Load and Detect agree on the mode of every user cloud
+// file.
 //
-// Load and Detect agree on the mode of a valid file. Detect does not check
-// the content of a file, so where Load returns invalid_config, Detect can
-// return managed or user.
+// Detect does not check the content of a managed source, so where Load
+// returns invalid_config for a managed source, Detect returns managed.
 func Load() Snapshot {
 	source, err := probe.Find()
 	if err != nil {
@@ -215,9 +218,22 @@ func readDocument(path string, sc scope) (*checker, error) {
 		return nil, err
 	}
 	for _, k := range c.unknown {
-		log.Warnf("cloud/managed: %s: %s is not a key of version 1 of the file. The tool ignores it", path, k)
+		warnOnce(path, k+" is not a key of version 1 of the file. The tool ignores it")
+	}
+	for _, is := range c.issues {
+		warnOnce(path, is.Detail)
 	}
 	return c, nil
+}
+
+// warned holds the warnings that this process wrote, by source. A tool can
+// call Load many times in one run, and one warning for each is enough.
+var warned sync.Map
+
+func warnOnce(source, msg string) {
+	if _, done := warned.LoadOrStore(source+"\x00"+msg, struct{}{}); !done {
+		log.Warnf("cloud/managed: %s: %s", source, msg)
+	}
 }
 
 // parse decodes and checks the content of the file at path. A fault is a
@@ -228,7 +244,7 @@ func parse(path string, data []byte, sc scope, strict bool) (*checker, error) {
 	if strings.HasSuffix(path, ".plist") {
 		tree, err = decodePlist(data)
 	} else {
-		tree, err = decodeYAML(data)
+		tree, err = decodeYAML(data, sc == scopeUser && !strict)
 	}
 	if err == nil {
 		var c *checker

@@ -20,6 +20,11 @@ var (
 // or the package manager of the system owns the update, and a notice such as
 // "run brew upgrade" sends the user to a fix that they must not make.
 //
+// On Windows the clause of the binary does not hold for a tool under
+// Program Files: TrustedInstaller owns that folder, and the check accepts
+// only Administrators and SYSTEM. There only a managed source makes Quiet
+// true.
+//
 // It reads no file content and makes no network call, so a status command
 // can call it.
 func Quiet() bool {

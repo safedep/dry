@@ -86,23 +86,27 @@ func (r apiRules) checkLabel(name, value string) string {
 	return ""
 }
 
-// tenantLabel is one label of a tenant domain.
-var tenantLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// checkTenant checks a tenant domain: <team>.<organization>.<host>, in lower
-// case, as a DNS name. The server splits a tenant domain at the first two
-// dots, so a domain with fewer than three labels names no tenant.
+// checkTenant checks a tenant domain: <team>.<organization>.<host>. The
+// server splits a tenant domain at the first two dots and looks up the two
+// slugs, so a domain needs three parts that are not empty. A slug can hold
+// "_" and has no length limit of a DNS label, so the check does not apply the
+// rules of a host name.
 func (r apiRules) checkTenant(s string) string {
 	parts := strings.Split(s, ".")
-	if len(s) > r.tenantMax || len(parts) < 3 {
+	if len(s) > r.tenantMax || len(parts) < 3 || !utf8.ValidString(s) {
 		return "is not a tenant domain, such as team.org.safedep.io"
 	}
 	for _, p := range parts {
-		if !tenantLabel.MatchString(p) {
+		if p == "" || strings.ContainsFunc(p, invisible) {
 			return "is not a tenant domain, such as team.org.safedep.io"
 		}
 	}
 	return ""
+}
+
+// invisible reports a white space, a control or a format character.
+func invisible(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 // useCaseID and toolName are the patterns of the map keys of use_cases and
@@ -112,11 +116,6 @@ var (
 	useCaseID = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
 	toolName  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
 )
-
-// unknownKeyName matches a key that the reader can report as unknown. Every
-// key of a later version of the file is a plain name, so a key with other
-// characters is not valid.
-var unknownKeyName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 
 // contractPath matches a path of the policy contract, such as
 // package_admission.cooldown.min_age. dry holds no list of the fields, so a

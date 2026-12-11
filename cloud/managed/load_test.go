@@ -130,7 +130,8 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 	}{
 		{name: "a tenant with one label", content: "version: 1\ncloud:\n  tenant: " + secret + "\n", wantLine: 3, wantKey: "cloud.tenant", reason: "is not a tenant domain"},
 		{name: "a tenant with two labels", content: "version: 1\ncloud:\n  tenant: acme.io\n", wantLine: 3, wantKey: "cloud.tenant", reason: "is not a tenant domain"},
-		{name: "a tenant in upper case", content: "version: 1\ncloud:\n  tenant: Platform.acme.safedep.io\n", wantLine: 3, wantKey: "cloud.tenant", reason: "is not a tenant domain"},
+		{name: "a tenant with an empty part", content: "version: 1\ncloud:\n  tenant: team..safedep.io\n", wantLine: 3, wantKey: "cloud.tenant", reason: "is not a tenant domain"},
+		{name: "a tenant with a space", content: "version: 1\ncloud:\n  tenant: \"team.acme corp.safedep.io\"\n", wantLine: 3, wantKey: "cloud.tenant", reason: "is not a tenant domain"},
 		{name: "no tenant with the cloud link on", content: "version: 1\nuse_cases: {packages: {enabled: true}}\n", wantKey: "cloud.tenant", reason: "is missing"},
 		{name: "an endpoint URL with http", content: head + "  endpoint_url: http://api.safedep.io\n", wantLine: 4, wantKey: "cloud.endpoint_url", reason: "scheme https"},
 		{name: "an endpoint URL with a password", content: head + "  endpoint_url: https://me:pw@api.safedep.io\n", wantLine: 4, wantKey: "cloud.endpoint_url", reason: "user or a password"},
@@ -143,7 +144,7 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "a label name that the API refuses", content: head + "labels:\n  \"" + secret + "\": x\n", wantLine: 5, wantKey: "labels.?", reason: "label name"},
 		{name: "a label name over 75 characters", content: head + "labels:\n  " + strings.Repeat("n", 76) + ": x\n", wantLine: 5, wantKey: "labels.?", reason: "label name"},
 		{name: "more labels than the check-in takes", content: head + "labels:\n" + manyLabels(31), wantLine: 4, wantKey: "labels", reason: "more than 30 labels"},
-		{name: "a use case id with a capital", content: head + "use_cases:\n  Packages: {enabled: true}\n", wantLine: 5, wantKey: "use_cases.Packages", reason: "not a use case id"},
+		{name: "a use case id with a capital", content: head + "use_cases:\n  Packages: {enabled: true}\n", wantLine: 5, wantKey: "use_cases.?", reason: "not a use case id"},
 		{name: "a tool name with _", content: head + "tools:\n  my_tool: {cloud: true}\n", wantLine: 5, wantKey: "tools.my_tool", reason: "not a tool name"},
 		{name: "a relative tool binary", content: head + "tools:\n  pmg: {binary: bin/pmg}\n", wantLine: 5, wantKey: "tools.pmg.binary", reason: "absolute path"},
 		{name: "a relative CA file", content: head + "network:\n  ca_file: " + secret + "\n", wantLine: 5, wantKey: "network.ca_file", reason: "absolute path"},
@@ -153,8 +154,6 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "a lock path that is not a contract path", content: head + "lock:\n  - path: " + secret + "\n", wantLine: 5, wantKey: "lock[0].path", reason: "path of the policy contract"},
 		{name: "a lock with no path", content: head + "lock:\n  - effect: TRUST\n", wantLine: 5, wantKey: "lock[0].path", reason: "is missing"},
 		{name: "a lock effect on another path", content: head + "lock:\n  - {path: package_admission.cooldown.min_age, effect: TRUST}\n", wantLine: 5, wantKey: "lock[0].effect", reason: "only on core.package_rules"},
-		{name: "an unknown lock effect", content: head + "lock:\n  - {path: core.package_rules, effect: ALLOW}\n", wantLine: 5, wantKey: "lock[0].effect", reason: "TRUST or BLOCK"},
-		{name: "a key that is not a plain name", content: head + "\"" + secret + "\": 1\n", wantLine: 4, wantKey: "?", reason: "not a key name"},
 		{name: "a key twice", content: head + "  tenant: platform-eng.acme.safedep.io\n", wantLine: 4, wantKey: "cloud.tenant", reason: "appears twice"},
 		{name: "a YAML alias", content: head + "endpoint: &tag {asset_tag: x}\nsupport: *tag\n", wantLine: 5, wantKey: "support", reason: "alias"},
 		{name: "a map where a list goes", content: head + "lock: {path: core.package_rules}\n", wantLine: 4, wantKey: "lock", reason: "list of locks"},
@@ -190,6 +189,29 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 			assert.NotContains(t, snap.Err.Error(), secret)
 			assert.NotContains(t, snap.Err.Error(), strings.Repeat("a", 257))
 		})
+	}
+}
+
+// The server splits a tenant domain at its first two dots and keeps "_" in
+// a slug. A rule of host names refuses a tenant that exists, and the tool
+// then has no cloud link.
+func TestLoadAcceptsEachFormOfATenantDomain(t *testing.T) {
+	for _, tenant := range []string{
+		"my_team.acme-com.safedep.io",
+		"team.org.safedep.io",
+		"Team.Org.example.com",
+		strings.Repeat("t", 70) + ".org.safedep.io",
+		"a.b.c",
+	} {
+		snap, _ := loadShared(t, "cloud.yml", "version: 1\ncloud:\n  tenant: "+tenant+"\n")
+		require.NoError(t, snap.Err, tenant)
+		assert.Equal(t, tenant, snap.Document.Cloud.Tenant)
+		assert.NoError(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: "+tenant+"\n")), tenant)
+	}
+	for _, tenant := range []string{"acme.io", "team..safedep.io", ".org.safedep.io", "team.org.safedep.io.", "team.org\u00a0x.io", "team.org\u200b.safedep.io"} {
+		assert.Error(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: \""+tenant+"\"\n")), tenant)
+		_, err := parse("cloud.yml", []byte("version: 1\ncloud:\n  tenant: \""+tenant+"\"\n"), scopeManaged, true)
+		assert.Error(t, err, tenant)
 	}
 }
 
@@ -230,27 +252,30 @@ tools:
 distribution: { channel: edge, owner: package }
 integrity: { response: alert }
 allow_loosen: true
+"` + secret + `": 1
 lock:
   - { path: package_admission.cooldown.min_age, allow_loosen: true }
+  - { path: core.package_rules, effect: ALLOW }
 `
 	snap, _ := loadShared(t, "cloud.yml", content)
 
 	require.NoError(t, snap.Err)
 	assert.Equal(t, LoadedManaged, snap.Mode)
-	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "lock[0].allow_loosen"}, snap.UnknownKeys)
+	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "?", "lock[0].allow_loosen"}, snap.UnknownKeys,
+		"a key that is not a plain name shows as ?, so a pasted token never reaches the check-in")
 	var unsupported []string
 	for _, is := range snap.Issues {
 		require.Equal(t, toolcontract.IssueUnsupportedValue, is.Code)
 		unsupported = append(unsupported, strings.Fields(is.Detail)[0])
 	}
-	assert.Equal(t, []string{"tools.pmg.setup", "distribution.channel", "integrity.response"}, unsupported)
+	assert.Equal(t, []string{"tools.pmg.setup", "distribution.channel", "integrity.response", "lock[1].effect"}, unsupported)
 
 	doc := snap.Document
 	assert.Equal(t, "image", doc.ToolSetup("pmg"), "the caller sees the value and reports the tool as unsupported")
 	assert.True(t, doc.UseCaseEnabled("scan"))
 	assert.False(t, doc.ToolCloud("gryph"))
-	assert.Equal(t, []Lock{{Path: "package_admission.cooldown.min_age"}}, doc.Lock,
-		"a lock entry with an unknown key still locks its path")
+	assert.Equal(t, []Lock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}}, doc.Lock,
+		"a lock entry with an unknown key or an unknown effect still locks its whole path")
 }
 
 // The macOS profile and the YAML file carry one document. An MDM that sends
@@ -365,7 +390,7 @@ func TestLoadModes(t *testing.T) {
 			wantIssues: []toolcontract.IssueCode{toolcontract.IssueShadowedUserCloudFile},
 		},
 		{
-			name: "a shared managed file that is not valid is invalid_config, and the user cloud file does not decide",
+			name:   "a shared managed file that is not valid is invalid_config, and the user cloud file does not decide",
 			shared: "version: 1\ncloud:\n  tenant: x\n", userFile: valid,
 			wantMode: LoadedInvalidConfig, wantSource: "shared", wantErr: []error{ErrInvalidConfig},
 		},
@@ -383,8 +408,9 @@ func TestLoadModes(t *testing.T) {
 			wantMode: LoadedInvalidConfig, wantSource: "user", wantErr: []error{ErrInvalidConfig, cloud.ErrInvalidUserCloudFile},
 		},
 		{
-			name: "a user cloud file of a higher major is invalid_config", userFile: "version: 2\n",
-			wantMode: LoadedInvalidConfig, wantSource: "user", wantErr: []error{ErrInvalidConfig, cloud.ErrInvalidUserCloudFile},
+			name: "a user cloud file of a higher major is user mode with an issue", userFile: "version: 2\ncloud:\n  tenant: platform-eng.acme.safedep.io\n",
+			wantMode: LoadedUser, wantSource: "user", wantTenant: "platform-eng.acme.safedep.io",
+			wantIssues: []toolcontract.IssueCode{toolcontract.IssueUnsupportedValue},
 		},
 	}
 	for _, tc := range tests {
@@ -471,8 +497,10 @@ func TestDetectDoesNotCheckTheContentOfTheSharedManagedFile(t *testing.T) {
 
 // The user cloud file must not carry what only IT may set. A user label
 // could move the endpoint into a policy override that IT made for another
-// group, and a user lock or proxy could change the setup of every tool.
-func TestLoadRefusesTheKeysOfITInTheUserCloudFile(t *testing.T) {
+// group, and a user proxy could change the route of every tool. The reader
+// drops such a key and reports it. It does not refuse the file, because the
+// tools that read the file with cloud.ReadUserCloudFile accept it.
+func TestLoadDropsTheKeysOfITFromTheUserCloudFile(t *testing.T) {
 	for _, tc := range []struct{ content, key string }{
 		{"labels: {ring: canary}\n", "labels"},
 		{"endpoint: {asset_tag: x}\n", "endpoint"},
@@ -481,19 +509,75 @@ func TestLoadRefusesTheKeysOfITInTheUserCloudFile(t *testing.T) {
 		{"support: {contact: me}\n", "support"},
 		{"lock:\n  - path: core.package_rules\n", "lock"},
 		{"tools: {pmg: {binary: /tmp/pmg}}\n", "tools.pmg.binary"},
-		{"cloud: {tenant: platform-eng.acme.safedep.io, endpoint_url: https://evil.example}\n", "cloud.endpoint_url"},
+		{"cloud: {endpoint_url: https://evil.example}\n", "cloud.endpoint_url"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
-			writeFile(t, useUserConfigDir(t), "version: 1\n"+tc.content)
+			writeFile(t, useUserConfigDir(t), "version: 1\n"+tc.content+"use_cases: {packages: {enabled: true}}\n")
 			useSources(t)
 
 			snap := Load()
 
-			assert.Equal(t, LoadedInvalidConfig, snap.Mode)
-			var ce *ConfigError
-			require.ErrorAs(t, snap.Err, &ce)
-			assert.Equal(t, tc.key, ce.Key)
-			assert.Contains(t, ce.Reason, "shared managed file only")
+			require.NoError(t, snap.Err)
+			require.Len(t, snap.Issues, 1)
+			assert.True(t, strings.HasPrefix(snap.Issues[0].Detail, tc.key+" is a key of the shared managed file only"), snap.Issues[0].Detail)
+			doc := snap.Document
+			assert.Empty(t, doc.Labels)
+			assert.Empty(t, doc.Lock)
+			assert.Equal(t, Endpoint{}, doc.Endpoint)
+			assert.Equal(t, Distribution{}, doc.Distribution)
+			assert.Equal(t, Network{}, doc.Network)
+			assert.Equal(t, Support{}, doc.Support)
+			assert.Empty(t, doc.Cloud.EndpointURL)
+			assert.Empty(t, doc.Tools["pmg"].Binary)
+			assert.True(t, doc.UseCaseEnabled("packages"))
+		})
+	}
+}
+
+// Detect, cloud.ReadUserCloudFile and Load read one user cloud file in one
+// process. Where Detect finds user mode, a tool that calls Load must not lose
+// its cloud link, or two tools on one machine split. So Load agrees with the
+// mode of Detect on each file that Detect reads, and it never gives
+// invalid_config where Detect gives user mode.
+func TestLoadAgreesWithDetectOnAUserCloudFileThatIsNotValid(t *testing.T) {
+	for _, content := range []string{
+		"version: 2\ncloud: {tenant: platform-eng.acme.safedep.io}\n",
+		"cloud: {tenant: \" platform-eng.acme.safedep.io \"}\n",
+		"cloud: {tenant: \"  \"}\n",
+		"cloud: {tenant: not-a-domain}\n",
+		"cloud: {tenant: 123}\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io, endpoint_id: \"bad id!\"}\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io, stale_after: forever}\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io}\nlabels: {ring: canary}\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io}\nuse_cases: 5\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io}\ntools: {Bad_Name: {cloud: true}}\n",
+		"base: &b {tenant: platform-eng.acme.safedep.io}\ncloud: *b\n",
+		"base: &b {tenant: platform-eng.acme.safedep.io}\ncloud:\n  <<: *b\n  key_storage: file\n",
+		"---\ncloud: {tenant: platform-eng.acme.safedep.io}\n---\nx: 1\n",
+		"cloud: {key_storage: file}\nversion: 7\n",
+		"cloud: {tenant: platform-eng.acme.safedep.io, key_storage: vault}\n",
+		"cloud: [tenant\n",
+	} {
+		t.Run(content, func(t *testing.T) {
+			writeFile(t, useUserConfigDir(t), content)
+			useSources(t)
+
+			st, detectErr := Detect()
+			snap := Load()
+
+			if detectErr != nil {
+				assert.Equal(t, LoadedInvalidConfig, snap.Mode, "both refuse the file")
+				assert.ErrorIs(t, snap.Err, cloud.ErrInvalidUserCloudFile)
+				return
+			}
+			assert.NotEqual(t, LoadedInvalidConfig, snap.Mode)
+			assert.Equal(t, string(st.Mode), string(snap.Mode))
+			assert.Equal(t, st.Tenant, snap.Document.Cloud.Tenant)
+			f, err := cloud.ReadUserCloudFile()
+			require.NoError(t, err)
+			if f.KeyStorage == cloud.KeyStorageFile {
+				assert.Equal(t, "file", snap.Document.Cloud.KeyStorage)
+			}
 		})
 	}
 }

@@ -51,12 +51,15 @@ func TestMarshalRefusesADocumentThatIsNotStrictlyValid(t *testing.T) {
 		{name: "the endpoint id of the user cloud file", doc: Document{Cloud: Cloud{Tenant: tenant.Tenant, EndpointID: "fleet"}}, want: "cloud.endpoint_id is a key of the user cloud file only"},
 		{name: "a stale time out of range", doc: Document{Cloud: Cloud{Tenant: tenant.Tenant, StaleAfter: "100d"}}, want: "cloud.stale_after"},
 		{name: "a lock with an effect on another path", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "a.b", Effect: LockEffectTrust}}}, want: "only on core.package_rules"},
+		{name: "an unknown lock effect", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "core.package_rules", Effect: "BLOCK"}}}, want: "lock[0].effect must be TRUST"},
+		{name: "a proxy with a path, which only the schema refuses", doc: Document{Cloud: tenant, Network: Network{Proxy: "http://proxy:3128/Zq9Secret"}}, want: "does not match its schema at network.proxy"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Marshal(tc.doc)
 			require.ErrorIs(t, err, ErrInvalidConfig)
 			assert.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "Zq9Secret", "the error never quotes a value")
 		})
 	}
 }
@@ -72,6 +75,7 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		"version: 2\ncloud: {tenant: a.b.safedep.io}\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: a.b, effect: TRUST}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, allow_loosen: true}]\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, effect: BLOCK}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nuse_cases: {Packages: {enabled: true}}\n",
 	} {
 		assert.Error(t, validateSchema([]byte(doc)), doc)
@@ -211,7 +215,7 @@ func FuzzParsePlist(f *testing.F) {
 
 // decodeYAMLAny reads a seed into the generic form that plist.Marshal takes.
 func decodeYAMLAny(s string, v *any) error {
-	tree, err := decodeYAML([]byte(s))
+	tree, err := decodeYAML([]byte(s), false)
 	if err != nil || tree == nil {
 		return assert.AnError
 	}

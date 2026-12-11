@@ -16,7 +16,9 @@ import (
 func TestTheSchemaAndLoadAcceptTheExamplesOfTheDocs(t *testing.T) {
 	docs, err := os.ReadFile("../../docs/cloud-managed.md")
 	require.NoError(t, err)
-	blocks := regexp.MustCompile("(?s)```yaml\n(.*?)```").FindAllStringSubmatch(string(docs), -1)
+	// git can check the docs out with CRLF line ends on Windows.
+	text := strings.ReplaceAll(string(docs), "\r\n", "\n")
+	blocks := regexp.MustCompile("(?s)```yaml\n(.*?)```").FindAllStringSubmatch(text, -1)
 	examples := []string{fullFile}
 	for _, b := range blocks {
 		if strings.HasPrefix(b[1], "version: 1\n") {

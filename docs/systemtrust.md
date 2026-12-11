@@ -123,8 +123,9 @@ changed a folder, and `MovedAside` is the new path of a folder that moved aside.
 - On Windows the move goes through a handle that does not follow a link or a junction, so it moves the
   folder that the check read. The folder of another account can refuse `READ_CONTROL` to
   Administrators. The right to delete an entry of the folder above still gives `DELETE`, so the folder
-  moves aside. When no handle with `DELETE` opens, the error says to delete the folder as an
-  administrator.
+  moves aside. A folder that refuses every right to Administrators does not open, because `CreateFile`
+  also asks for `SYNCHRONIZE`. Then the setup stops, changes nothing, and names the commands that take
+  the folder back: `takeown /f <folder> /r /d y`, then `rmdir /s /q <folder>`.
 - On Linux and macOS the owner comes from the open handle of the folder, not from its path. A sticky
   folder above passes the check, and the owner of an entry there can rename it or create it again.
   When a folder appears at the path after the move, `PrepareSystemDir` refuses it and does not make

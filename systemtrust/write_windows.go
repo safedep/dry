@@ -65,7 +65,10 @@ func prepareSystemDir(path string) (Prepared, error) {
 
 	// The folder of another account can refuse READ_CONTROL to
 	// Administrators. DELETE comes from the right of Administrators to
-	// delete an entry of the folder above, so the folder can still move.
+	// delete an entry of the folder above, so the folder can still move. A
+	// folder that refuses every right to Administrators cannot be opened,
+	// because CreateFile also asks for SYNCHRONIZE, so the setup stops and
+	// names the commands that remove the folder.
 	readable := true
 	handle, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.DELETE|windows.FILE_READ_ATTRIBUTES)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
@@ -73,8 +76,9 @@ func prepareSystemDir(path string) (Prepared, error) {
 		handle, err = openFolderNoFollow(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES)
 	}
 	if err != nil {
-		return Prepared{}, fmt.Errorf("%w: %s is not safe from other accounts, and this process cannot open it to move it aside: %w. "+
-			"Delete the folder as an administrator, then run the setup again", ErrNotSystemControlled, path, err)
+		return Prepared{}, fmt.Errorf("%w: %s is not safe from other accounts, and this process cannot open it to move it aside. "+
+			"As an administrator, run takeown /f %q /r /d y and then rmdir /s /q %q, then run the setup again: %w",
+			ErrNotSystemControlled, path, path, path, err)
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 	var info windows.ByHandleFileInformation

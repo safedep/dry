@@ -112,9 +112,10 @@ func TestPrepareSystemDirMovesAsideEachFolderThatFailsTheCheck(t *testing.T) {
 }
 
 // The folder of another account can refuse every right to Administrators.
-// DELETE still comes from the folder above, so the folder moves aside, and
-// the setup is not blocked.
-func TestPrepareSystemDirMovesAsideAFolderThatAdministratorsCannotRead(t *testing.T) {
+// The setup cannot open it, so it must stop, change nothing, and name the
+// commands that take the folder back. A setup that went on would write into a
+// folder that another account controls.
+func TestPrepareSystemDirRefusesAFolderThatAdministratorsCannotOpen(t *testing.T) {
 	dir := filepath.Join(fakeProgramData(t), "safedep")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	// Guests own the folder and only Guests have a right. Setting another
@@ -123,16 +124,20 @@ func TestPrepareSystemDirMovesAsideAFolderThatAdministratorsCannotRead(t *testin
 		applySDDL(t, dir, "O:S-1-5-32-546D:P(A;OICI;FA;;;S-1-5-32-546)")
 	})
 
+	// The temp folder of the test must be able to delete the folder.
+	t.Cleanup(func() {
+		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, dir, "O:BAD:P(A;OICI;FA;;;BA)") })
+	})
+
 	res, err := PrepareSystemDir(dir)
 
-	require.NoError(t, err)
-	assert.True(t, res.Changed)
-	require.NotEmpty(t, res.MovedAside)
-	require.NoError(t, requireSystemDir(dir))
-	// The temp folder of the test must be able to delete the moved folder.
-	t.Cleanup(func() {
-		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, res.MovedAside, "O:BAD:P(A;OICI;FA;;;BA)") })
-	})
+	require.ErrorIs(t, err, ErrNotSystemControlled)
+	assert.Contains(t, err.Error(), "takeown")
+	assert.Equal(t, Prepared{}, res)
+	assert.DirExists(t, dir)
+	matches, globErr := filepath.Glob(dir + ".untrusted-*")
+	require.NoError(t, globErr)
+	assert.Empty(t, matches, "nothing moved")
 }
 
 // withPrivilege enables a privilege of the process while fn runs.

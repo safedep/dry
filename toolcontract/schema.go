@@ -1,0 +1,211 @@
+package toolcontract
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// Kind names one output of the contract and its JSON Schema file.
+type Kind string
+
+// The outputs of the contract.
+const (
+	KindVersion    Kind = "version.schema.json"
+	KindReport     Kind = "report.schema.json"
+	KindConfigShow Kind = "config-show.schema.json"
+)
+
+// ErrInvalidOutput is the error of a decode of an output that is not valid
+// JSON or fails its schema.
+var ErrInvalidOutput = errors.New("toolcontract: the output does not match the contract")
+
+// maxOutputSize limits an output that a decode reads. A tool prints a few
+// kilobytes.
+const maxOutputSize = 4 << 20
+
+//go:embed *.schema.json
+var schemaFiles embed.FS
+
+var compileSchemas = sync.OnceValues(func() (map[Kind]*jsonschema.Schema, error) {
+	c := jsonschema.NewCompiler()
+	ids := map[Kind]string{}
+	for _, k := range []Kind{KindVersion, KindReport, KindConfigShow} {
+		raw, err := schemaFiles.ReadFile(string(k))
+		if err != nil {
+			return nil, err
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", k, err)
+		}
+		id, _ := doc.(map[string]any)["$id"].(string)
+		if err := c.AddResource(id, doc); err != nil {
+			return nil, fmt.Errorf("add %s: %w", k, err)
+		}
+		ids[k] = id
+	}
+	out := map[Kind]*jsonschema.Schema{}
+	for k, id := range ids {
+		s, err := c.Compile(id)
+		if err != nil {
+			return nil, fmt.Errorf("compile %s: %w", k, err)
+		}
+		out[k] = s
+	}
+	return out, nil
+})
+
+// SchemaJSON returns the JSON Schema of one output.
+func SchemaJSON(k Kind) ([]byte, error) {
+	return schemaFiles.ReadFile(string(k))
+}
+
+// Validate checks data, one JSON document, against the schema of k. A field
+// that the schema does not name passes, because a tool adds fields within a
+// major. A key that appears twice in one object fails, because the schema
+// check and the decode would read different values.
+func Validate(k Kind, data []byte) error {
+	all, err := compileSchemas()
+	if err != nil {
+		return err
+	}
+	s, ok := all[k]
+	if !ok {
+		return fmt.Errorf("toolcontract: no schema %s", k)
+	}
+	if len(data) > maxOutputSize {
+		return fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidOutput, k, maxOutputSize)
+	}
+	if err := rejectDuplicateKeys(data); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
+	}
+	if err := s.Validate(doc); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
+	}
+	return nil
+}
+
+// DecodeVersion validates and decodes the output of "<tool> version -o json".
+func DecodeVersion(data []byte) (Version, error) {
+	var v Version
+	return v, decode(KindVersion, data, &v)
+}
+
+// DecodeReport validates and decodes a report. It takes a field that Report
+// does not name, and checks each field that it names.
+func DecodeReport(data []byte) (Report, error) {
+	var r Report
+	return r, decode(KindReport, data, &r)
+}
+
+// DecodeConfigShow validates and decodes the output of
+// "<tool> config show --origin -o json".
+func DecodeConfigShow(data []byte) (ConfigShow, error) {
+	var c ConfigShow
+	return c, decode(KindConfigShow, data, &c)
+}
+
+func decode(k Kind, data []byte, out any) error {
+	if err := Validate(k, data); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
+	}
+	return nil
+}
+
+// fieldNames are the JSON names of the fields of the types of the contract.
+var fieldNames = sync.OnceValue(func() map[string]bool {
+	names := map[string]bool{}
+	for _, v := range []any{Report{}, Issue{}, Check{}, Cloud{}, Updates{}, Wrote{}, Version{},
+		ConfigShow{}, Directory{}, ConfigKey{}, Origin{}, Locked{}} {
+		rt := reflect.TypeOf(v)
+		for i := range rt.NumField() {
+			names[strings.Split(rt.Field(i).Tag.Get("json"), ",")[0]] = true
+		}
+	}
+	return names
+})
+
+// opaqueKeys hold data of a tool that the decode keeps as it is, so their
+// keys map to no field.
+var opaqueKeys = map[string]bool{"tool_data": true, "value": true}
+
+// rejectDuplicateKeys fails when an object of data names one key twice, and
+// when a key differs from the name of a field only in case. encoding/json
+// matches a name with no regard to case, so the schema would pass "Wrote" as
+// an extra property and the decode would fill the field Wrote with data that
+// the schema did not check.
+func rejectDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := walkJSONValue(dec, nil, true); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err == nil {
+		return errors.New("more than one JSON document")
+	}
+	return nil
+}
+
+func walkJSONValue(dec *json.Decoder, path []string, fields bool) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyTok.(string)
+			if seen[key] {
+				return fmt.Errorf("/%s: duplicate key", strings.Join(append(path, key), "/"))
+			}
+			seen[key] = true
+			if fields && !fieldNames()[key] && foldsToField(key) {
+				return fmt.Errorf("/%s: the key differs from the name of a field only in case", strings.Join(append(path, key), "/"))
+			}
+			if err := walkJSONValue(dec, append(path, key), fields && !opaqueKeys[key]); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case json.Delim('['):
+		for i := 0; dec.More(); i++ {
+			if err := walkJSONValue(dec, append(path, strconv.Itoa(i)), fields); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	}
+	return nil
+}
+
+func foldsToField(key string) bool {
+	for name := range fieldNames() {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}

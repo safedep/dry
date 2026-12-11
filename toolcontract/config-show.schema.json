@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/tool-config-show-1.schema.json",
+  "title": "safedep.tool/1 config show",
+  "description": "The output of <tool> config show --origin -o json. A tool adds fields within a major, so every object allows more properties.",
+  "type": "object",
+  "required": ["directories", "keys"],
+  "properties": {
+    "file": { "type": "string" },
+    "directories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "path"],
+        "properties": {
+          "kind": { "type": "string", "minLength": 1 },
+          "path": { "type": "string" },
+          "origin": { "type": "string" }
+        }
+      }
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "value", "origin"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "value": {},
+          "origin": {
+            "type": "object",
+            "required": ["layer"],
+            "properties": {
+              "layer": { "description": "An open set. The tools share default, preset, managed, file, cloud, shared_managed, env and flag.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
+              "source": { "type": "string" },
+              "contract_path": { "type": "string" },
+              "revision": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "locked": {
+            "type": "object",
+            "required": ["by"],
+            "properties": {
+              "by": { "type": "string", "minLength": 1 },
+              "source": { "type": "string" },
+              "contract_path": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

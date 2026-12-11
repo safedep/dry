@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/tool-version-1.schema.json",
+  "title": "safedep.tool/1 version",
+  "description": "The output of <tool> version -o json. A tool adds fields within a major, so every object allows more properties.",
+  "type": "object",
+  "required": ["tool", "version", "os", "arch", "use_cases"],
+  "properties": {
+    "tool": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
+    "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "commit": { "type": "string", "maxLength": 64 },
+    "os": { "type": "string", "pattern": "^[a-z0-9]+$" },
+    "arch": { "type": "string", "pattern": "^[a-z0-9]+$" },
+    "contract": { "description": "Empty or missing for a legacy binary.", "type": "string", "pattern": "^(safedep\\.tool/[1-9][0-9]{0,5})?$" },
+    "use_cases": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,40}$" }
+    }
+  }
+}

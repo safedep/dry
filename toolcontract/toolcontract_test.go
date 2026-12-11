@@ -26,8 +26,9 @@ var fullReport = Report{
 	Cloud: &Cloud{Enabled: true, Source: "/etc/safedep/cloud.yml", Tenant: "platform-eng.acme.safedep.io", Fetcher: "daemon",
 		KeyStorage: "keychain", ApplyState: ApplyStateApplied, Revision: 52,
 		Locks: []CloudLock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules", Effect: "TRUST"}}},
-	Updates:  &Updates{SelfUpdate: "off"},
-	Wrote:    []Wrote{{Kind: WroteFile, Path: "/opt/safedep/pmg/shims/npm", Scope: "system"}, {Kind: WroteUnit, Name: "io.safedep.pmg", Scope: "system"}},
+	Updates: &Updates{SelfUpdate: "off"},
+	Wrote: []Wrote{{Kind: WroteFile, Path: "/opt/safedep/pmg/shims/npm", Scope: "system"}, {Kind: WroteUnit, Name: "io.safedep.pmg", Scope: "system"},
+		{Kind: WroteFile, Path: `\\server\share\pmg\config.yml`, Scope: "system"}},
 	ToolData: json.RawMessage(`{"profile":"strict"}`),
 }
 
@@ -37,7 +38,7 @@ var fullConfigShow = ConfigShow{
 	File:        "/home/a/.config/pmg/config.yml",
 	Directories: []Directory{{Kind: "config", Path: "/home/a/.config/pmg", Origin: "XDG_CONFIG_HOME"}},
 	Keys: []ConfigKey{{
-		Key: "cooldown.days", Value: float64(3),
+		Key: "cooldown.days", Value: json.Number("3"),
 		Origin: Origin{Layer: LayerCloud, Source: "https://api.safedep.io", ContractPath: "package_admission.cooldown.min_age", Revision: 52},
 		Locked: &Locked{By: LockedByLock, Source: "/etc/safedep/cloud.yml", ContractPath: "package_admission.cooldown.min_age"},
 	}},
@@ -148,6 +149,9 @@ func TestDecodeReportRefusesABrokenReport(t *testing.T) {
 		"a check with no status":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"checks":[{"name":"a","category":"b"}]}`,
 		"a relative path in wrote":                `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","path":"shims/npm"}]}`,
 		"a wrote entry with no key":               `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file"}]}`,
+		"a wrote file with a name and no path":    `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","name":"npm"}]}`,
+		"a wrote directory with no path":          `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"directory","name":"shims"}]}`,
+		"a UNC path with no share":                `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","path":"\\\\server"}]}`,
 		"a key twice":                             `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","state":"broken","issues":[]}`,
 		"two documents":                           `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[]} {}`,
 		"not JSON":                                `state: ok`,
@@ -228,7 +232,15 @@ func TestDecodeConfigShowTakesTheExampleOfTheDesign(t *testing.T) {
 	c, err := DecodeConfigShow(data)
 	require.NoError(t, err)
 	assert.Equal(t, LockedByLock, c.Keys[0].Locked.By)
-	assert.Equal(t, float64(14), c.Keys[0].Value)
+	assert.Equal(t, json.Number("14"), c.Keys[0].Value)
+}
+
+// A key such as a revision or a size can hold an integer above 2^53. A
+// float64 rounds it, and the CLI would show and compare another value.
+func TestDecodeConfigShowKeepsEachDigitOfALargeInteger(t *testing.T) {
+	c, err := DecodeConfigShow([]byte(`{"keys":[{"key":"k","value":9007199254740993,"origin":{"layer":"default"}}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, json.Number("9007199254740993"), c.Keys[0].Value)
 }
 
 // The status command exits by its state, as the compliance values of the

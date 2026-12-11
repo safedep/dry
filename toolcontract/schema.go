@@ -129,7 +129,11 @@ func decode(k Kind, data []byte, out any) error {
 	if err := Validate(k, data); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, out); err != nil {
+	// A number in a field of type any, such as ConfigKey.Value, decodes as
+	// a json.Number. A float64 loses the digits of an integer above 2^53.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)
 	}
 	return nil

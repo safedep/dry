@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/safedep/dry/toolcontract"
 )
@@ -33,6 +34,8 @@ func main() {
 	switch args {
 	case "version -o json":
 		version()
+	case "sleep":
+		time.Sleep(time.Minute)
 	case "status -o json":
 		status()
 	case "setup install -o json":
@@ -68,6 +71,13 @@ func version() {
 		v.Tool = "othertool"
 	case "version-legacy":
 		v.Contract = ""
+	case "version-child-holds-stdout":
+		child := exec.Command(os.Args[0], "sleep")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		time.Sleep(time.Hour)
 	}
 	print(v)
 }
@@ -85,6 +95,12 @@ func status() {
 		rep.State, rep.Result, rep.Changed = "", toolcontract.ResultOK, new(bool)
 	case "status-writes-home":
 		_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".faketool-status"), []byte("ok\n"), 0o600)
+	case "status-creates-folder":
+		_ = os.Mkdir(filepath.Join(os.Getenv("HOME"), ".faketool"), 0o700)
+	case "status-floods-stdout":
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte(" "), 5<<20))
+	case "status-floods-stderr":
+		_, _ = os.Stderr.Write(bytes.Repeat([]byte("x"), 2<<20))
 	case "status-exit-code":
 		rep.State = toolcontract.StateDegraded
 		print(rep)
@@ -116,8 +132,15 @@ func install(path, scope string) {
 	}
 	rep := toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: toolcontract.ResultOK, Changed: &changed,
 		Issues: []toolcontract.Issue{}, Wrote: []toolcontract.Wrote{{Kind: toolcontract.WroteFile, Path: path, Scope: scope}}}
-	if bug == "setup-exit-code" {
+	switch bug {
+	case "setup-exit-code":
 		rep.Result = toolcontract.ResultPartial
+	case "setup-second-wrote-differs":
+		if !changed {
+			rep.Wrote = nil
+		}
+	case "setup-wrote-missing":
+		rep.Wrote = append(rep.Wrote, toolcontract.Wrote{Kind: toolcontract.WroteFile, Path: path + ".missing", Scope: scope})
 	}
 	print(rep)
 }

@@ -37,8 +37,10 @@ no tool describes its own argv.
 ```
 
 `ParseContract` reads `contract`. An empty value is a **legacy** binary, with no error: the CLI reports
-its version and does not set it up. `Contract.Supported` is true for the current major and the one
-before it. Any other value is an error.
+its version and does not set it up. A value that is not the name and a major, such as `pmg/1`, is an
+error. A well-formed contract of a major that the CLI does not support, such as `safedep.tool/9`, is no
+error: `ParseContract` returns it, and the caller checks `Contract.Supported`. `Supported` is true for
+the current major and the one before it.
 
 ## Report
 
@@ -54,7 +56,7 @@ The setup commands and the status command print one report with the schema `safe
 | `checks` | the status command | `{name, category, status, message, fix}`, with the status `pass`, `warn`, `fail` or `off`. This is the shape that pmg already prints |
 | `cloud` | the status command | `{enabled, source, tenant, fetcher, key_storage, apply_state, revision, locks}`. The apply state is `APPLIED`, `STALE`, `REJECTED`, `DISABLED` or `NONE`. `locks` lists the entries `{path, effect}` of the lock list of `cloud.yml` that apply to the tool. No field is required, so a tool keeps the keys that it already publishes, such as the `policy` object of pmg |
 | `updates` | the status command | `{self_update}`: `on`, or `off` when the tool does not run its own update check, as `managed.Quiet` decides |
-| `wrote` | a setup command and the status command | `{kind, path, name, scope}` for each file, folder, unit, account and agent entry that the setup of the tool owns. The tamper check and the uninstall check of the CLI read it, so the CLI hard-codes no path of a tool |
+| `wrote` | a setup command and the status command | `{kind, path, name, scope}` for each file, folder, unit, account and agent entry that the setup of the tool owns. The tamper check and the uninstall check of the CLI read it, so the CLI hard-codes no path of a tool. A `file` or a `directory` needs `path`, an absolute path that starts with `/`, a drive such as `C:\`, or a UNC share such as `\\server\share` |
 | `tool_data` | any command | the keys of the tool |
 
 - Within a major a tool only adds fields. So every object of each schema allows more properties, and
@@ -107,7 +109,8 @@ optional.
 
 `layer` is an open set. The tools share `default`, `preset`, `managed`, `file`, `cloud`,
 `shared_managed`, `env` and `flag`. A value from the cloud names its `contract_path` and its policy
-`revision`. `locked` is absent on a key that nothing locks. `locked.by` is `lock` for a lock in
+`revision`. `locked` is absent on a key that nothing locks. `DecodeConfigShow` gives a number in
+`value` as a `json.Number`, so an integer above 2^53 keeps each digit. `locked.by` is `lock` for a lock in
 `cloud.yml`, or the name of the lockdown switch of the tool, such as `global_lockdown` of pmg or
 `managed.lockdown` of vet.
 
@@ -142,8 +145,8 @@ one row of its `catalog.yaml` for each name.
 | Case | Check |
 | --- | --- |
 | `version` | `version -o json` exits with 0, matches the schema, names the tool and a contract that the CLI supports |
-| `status` | `status -o json`, with the network denied, prints one report with a state and the name of the tool, and exits by that state. It writes no file in the home folder outside `XDG_STATE_HOME` and `XDG_CACHE_HOME` |
-| `setup` | `setup install -o json` twice, in a new home folder. The second run reports `changed: false` and does not change the bytes, the mode or the time of a file or a folder in `wrote`. `setup remove -o json` removes each of them. The exit code of each command matches its `result` |
+| `status` | `status -o json`, with the network denied, prints one report with a state and the name of the tool, and exits by that state. It writes no file or folder in the home folder outside `XDG_STATE_HOME` and `XDG_CACHE_HOME` |
+| `setup` | `setup install -o json` twice, in a new home folder. Each file and folder in `wrote` exists after the first run. The second run reports `changed: false`, names the same files and folders in `wrote`, and does not change the bytes, the mode or the time of one of them. `setup remove -o json` removes each of them. The exit code of each command matches its `result` |
 | `system` | the `setup` case with `--system`, as root, with the network denied, a `HOME` that a user owns and a `PATH` of trap programs in a folder that a user owns. A trap that runs fails the case |
 
 - The network denial is `unshare -n` as root and `unshare -cn` as another account on Linux, and
@@ -154,6 +157,9 @@ one row of its `catalog.yaml` for each name.
   fails instead of a skip. A tool sets it in the CI job that must run every case.
 - With the network denied a connect fails. The harness sees the effect of the failure, such as a
   missing report, and not the connect itself.
+- Each command must end in 60 seconds. The harness then stops the process group of the command on
+  Linux and macOS, and a child that keeps stdout or stderr open does not hold the case. A command may
+  write at most 4 MiB to stdout, the limit of the schema check, and 1 MiB to stderr.
 - The `system` case runs only as root, on Linux and macOS. It changes the machine as the managed
   install does. Run the harness in a disposable machine or container.
 - The tests of the harness build a fake tool in `toolcontract/conformance/internal/faketool`. The link

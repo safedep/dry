@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +23,7 @@ func buildFakeTool(t *testing.T, bug, systemDir string) Tool {
 		bin += ".exe"
 	}
 	cmd := exec.Command("go", "build", "-o", bin,
-		"-ldflags", "-X main.bug="+bug+" -X main.systemDir="+systemDir,
+		"-ldflags", "-X 'main.bug="+bug+"' -X 'main.systemDir="+systemDir+"'",
 		"github.com/safedep/dry/toolcontract/conformance/internal/faketool")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -31,8 +32,9 @@ func buildFakeTool(t *testing.T, bug, systemDir string) Tool {
 
 // A tool that follows the contract passes every case. If it did not, every
 // tool would fail its acceptance suite on a bug of the harness.
+// The system folder holds a space, as a temp folder can on macOS and Windows.
 func TestRunPassesAToolThatFollowsTheContract(t *testing.T) {
-	Run(t, buildFakeTool(t, "", t.TempDir()))
+	Run(t, buildFakeTool(t, "", filepath.Join(t.TempDir(), "system dir")))
 }
 
 // Each rule of the contract has a tool that breaks it, and the case of the
@@ -49,9 +51,14 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 		{bug: "status-no-state", kase: CaseStatus, want: "the report has no state"},
 		{bug: "status-writes-home", kase: CaseStatus, want: "outside the state and the cache folders"},
 		{bug: "status-exit-code", kase: CaseStatus, want: "the state degraded wants exit code 10, got 0"},
+		{bug: "status-creates-folder", kase: CaseStatus, want: "outside the state and the cache folders"},
+		{bug: "status-floods-stdout", kase: CaseStatus, want: "wrote more than 4194304 bytes to stdout"},
+		{bug: "status-floods-stderr", kase: CaseStatus, want: "wrote more than 1048576 bytes to stderr"},
 		{bug: "setup-rewrites", kase: CaseSetup, want: "(second run) touched"},
 		{bug: "setup-exit-code", kase: CaseSetup, want: "the result partial wants exit code 10, got 0"},
 		{bug: "remove-leaves-file", kase: CaseSetup, want: "setup remove -o json left"},
+		{bug: "setup-second-wrote-differs", kase: CaseSetup, want: "(second run) names [] in wrote"},
+		{bug: "setup-wrote-missing", kase: CaseSetup, want: ".missing in wrote, but it does not exist"},
 		{bug: "system-path-helper", kase: CaseSystem, want: "/id from PATH", root: true},
 		{bug: "setup-rewrites", kase: CaseSystem, want: "(second run) touched", root: true},
 	}
@@ -75,6 +82,7 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 // cannot deny the network then fails, so a broken sandbox does not pass in
 // silence.
 func TestStrictTurnsAMissingNetworkDenialIntoAFailure(t *testing.T) {
+	t.Setenv(StrictEnv, "")
 	var r result
 	noNetworkDenial(&r, "cannot deny the network on plan9")
 	assert.Equal(t, "cannot deny the network on plan9", r.skip)
@@ -86,6 +94,22 @@ func TestStrictTurnsAMissingNetworkDenialIntoAFailure(t *testing.T) {
 	assert.Empty(t, r.skip)
 	require.Len(t, r.failures, 1)
 	assert.Contains(t, r.failures[0], StrictEnv+"=1")
+}
+
+// A tool can start a child that inherits stdout and then hang. The harness
+// must end the case at the deadline, and not wait for the child.
+func TestRunEndsACommandWhoseChildHoldsStdout(t *testing.T) {
+	tool := buildFakeTool(t, "version-child-holds-stdout", t.TempDir())
+	orig := commandTimeout
+	t.Cleanup(func() { commandTimeout = orig })
+	commandTimeout = time.Second
+
+	start := time.Now()
+	r := runCase(CaseVersion, tool, t.TempDir())
+
+	assert.Less(t, time.Since(start), 20*time.Second, "the child sleeps for a minute")
+	require.Len(t, r.failures, 1)
+	assert.Contains(t, r.failures[0], "did not end in 1s")
 }
 
 // Each tool keeps one row of its catalog for each case, so the names are a

@@ -74,9 +74,11 @@
       "type": "object",
       "required": ["kind"],
       "anyOf": [{ "required": ["path"] }, { "required": ["name"] }],
+      "if": { "required": ["kind"], "properties": { "kind": { "enum": ["file", "directory"] } } },
+      "then": { "required": ["path"] },
       "properties": {
         "kind": { "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
-        "path": { "type": "string", "pattern": "^(/|[A-Za-z]:\\\\)" },
+        "path": { "type": "string", "pattern": "^(/|[A-Za-z]:\\\\|\\\\\\\\[^\\\\]+\\\\[^\\\\]+)" },
         "name": { "type": "string", "minLength": 1 },
         "scope": { "enum": ["system", "user"] }
       }

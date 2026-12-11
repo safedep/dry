@@ -70,8 +70,37 @@ func noNetworkDenial(r *result, why string) {
 }
 
 // commandTimeout bounds one command of the tool. A status command must
-// return in seconds, so a hang is a failure.
-const commandTimeout = 60 * time.Second
+// return in seconds, so a hang is a failure. A test of the harness sets a
+// shorter time.
+var commandTimeout = 60 * time.Second
+
+// waitDelay bounds the wait for stdout and stderr after the process ends or
+// is stopped. A child that inherits them must not hold the case.
+const waitDelay = 5 * time.Second
+
+// maxStdout is the limit of toolcontract.Validate. maxStderr bounds the log
+// of a command, which the harness only shows.
+const (
+	maxStdout = 4 << 20
+	maxStderr = 1 << 20
+)
+
+// capped keeps the first limit bytes of a stream and drains the rest, so
+// the tool does not block on a full pipe.
+type capped struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.limit - c.buf.Len(); len(p) > room {
+		c.buf.Write(p[:max(room, 0)])
+		c.over = true
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
 
 // Run checks the tool against each case, in one subtest for each case.
 func Run(t *testing.T, tool Tool) {
@@ -145,18 +174,27 @@ func run(tool Tool, prefix []string, env []string, args ...string) (output, erro
 	if runtime.GOOS == "windows" {
 		cmd.Dir = ""
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = waitDelay
+	stopGroupOnCancel(cmd)
+	stdout, stderr := &capped{limit: maxStdout}, &capped{limit: maxStderr}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
-	out := output{stdout: stdout.Bytes(), stderr: stderr.Bytes()}
+	out := output{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
+	name := strings.Join(args, " ")
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return out, fmt.Errorf("%s did not end in %s", strings.Join(args, " "), commandTimeout)
+		return out, fmt.Errorf("%s did not end in %s", name, commandTimeout)
+	case stdout.over:
+		return out, fmt.Errorf("%s wrote more than %d bytes to stdout", name, maxStdout)
+	case stderr.over:
+		return out, fmt.Errorf("%s wrote more than %d bytes to stderr", name, maxStderr)
+	case errors.Is(err, exec.ErrWaitDelay):
+		return out, fmt.Errorf("%s left a process that holds stdout or stderr open", name)
 	case errors.As(err, &exit):
 		out.code = exit.ExitCode()
 	case err != nil:
-		return out, fmt.Errorf("cannot run %s: %w", strings.Join(args, " "), err)
+		return out, fmt.Errorf("cannot run %s: %w", name, err)
 	}
 	return out, nil
 }
@@ -301,6 +339,11 @@ func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope st
 	}
 	files := ownedFiles(r, name("install"), first, scope)
 	stamps := stampAll(files)
+	for _, f := range files {
+		if stamps[f] == missing {
+			r.fail("%s names %s in wrote, but it does not exist", name("install"), f)
+		}
+	}
 
 	out, err = run(tool, prefix, env, args("install")...)
 	if err != nil {
@@ -313,6 +356,10 @@ func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope st
 	}
 	if second.Changed != nil && *second.Changed {
 		r.fail("%s (second run): want changed false, got true. A second run with no change must not write", name("install"))
+	}
+	if again := ownedFiles(r, name("install")+" (second run)", second, scope); !sameSet(files, again) {
+		r.fail("%s (second run) names %v in wrote, and the first run names %v. A second run with no change names the same entries",
+			name("install"), again, files)
 	}
 	for _, f := range files {
 		if now := stamp(f); now != stamps[f] {
@@ -380,12 +427,22 @@ func ownedFiles(r *result, name string, rep toolcontract.Report, scope string) [
 	return files
 }
 
+func sameSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// missing is the stamp of a path that does not exist.
+const missing = "missing"
+
 // stamp is the content digest, the mode and the time of a path, so a second
 // run that writes the same bytes still shows.
 func stamp(path string) string {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return "missing"
+		return missing
 	}
 	s := fmt.Sprintf("%v %d", info.Mode(), info.ModTime().UnixNano())
 	if info.Mode().IsRegular() {
@@ -405,16 +462,15 @@ func stampAll(paths []string) map[string]string {
 	return m
 }
 
-// snapshot stamps each entry under root.
+// snapshot stamps each entry under root, folders too, so a new empty
+// folder shows.
 func snapshot(root string) (map[string]string, error) {
 	m := map[string]string{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() {
-			m[p] = stamp(p)
-		}
+		m[p] = stamp(p)
 		return nil
 	})
 	return m, err

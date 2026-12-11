@@ -192,7 +192,9 @@ type Directory struct {
 
 // ConfigKey is one key of the effective config of a tool.
 type ConfigKey struct {
-	Key    string  `json:"key"`
+	Key string `json:"key"`
+	// Value is the value of the key. DecodeConfigShow gives a number as a
+	// json.Number, so a large integer keeps each digit.
 	Value  any     `json:"value"`
 	Origin Origin  `json:"origin"`
 	Locked *Locked `json:"locked,omitempty"`

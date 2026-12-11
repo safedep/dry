@@ -141,7 +141,14 @@ func applySDDL(t *testing.T, path, sddl string) {
 	require.NoError(t, err)
 	dacl, _, err := sd.DACL()
 	require.NoError(t, err)
+	control, _, err := sd.Control()
+	require.NoError(t, err)
+	// A DACL with no P flag takes the inheritable entries of the parent.
+	var inherit windows.SECURITY_INFORMATION = windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		inherit = windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
 	require.NoError(t, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|inherit,
 		owner, nil, dacl, nil))
 }

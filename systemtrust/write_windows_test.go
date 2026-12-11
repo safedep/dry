@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,6 +48,16 @@ func TestWriteSystemFileOnWindows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, old, info.ModTime())
 
+	// A file that Users cannot read stops every tool that runs as a user,
+	// so the same bytes with that DACL are written again.
+	applySDDL(t, path, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	changed, err = WriteSystemFile(path, []byte("version: 1\n"))
+	require.NoError(t, err)
+	assert.True(t, changed, "a file that Users cannot read is written again")
+	changed, err = WriteSystemFile(path, []byte("version: 1\n"))
+	require.NoError(t, err)
+	assert.False(t, changed, "the written file lets Users read it")
+
 	changed, err = WriteSystemFile(path, []byte("version: 1\ncloud: {enabled: false}\n"))
 	require.NoError(t, err)
 	assert.True(t, changed)
@@ -59,6 +70,16 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 	applySDDL(t, dir, lockedFolderSDDL)
 
 	res, err := PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res)
+
+	// A program that holds the folder open without FILE_SHARE_DELETE does
+	// not stop the check of a folder that needs no move.
+	held, err := windows.CreateFile(windows.StringToUTF16Ptr(dir), windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	require.NoError(t, err)
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, windows.CloseHandle(held))
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{}, res)
 
@@ -75,16 +96,15 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 // the same rule, so pmg and dry agree on one folder.
 func TestPrepareSystemDirMovesAsideEachFolderThatFailsTheCheck(t *testing.T) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	userSid := user.User.Sid.String()
 	tests := []struct {
-		name string
-		sddl string
+		name     string
+		sddl     string
+		inherits bool
 	}{
-		{name: "a user owns it", sddl: "O:" + userSid + "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + userSid + ")"},
-		{name: "Administrators own it and it inherits the entry of ProgramData that lets Users create a file", sddl: "O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;0x116;;;BU)"},
+		{name: "a user owns it", sddl: "O:" + userSid + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + userSid + ")"},
+		{name: "Administrators own it and it inherits the entry of ProgramData that lets Users create a file", sddl: "O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", inherits: true},
 		{name: "Administrators own it and Users have full control", sddl: "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)"},
 		{name: "Administrators own it and Users may change the DACL", sddl: "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;WD;;;BU)"},
 		{name: "an inheritable entry lets Users write the files in it", sddl: "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OIIO;FW;;;BU)"},
@@ -99,6 +119,9 @@ func TestPrepareSystemDirMovesAsideEachFolderThatFailsTheCheck(t *testing.T) {
 			require.NoError(t, os.Mkdir(dir, 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "cloud.yml"), []byte("x"), 0o644))
 			applySDDL(t, dir, tc.sddl)
+			if tc.inherits {
+				require.True(t, inheritsUsersWrite(t, dir), "the folder inherits the entry of the parent")
+			}
 
 			res, err := PrepareSystemDir(dir)
 
@@ -140,7 +163,10 @@ func TestPrepareSystemDirRefusesAFolderThatAdministratorsCannotOpen(t *testing.T
 	assert.Empty(t, matches, "nothing moved")
 }
 
-// withPrivilege enables a privilege of the process while fn runs.
+// withPrivilege enables a privilege of the process while fn runs, and then
+// gives the privilege its earlier state. AdjustTokenPrivileges succeeds with
+// ERROR_NOT_ALL_ASSIGNED when the token lacks the privilege, so the helper
+// reads the token to check that the privilege is on.
 func withPrivilege(t *testing.T, name string, fn func()) {
 	t.Helper()
 	var token windows.Token
@@ -148,12 +174,47 @@ func withPrivilege(t *testing.T, name string, fn func()) {
 	defer func() { _ = token.Close() }()
 	var luid windows.LUID
 	require.NoError(t, windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr(name), &luid))
-	set := func(attr uint32) {
-		tp := windows.Tokenprivileges{PrivilegeCount: 1}
-		tp.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: attr}
-		require.NoError(t, windows.AdjustTokenPrivileges(token, false, &tp, 0, nil, nil))
+	tp := windows.Tokenprivileges{PrivilegeCount: 1}
+	tp.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
+	var prev windows.Tokenprivileges
+	var n uint32
+	require.NoError(t, windows.AdjustTokenPrivileges(token, false, &tp, uint32(unsafe.Sizeof(prev)), &prev, &n))
+	if prev.PrivilegeCount > 0 {
+		defer func() { require.NoError(t, windows.AdjustTokenPrivileges(token, false, &prev, 0, nil, nil)) }()
 	}
-	set(windows.SE_PRIVILEGE_ENABLED)
-	defer set(0)
+	require.True(t, privilegeEnabled(t, token, luid), "the process holds %s", name)
 	fn()
+}
+
+func privilegeEnabled(t *testing.T, token windows.Token, luid windows.LUID) bool {
+	t.Helper()
+	var n uint32
+	err := windows.GetTokenInformation(token, windows.TokenPrivileges, nil, 0, &n)
+	require.ErrorIs(t, err, windows.ERROR_INSUFFICIENT_BUFFER)
+	// A []uint64 keeps the buffer aligned for the LUID fields.
+	buf := make([]uint64, (n+7)/8)
+	require.NoError(t, windows.GetTokenInformation(token, windows.TokenPrivileges, (*byte)(unsafe.Pointer(&buf[0])), uint32(len(buf)*8), &n))
+	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&buf[0])).AllPrivileges() {
+		if p.Luid == luid {
+			return p.Attributes&windows.SE_PRIVILEGE_ENABLED != 0
+		}
+	}
+	return false
+}
+
+// inheritsUsersWrite reports whether the DACL of path has an inherited entry
+// that lets Users write.
+func inheritsUsersWrite(t *testing.T, path string) bool {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	entries, err := daclEntries(sd, path)
+	require.NoError(t, err)
+	for _, ace := range entries {
+		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 && ace.Mask&writeRights != 0 &&
+			aceSid(ace).IsWellKnown(windows.WinBuiltinUsersSid) {
+			return true
+		}
+	}
+	return false
 }

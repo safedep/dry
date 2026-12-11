@@ -68,12 +68,18 @@ func prepareSystemDir(path string) (Prepared, error) {
 	// delete an entry of the folder above, so the folder can still move. A
 	// folder that refuses every right to Administrators cannot be opened,
 	// because CreateFile also asks for SYNCHRONIZE, so the setup stops and
-	// names the commands that remove the folder.
-	readable := true
+	// names the commands that remove the folder. A program that holds the
+	// folder open without FILE_SHARE_DELETE refuses DELETE. A folder that
+	// passes the check needs no move, so the check reads it without DELETE.
+	readable, movable := true, true
 	handle, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.DELETE|windows.FILE_READ_ATTRIBUTES)
-	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+	switch {
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 		readable = false
 		handle, err = openFolderNoFollow(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES)
+	case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
+		movable = false
+		handle, err = openFolderNoFollow(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES)
 	}
 	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: %s is not safe from other accounts, and this process cannot open it to move it aside. "+
@@ -96,6 +102,9 @@ func prepareSystemDir(path string) (Prepared, error) {
 		if requireDirectoryControl(current, path) == nil {
 			return Prepared{}, nil
 		}
+	}
+	if !movable {
+		return Prepared{}, moveAsideError(path, windows.ERROR_SHARING_VIOLATION)
 	}
 	return moveAsideAndCreate(handle, path, name, sa)
 }
@@ -178,8 +187,41 @@ func renameByHandle(handle windows.Handle, to string) error {
 	return windows.SetFileInformationByHandle(handle, windows.FileRenameInfo, (*byte)(unsafe.Pointer(&buf[0])), uint32(size))
 }
 
+// usersRead is the right that systemFileSDDL gives to Users: read and
+// execute.
+const usersRead = 0x1200a9
+
+// systemFileAccess reports whether the file has the access of
+// systemFileSDDL: only trusted accounts control it, and Users can read it.
+// A file that every tool must read but Users cannot read is written again.
 func systemFileAccess(path string, _ os.FileInfo) bool {
-	return requireSystemControlled(path) == nil
+	handle, err := openNoFollow(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	sd, err := securityOf(handle, path)
+	if err != nil || validateAdministrativeControl(sd, path, writeRights) != nil {
+		return false
+	}
+	entries, err := daclEntries(sd, path)
+	if err != nil {
+		return false
+	}
+	read := false
+	for _, ace := range entries {
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+			return false
+		}
+		if aceSid(ace).IsWellKnown(windows.WinBuiltinUsersSid) &&
+			(ace.Mask&usersRead == usersRead || ace.Mask&(windows.GENERIC_READ|windows.GENERIC_ALL) != 0) {
+			read = true
+		}
+	}
+	return read
 }
 
 // writeSystemFile creates the temporary file with its descriptor in one call.

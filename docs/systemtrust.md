@@ -110,6 +110,8 @@ changed a folder, and `MovedAside` is the new path of a folder that moved aside.
   `safedep.untrusted-20261211T145200Z-0badcafe`, in the same folder. The random part keeps a name that
   another account created first from blocking each run. The move never replaces an entry at the new
   name: Linux uses `renameat2` with `RENAME_NOREPLACE`, and macOS uses `renamex_np` with `RENAME_EXCL`.
+  A file system or a system with no such rename first gets an empty folder of root at the new name,
+  which fails when an entry is there. The rename then replaces only that folder.
 - A folder of another account moves aside and is not repaired. That account can hold the folder open,
   and on Windows the handle can keep a right to delete the folder or to change its DACL. A new owner
   does not take that handle away.
@@ -126,6 +128,9 @@ changed a folder, and `MovedAside` is the new path of a folder that moved aside.
   moves aside. A folder that refuses every right to Administrators does not open, because `CreateFile`
   also asks for `SYNCHRONIZE`. Then the setup stops, changes nothing, and names the commands that take
   the folder back: `takeown /f <folder> /r /d y`, then `rmdir /s /q <folder>`.
+- On Windows a program can hold the folder open and refuse `DELETE` to other handles. A folder that
+  passes the check is still read and kept. A folder that fails the check cannot move, so the setup
+  stops and changes nothing.
 - On Linux and macOS the owner comes from the open handle of the folder, not from its path. A sticky
   folder above passes the check, and the owner of an entry there can rename it or create it again.
   When a folder appears at the path after the move, `PrepareSystemDir` refuses it and does not make
@@ -151,7 +156,8 @@ changes.
   folder can hold the files of other programs, such as `/usr/local/bin`. A caller that owns the folder
   calls `PrepareSystemDir` first.
 - It writes the file only when it differs: other bytes, or an owner, a group or a mode other than root,
-  0 and `0644` on Linux and macOS, or an ACL that fails the check on Windows. A write of the same
+  0 and `0644` on Linux and macOS, or on Windows an ACL that fails the check or does not let `Users`
+  read the file. A write of the same
   bytes changes the time of the file, and on macOS that starts each launchd job that watches the path.
   So a second run with the same bytes writes nothing.
 - The write goes to a temporary file in the same folder. The temporary file gets the owner and the

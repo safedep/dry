@@ -129,10 +129,11 @@ func repairDir(f *os.File, path string, created bool) (bool, error) {
 		}
 		changed = true
 	}
-	if err := removeACL(f); err != nil {
+	removed, err := removeACL(f)
+	if err != nil {
 		return changed, fmt.Errorf("systemtrust: failed to remove the ACL of %s: %w", path, err)
 	}
-	return changed, nil
+	return changed || removed, nil
 }
 
 func openDirNoFollow(path string) (*os.File, error) {

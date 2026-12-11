@@ -3,6 +3,8 @@ package systemtrust
 import (
 	"errors"
 	"os"
+	"runtime"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,15 +18,38 @@ const (
 	filesecRemoveACL = 1
 )
 
-// removeACL removes the ACL of the folder through its handle. The check of
-// the owner does not read a macOS ACL, so an ACL that lets another account
-// write must go. A file system with no ACL support is no error.
-func removeACL(f *os.File) error {
-	//nolint:staticcheck // x/sys has no wrapper of fchmodx_np, and dry builds with no cgo.
-	_, _, errno := unix.Syscall6(unix.SYS_FCHMOD_EXTENDED, f.Fd(), uintptr(kauthNone), uintptr(kauthNone),
-		^uintptr(0), filesecRemoveACL, 0)
-	if errno == 0 || errors.Is(errno, unix.ENOTSUP) {
-		return nil
+// filesecNoEntries is KAUTH_FILESEC_SIZE(0) of sys/kauth.h: the size of a
+// filesec with no ACL entry. fstat64_extended gives a larger size only for a
+// folder with at least one entry.
+const filesecNoEntries = 44
+
+// removeACL removes the ACL of the folder through its handle and reports
+// whether the folder had one. The check of the owner does not read a macOS
+// ACL, so an ACL that lets another account write must go. A file system with
+// no ACL support is no error.
+func removeACL(f *os.File) (bool, error) {
+	st, sec, size := new(unix.Stat_t), make([]byte, filesecNoEntries), new(uint64)
+	*size = filesecNoEntries
+	//nolint:staticcheck // x/sys has no wrapper of fstat64_extended, and dry builds with no cgo.
+	_, _, errno := unix.Syscall6(unix.SYS_FSTAT64_EXTENDED, f.Fd(), uintptr(unsafe.Pointer(st)),
+		uintptr(unsafe.Pointer(&sec[0])), uintptr(unsafe.Pointer(size)), 0, 0)
+	runtime.KeepAlive(st)
+	runtime.KeepAlive(sec)
+	runtime.KeepAlive(size)
+	if errno != 0 {
+		return false, errno
 	}
-	return errno
+	if *size <= filesecNoEntries {
+		return false, nil
+	}
+	//nolint:staticcheck // x/sys has no wrapper of fchmodx_np, and dry builds with no cgo.
+	_, _, errno = unix.Syscall6(unix.SYS_FCHMOD_EXTENDED, f.Fd(), uintptr(kauthNone), uintptr(kauthNone),
+		^uintptr(0), filesecRemoveACL, 0)
+	if errno == 0 {
+		return true, nil
+	}
+	if errors.Is(errno, unix.ENOTSUP) {
+		return false, nil
+	}
+	return false, errno
 }

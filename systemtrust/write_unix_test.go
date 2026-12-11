@@ -4,6 +4,7 @@ package systemtrust
 
 import (
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,15 +89,18 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 	_, err := WriteSystemFile(path, []byte("version: 1\n"))
 	require.NoError(t, err)
 
-	for name, spoil := range map[string]func(){
-		"a user owns it":         func() { require.NoError(t, os.Lchown(path, 501, 20)) },
-		"every user can write":   func() { require.NoError(t, os.Chmod(path, 0o666)) },
-		"only root can read it":  func() { require.NoError(t, os.Chmod(path, 0o600)) },
-		"a link replaces it":     func() { require.NoError(t, os.Remove(path)); require.NoError(t, os.Symlink("/etc/hosts", path)) },
-		"its group is not wheel": func() { require.NoError(t, os.Lchown(path, 0, 20)) },
+	for name, spoil := range map[string]func(*testing.T){
+		"a user owns it":        func(t *testing.T) { require.NoError(t, os.Lchown(path, 501, 20)) },
+		"every user can write":  func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o666)) },
+		"only root can read it": func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o600)) },
+		"a link replaces it": func(t *testing.T) {
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Symlink("/etc/hosts", path))
+		},
+		"its group is not wheel": func(t *testing.T) { require.NoError(t, os.Lchown(path, 0, 20)) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			spoil()
+			spoil(t)
 			changed, err := WriteSystemFile(path, []byte("version: 1\n"))
 			require.NoError(t, err)
 			assert.True(t, changed)
@@ -285,4 +289,30 @@ func TestPrepareSystemDirRefusesAFolderAboveThatAUserControls(t *testing.T) {
 	_, err := PrepareSystemDir(filepath.Join(parent, "safedep"))
 	assert.ErrorIs(t, err, ErrNotSystemControlled)
 	assert.NoDirExists(t, filepath.Join(parent, "safedep"))
+}
+
+// A system with no rename that refuses to replace an entry moves a folder
+// aside with renameIfAbsent. It must never replace an entry that another
+// account put at the target, and a failure must name its cause.
+func TestRenameIfAbsentRenamesOnlyToAnAbsentTarget(t *testing.T) {
+	dir := t.TempDir()
+	from := filepath.Join(dir, "safedep")
+	require.NoError(t, os.Mkdir(from, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(from, "planted.yml"), []byte("x"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o644))
+	taken := filepath.Join(dir, "taken")
+	require.NoError(t, os.Mkdir(taken, 0o755))
+
+	err := renameIfAbsent(from, taken)
+	require.ErrorIs(t, err, fs.ErrExist)
+	assert.FileExists(t, filepath.Join(from, "planted.yml"))
+
+	err = renameIfAbsent(from, filepath.Join(dir, "file", "aside"))
+	require.ErrorIs(t, err, syscall.ENOTDIR, "the error keeps its cause")
+	assert.FileExists(t, filepath.Join(from, "planted.yml"))
+
+	aside := filepath.Join(dir, "aside")
+	require.NoError(t, renameIfAbsent(from, aside))
+	assert.FileExists(t, filepath.Join(aside, "planted.yml"))
+	assert.NoDirExists(t, from)
 }

@@ -4,11 +4,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"os"
 	"testing"
 
 	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
 	"github.com/denisbrodbeck/machineid"
 	"github.com/safedep/dry/cloud/endpointidentity"
+	"github.com/safedep/dry/environment"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -109,4 +113,82 @@ func TestEndpointIdentityResolver(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, expected, identity.GetMachineId())
 	})
+}
+
+// A container often has no /etc/machine-id. The tools of one endpoint must
+// still check in under one name when SAFEDEP_ENDPOINT_ID, a CI job or a Pod
+// names the endpoint. With nothing to name it, the error must say which
+// variable to set, not only that a system file is missing.
+func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *testing.T) {
+	t.Cleanup(func() { protectedMachineID = machineid.ProtectedID })
+	protectedMachineID = func(string) (string, error) {
+		return "", fmt.Errorf("machineid: open /etc/machine-id: %w", fs.ErrNotExist)
+	}
+
+	cases := []struct {
+		name           string
+		toolID         string
+		variable       string
+		hosts          []environment.Host
+		wantIdentifier string
+	}{
+		{name: "the tool id", toolID: "team/service", wantIdentifier: "team/service"},
+		{name: "SAFEDEP_ENDPOINT_ID", variable: "runner-7", hosts: []environment.Host{ciHost}, wantIdentifier: "runner-7"},
+		{name: "a CI job", hosts: []environment.Host{ciHost}, wantIdentifier: "gh:safedep/pmg"},
+		{name: "a Kubernetes Pod", hosts: []environment.Host{kubernetesHost}, wantIdentifier: "k8s:prod-eu/payments/checkout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EndpointIDEnvVar, tc.variable)
+
+			identity, err := NewDefaultEndpointIdentityResolver(tc.toolID, environment.New(tc.hosts...)).Resolve()
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantIdentifier, identity.GetIdentifier())
+			assert.Equal(t, endpointidentity.MachineID(tc.wantIdentifier), identity.GetMachineId())
+		})
+	}
+
+	t.Run("nothing names the endpoint", func(t *testing.T) {
+		t.Setenv(EndpointIDEnvVar, "")
+
+		_, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()
+
+		require.ErrorIs(t, err, ErrNoMachineID)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.ErrorContains(t, err, "Set "+EndpointIDEnvVar)
+	})
+
+	// A caller that does not read SAFEDEP_ENDPOINT_ID, such as a locked tool,
+	// must not tell the user to set it.
+	t.Run("the host resolver does not name the variable", func(t *testing.T) {
+		_, err := NewEndpointIdentityResolver().Resolve()
+
+		require.ErrorIs(t, err, ErrNoMachineID)
+		assert.NotContains(t, err.Error(), EndpointIDEnvVar)
+	})
+
+	t.Run("an invalid SAFEDEP_ENDPOINT_ID is an error, not the machine id", func(t *testing.T) {
+		t.Setenv(EndpointIDEnvVar, "runner 7")
+
+		_, err := NewDefaultEndpointIdentityResolver("", nil).Resolve()
+
+		require.ErrorIs(t, err, ErrInvalidEndpointID)
+		assert.NotErrorIs(t, err, ErrNoMachineID)
+	})
+}
+
+// With nothing set, the identity is the host: its name and its machine id.
+func TestDefaultEndpointIdentityResolverFallsBackToTheMachine(t *testing.T) {
+	t.Cleanup(func() { protectedMachineID = machineid.ProtectedID })
+	protectedMachineID = func(string) (string, error) { return "machine-hash", nil }
+	t.Setenv(EndpointIDEnvVar, "")
+
+	identity, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()
+
+	require.NoError(t, err)
+	hostname, err := os.Hostname()
+	require.NoError(t, err)
+	assert.Equal(t, hostname, identity.GetIdentifier())
+	assert.Equal(t, "machine-hash", identity.GetMachineId())
 }

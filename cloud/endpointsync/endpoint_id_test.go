@@ -35,22 +35,14 @@ var (
 	selfHostedCI   = fixedHost{kind: environment.HostKindCI}
 )
 
-// isolateUserCloudFile points the user config directory of every OS at a
-// temp dir, so that the resolver never reads the user cloud file of the
-// person who runs the test. A non-empty id goes to cloud.endpoint_id there.
-// It returns the path of the user cloud file.
-func isolateUserCloudFile(t *testing.T, id string) string {
+// useUserEndpointID stands in for the id that setup stored in the user cloud
+// file. The reader and its rule for a managed endpoint have their tests in
+// the cloud package.
+func useUserEndpointID(t *testing.T, id string, err error) {
 	t.Helper()
-	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
-	t.Setenv("APPDATA", filepath.Join(root, "appdata"))
-	if id != "" {
-		require.NoError(t, cloud.WriteUserCloudEndpointID(id))
-	}
-	path, err := cloud.UserCloudFilePath()
-	require.NoError(t, err)
-	return path
+	orig := readUserEndpointID
+	t.Cleanup(func() { readUserEndpointID = orig })
+	readUserEndpointID = func() (string, error) { return id, err }
 }
 
 // Every SafeDep tool on one endpoint must send the same id, or SafeDep Cloud
@@ -126,7 +118,7 @@ func TestResolveEndpointID(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateUserCloudFile(t, tc.userFile)
+			useUserEndpointID(t, tc.userFile, nil)
 			t.Setenv(EndpointIDEnvVar, tc.variable)
 			var env *environment.Environment
 			if tc.hosts != nil {
@@ -158,7 +150,6 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 	// A CI file that maps a CI variable with no value sets the variable to
 	// empty. That must not stop the check-in of every tool.
 	t.Run("an empty variable is the same as an unset one", func(t *testing.T) {
-		isolateUserCloudFile(t, "")
 		t.Setenv(EndpointIDEnvVar, "")
 
 		got, err := ResolveEndpointID("", environment.New(ciHost))
@@ -175,7 +166,6 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 			"holds a space": "k8s:prod eu/payments/checkout",
 		} {
 			t.Run(name, func(t *testing.T) {
-				isolateUserCloudFile(t, "")
 				t.Setenv(EndpointIDEnvVar, "")
 				bad := fixedHost{kind: environment.HostKindKubernetes, id: id}
 
@@ -190,19 +180,16 @@ func TestResolveEndpointIDRejectsAnInvalidVariable(t *testing.T) {
 
 	// A hand edit can break the stored id. A fall back to a host or the
 	// machine id would move the endpoint with no notice, so the resolver
-	// fails, names the variable that wins over the file, and does not quote
-	// the file, because a person can paste an API key into it.
+	// fails and names the variable that wins over the file.
 	t.Run("an invalid id in the user cloud file is an error", func(t *testing.T) {
-		path := isolateUserCloudFile(t, "")
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		writeFile(t, path, "cloud:\n  endpoint_id: \"box 1\"\n")
+		useUserEndpointID(t, "", fmt.Errorf("%w: cloud.yml: cloud.endpoint_id is not a valid endpoint id: %w",
+			cloud.ErrInvalidUserCloudFile, ErrInvalidEndpointID))
 		t.Setenv(EndpointIDEnvVar, "")
 
 		got, err := ResolveEndpointID("", environment.New(ciHost))
 		require.ErrorIs(t, err, ErrInvalidEndpointID)
 		require.ErrorIs(t, err, cloud.ErrInvalidUserCloudFile)
 		assert.ErrorContains(t, err, EndpointIDEnvVar)
-		assert.NotContains(t, err.Error(), "box 1")
 		assert.Equal(t, ResolvedEndpointID{}, got)
 
 		t.Setenv(EndpointIDEnvVar, "runner-7")

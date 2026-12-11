@@ -76,6 +76,10 @@ func ValidateEndpointID(id string) error {
 	return endpointidentity.ValidateEndpointID(id)
 }
 
+// readUserEndpointID is a variable so that tests can stand in for the user
+// cloud file and the managed sources of the host.
+var readUserEndpointID = cloud.ReadUserEndpointID
+
 // maxManagedEndpointIDFileSize limits the read of the endpoint id file.
 const maxManagedEndpointIDFileSize = 4096
 
@@ -142,7 +146,7 @@ func ResolveEndpointID(toolID string, env *environment.Environment) (ResolvedEnd
 		return ResolvedEndpointID{ID: id, Source: EndpointIDSourceVariable}, nil
 	}
 
-	id, err := cloud.ReadUserEndpointID()
+	id, err := readUserEndpointID()
 	if err != nil {
 		return ResolvedEndpointID{}, fmt.Errorf("%w. Set %s to the name of the endpoint", err, EndpointIDEnvVar)
 	}

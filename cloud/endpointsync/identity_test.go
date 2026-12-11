@@ -141,7 +141,7 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateUserCloudFile(t, tc.userFile)
+			useUserEndpointID(t, tc.userFile, nil)
 			t.Setenv(EndpointIDEnvVar, tc.variable)
 
 			identity, err := NewDefaultEndpointIdentityResolver(tc.toolID, environment.New(tc.hosts...)).Resolve()
@@ -153,7 +153,6 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 	}
 
 	t.Run("nothing names the endpoint", func(t *testing.T) {
-		isolateUserCloudFile(t, "")
 		t.Setenv(EndpointIDEnvVar, "")
 
 		_, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()
@@ -186,7 +185,6 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 func TestDefaultEndpointIdentityResolverFallsBackToTheMachine(t *testing.T) {
 	t.Cleanup(func() { protectedMachineID = machineid.ProtectedID })
 	protectedMachineID = func(string) (string, error) { return "machine-hash", nil }
-	isolateUserCloudFile(t, "")
 	t.Setenv(EndpointIDEnvVar, "")
 
 	identity, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()

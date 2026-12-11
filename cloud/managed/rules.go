@@ -93,7 +93,7 @@ func (r apiRules) checkLabel(name, value string) string {
 // rules of a host name.
 func (r apiRules) checkTenant(s string) string {
 	parts := strings.Split(s, ".")
-	if len(s) > r.tenantMax || len(parts) < 3 || !utf8.ValidString(s) {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > r.tenantMax || len(parts) < 3 {
 		return "is not a tenant domain, such as team.org.safedep.io"
 	}
 	for _, p := range parts {

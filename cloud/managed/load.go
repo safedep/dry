@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/safedep/dry/cloud"
+	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/toolcontract"
@@ -51,8 +53,7 @@ var ErrInvalidConfig = errors.New("cloud/managed: the config is not valid")
 // line and the key, and never quotes a value, because a person can paste a
 // secret into the file. Status output shows it, so that IT finds the fault.
 //
-// It wraps ErrInvalidConfig. For the user cloud file it also wraps
-// cloud.ErrInvalidUserCloudFile.
+// It wraps ErrInvalidConfig.
 type ConfigError struct {
 	// Source is the path of the file.
 	Source string
@@ -65,8 +66,6 @@ type ConfigError struct {
 	Key string
 	// Reason says what is wrong, with no value of the file.
 	Reason string
-
-	user bool
 }
 
 func (e *ConfigError) Error() string {
@@ -82,14 +81,8 @@ func (e *ConfigError) Error() string {
 	return fmt.Sprintf("%s: %s %s", e.Source, e.Key, e.Reason)
 }
 
-// Unwrap returns ErrInvalidConfig and, for the user cloud file,
-// cloud.ErrInvalidUserCloudFile.
-func (e *ConfigError) Unwrap() []error {
-	if e.user {
-		return []error{ErrInvalidConfig, cloud.ErrInvalidUserCloudFile}
-	}
-	return []error{ErrInvalidConfig}
-}
+// Unwrap returns ErrInvalidConfig.
+func (e *ConfigError) Unwrap() error { return ErrInvalidConfig }
 
 // Snapshot is the config of this machine at one time.
 type Snapshot struct {
@@ -113,7 +106,9 @@ type Snapshot struct {
 	UnknownKeys []string
 	// Err is set in invalid_config mode only. It wraps ErrUntrustedSource for
 	// a managed source that fails the owner check, and ErrInvalidConfig for
-	// any other reason. A fault in the content is a *ConfigError.
+	// any other reason. A fault in the content of a managed source is a
+	// *ConfigError. For the user cloud file, Err also wraps the error of
+	// cloud.ReadUserCloudFile and cloud.ErrInvalidUserCloudFile.
 	Err error
 }
 
@@ -183,20 +178,46 @@ func loadManaged(source string) Snapshot {
 	return s
 }
 
+// loadUser reads the user cloud file. cloud.ReadUserCloudFile decides
+// whether the file is valid, the tenant, the key storage and the endpoint id,
+// and so the mode, exactly as Detect does: every tool on one machine then
+// agrees on user mode. The reader of version 1 adds only the other keys, the
+// issues and the unknown keys. A file that it cannot read is one issue, and
+// it never changes the mode or the tenant.
 func loadUser() Snapshot {
-	path, err := cloud.UserCloudFilePath()
+	f, err := cloud.ReadUserCloudFile()
 	if err != nil {
+		path, _ := cloud.UserCloudFilePath()
+		return Snapshot{Mode: LoadedInvalidConfig, Source: path, Err: fmt.Errorf("%w: %w", ErrInvalidConfig, err)}
+	}
+	if f.Path == "" {
 		return Snapshot{Mode: LoadedUnconfigured}
 	}
-	c, err := readDocument(path, scopeUser)
-	if errors.Is(err, fs.ErrNotExist) {
+	s := Snapshot{Mode: LoadedUser, Source: f.Path}
+	c, err := readDocument(f.Path, scopeUser)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return Snapshot{Mode: LoadedUnconfigured}
+	case err != nil:
+		detail := "the reader of version 1 cannot read the file, so only the tenant, the key storage and the endpoint id apply: " + err.Error()
+		warnOnce(f.Path, detail)
+		s.Issues = []toolcontract.Issue{{Code: toolcontract.IssueUnsupportedValue, Detail: detail}}
+		s.Document.Version = 1
+	default:
+		s.Document, s.Issues, s.UnknownKeys = c.doc, c.issues, c.unknown
 	}
-	if err != nil {
-		return Snapshot{Mode: LoadedInvalidConfig, Source: path, Err: err}
+	s.Document.Cloud.Tenant = f.Tenant
+	s.Document.Cloud.KeyStorage = string(f.KeyStorage)
+	s.Document.Cloud.EndpointID = ""
+	if f.EndpointID != "" {
+		if endpointidentity.ValidateEndpointID(f.EndpointID) == nil {
+			s.Document.Cloud.EndpointID = f.EndpointID
+		} else if !slices.ContainsFunc(s.Issues, func(is toolcontract.Issue) bool { return strings.HasPrefix(is.Detail, "cloud.endpoint_id ") }) {
+			s.Issues = append(s.Issues, toolcontract.Issue{Code: toolcontract.IssueUnsupportedValue,
+				Detail: "cloud.endpoint_id is not a valid endpoint id. The tools ignore the key"})
+		}
 	}
-	s := Snapshot{Mode: LoadedUser, Source: path, Document: c.doc, Issues: c.issues, UnknownKeys: c.unknown}
-	if c.doc.Cloud.Tenant == "" {
+	if f.Tenant == "" {
 		s.Mode, s.Source = LoadedUnconfigured, ""
 	}
 	return s
@@ -210,7 +231,7 @@ func readDocument(path string, sc scope) (*checker, error) {
 		return nil, err
 	}
 	if err != nil {
-		e := &ConfigError{Source: path, Reason: "cannot be read", user: sc == scopeUser}
+		e := &ConfigError{Source: path, Reason: "cannot be read"}
 		return nil, fmt.Errorf("%w: %w", e, err)
 	}
 	c, err := parse(path, data, sc, false)
@@ -256,7 +277,7 @@ func parse(path string, data []byte, sc scope, strict bool) (*checker, error) {
 	if !errors.As(err, &f) {
 		f = &fault{reason: err.Error()}
 	}
-	return nil, &ConfigError{Source: path, Line: f.line, Key: f.key, Reason: f.reason, user: sc == scopeUser}
+	return nil, &ConfigError{Source: path, Line: f.line, Key: f.key, Reason: f.reason}
 }
 
 // readSource reads a regular file of at most maxFileSize bytes. It opens the

@@ -152,7 +152,7 @@ case managed.LoadedUnconfigured:
 | `invalid_config` | the first managed source fails the check of the owner | that source | wraps `ErrUntrustedSource` |
 | `invalid_config` | the first managed source fails a check of the content, or cannot be read | that source | `*ConfigError`, wraps `ErrInvalidConfig` |
 | `invalid_config` | the folder of the managed sources cannot be found | `%ProgramData%\safedep\cloud.yml` | wraps `ErrInvalidConfig` |
-| `invalid_config` | no managed source, and the user cloud file cannot be read, does not parse, or has an unknown `cloud.key_storage` | the user cloud file | `*ConfigError`, wraps `ErrInvalidConfig` and `cloud.ErrInvalidUserCloudFile` |
+| `invalid_config` | no managed source, and `cloud.ReadUserCloudFile` refuses the user cloud file | the user cloud file | wraps `ErrInvalidConfig` and `cloud.ErrInvalidUserCloudFile` |
 | `user` | no managed source, and a valid user cloud file names a tenant | the user cloud file | nil |
 | `unconfigured` | no managed source, and no user cloud file or no tenant in it | empty | nil |
 
@@ -186,9 +186,9 @@ so the error of the profile names only the key.
 
 - An error never quotes a value. A person can paste an API key into the file, and status output and
   logs show the error.
-- An error and `UnknownKeys` name a key only when it is a plain name: at most 40 lower case letters,
-  digits, `_` and `-`. They show any other key as `?`, so a token that a person pasted as a key never
-  reaches a log or the check-in.
+- An error and `UnknownKeys` name a key only when it is a plain name: a lower case letter, then at
+  most 31 lower case letters, digits and `_`, with no run of 8 or more hex digits. They show any other
+  key as `?`, so a token that a person pasted as a key never reaches a log or the check-in.
 - An error of `Marshal` against the JSON Schema names only the keys that fail, and not the text of the
   validator, which can quote a value.
 - The parse errors of the YAML and the property list libraries can quote the file. `Load` keeps only
@@ -262,7 +262,8 @@ lock:
 - A tenant domain has at least three parts that are not empty, because the server splits it at the
   first two dots and looks up the team and the organization by their slugs. A slug can hold `_` and
   has no length limit of a DNS label, so `my_team.acme-com.safedep.io` is valid. A tenant domain holds
-  no white space, control or format character, and the API limits it to 253 characters.
+  no white space, control or format character, and the API limits it to 253 characters. The limit
+  counts characters, not bytes.
 - A label name and a label value follow the rules of the API for the label `managed/<name>`, which the
   daemon sends: the name has at most 75 letters, digits and the characters `_ . $ # -`, and the value
   has at most 256 characters. The file holds at most 30 labels: the check-in takes 32, and every tool
@@ -297,20 +298,22 @@ label of the user could move the endpoint into a policy override that IT made fo
 `cloud.key_storage` and `cloud.endpoint_id` are keys of the user cloud file only. In the shared managed
 file they are unknown keys, so a later version can add them there.
 
-The reader of the user cloud file is as lenient as `cloud.ReadUserCloudFile`, which `Detect` uses. A
-tool can read the file with either, and two tools on one machine must agree on user mode:
+`cloud.ReadUserCloudFile`, which `Detect` uses, decides on the user cloud file. A tool can read the
+file with either function, and two tools on one machine must agree on user mode:
 
-- A file that `cloud.ReadUserCloudFile` refuses is `invalid_config`: it cannot be read, it is not a
-  regular file, it is larger than 1 MiB, it does not parse, or it has an unknown `cloud.key_storage`.
-- Any other fault is an issue, and the reader drops the key: a key that only IT may set, a `version`
-  other than 1, a `cloud.endpoint_id` that is not valid (`cloud.ReadUserEndpointID` refuses it too),
-  or a value of the wrong type.
-- The tenant has no white space at the start or the end, and a blank tenant is no tenant. A tenant
-  that is not a tenant domain is an issue, and stays.
-- The reader resolves a YAML alias and a merge key, skips a key that is not a string, and reads only
-  the first YAML document, as the YAML library of `cloud.ReadUserCloudFile` does.
+- `Load` gives `invalid_config` exactly when `cloud.ReadUserCloudFile` returns an error: the file
+  cannot be read, it is not a regular file, it is larger than 1 MiB, it does not parse, or it has an
+  unknown `cloud.key_storage`. `Snapshot.Err` wraps that error and `cloud.ErrInvalidUserCloudFile`.
+- The tenant, the key storage, the endpoint id and so the mode come from `cloud.ReadUserCloudFile`,
+  as in `Detect`. A blank tenant is no tenant.
+- The reader of version 1 adds only the other keys, the issues and the unknown keys. A fault of a key
+  is an issue, and the reader drops the key: a key that only IT may set, a `version` other than 1, or a
+  value of the wrong type. A `cloud.endpoint_id` that is not valid is an issue too, and
+  `Document.Cloud.EndpointID` is then empty, as `cloud.ReadUserEndpointID` refuses it.
+- When the reader of version 1 cannot read the file at all, for example a YAML form that it reads in
+  another way, that is one issue. It never changes the mode or the tenant.
 
-A test checks that `Load` and `Detect` agree on the mode of each such file.
+A test checks that `Load` and `Detect` agree on the mode and the tenant of about 90 odd files.
 
 ### Locks
 
@@ -330,6 +333,7 @@ the key.
   fields of the contract. A tool that cannot apply a lock drops the value from the cloud at that path.
 - `effect` is allowed only on `core.package_rules`. With `TRUST` the tool drops the trust entries from
   the cloud and keeps the block entries. `TRUST` is the only effect.
+- An empty `effect` is no effect.
 - A lock entry with a key or an effect that this version does not know is still a lock on its whole
   path. The reader reports the key or the effect and keeps the lock, so a newer file never loosens a
   lock.

@@ -35,12 +35,9 @@ var userOnly = map[string]bool{"cloud.key_storage": true, "cloud.endpoint_id": t
 // unknown key is a warning and an unknown value of an enumerated key is an
 // issue. Marshal reads with strict true, and both are faults.
 //
-// The user cloud file is lenient in one more way. Tools that read it with
-// cloud.ReadUserCloudFile take only the tenant, the key storage and the
-// endpoint id, and accept every other content. So a key with a value that is
-// not valid there is an issue, and the reader drops the key. Only a fault
-// that cloud.ReadUserCloudFile also refuses, such as an unknown key storage,
-// makes the file invalid.
+// The user cloud file is lenient in one more way: a fault of a key is an
+// issue, and the reader drops the key. cloud.ReadUserCloudFile decides
+// whether that file is valid. See loadUser.
 type checker struct {
 	scope   scope
 	strict  bool
@@ -82,8 +79,8 @@ func check(tree *node, sc scope, strict bool) (*checker, error) {
 }
 
 // each calls fn for each key of the map n. A null value is a key that is not
-// set, so fn does not see it. In the user cloud file, a fault of fn that is
-// not hard becomes an issue, and the key is dropped.
+// set, so fn does not see it. In the user cloud file, a fault of fn becomes
+// an issue, and the key is dropped.
 func (c *checker) each(n *node, path string, fn func(key, child string, v *node, line int) error) error {
 	for i, k := range n.keys {
 		v := n.vals[i]
@@ -101,11 +98,10 @@ func (c *checker) each(n *node, path string, fn func(key, child string, v *node,
 	return nil
 }
 
-// soften turns a fault of the user cloud file that is not hard into an
-// issue.
+// soften turns a fault of the user cloud file into an issue.
 func (c *checker) soften(err error) error {
 	var f *fault
-	if err == nil || c.scope != scopeUser || c.strict || !errors.As(err, &f) || f.hard {
+	if err == nil || c.scope != scopeUser || c.strict || !errors.As(err, &f) {
 		return err
 	}
 	c.issue(f.key + " " + f.reason + ". The tools ignore the key")
@@ -250,18 +246,13 @@ func (c *checker) cloudScoped(k, path string, v *node, line int) error {
 	var err error
 	switch k {
 	case "key_storage":
-		// cloud.ReadUserCloudFile refuses an unknown key storage, because a
-		// wrong guess reads a plaintext file that the user did not choose.
 		c.doc.Cloud.KeyStorage, err = c.str(v, path, func(s string) string {
 			if s != string(cloud.KeyStorageKeychain) && s != string(cloud.KeyStorageFile) {
 				return fmt.Sprintf("must be %s or %s", cloud.KeyStorageKeychain, cloud.KeyStorageFile)
 			}
 			return ""
 		})
-		var f *fault
-		if errors.As(err, &f) {
-			f.hard = true
-		}
+
 	case "endpoint_id":
 		c.doc.Cloud.EndpointID, err = c.str(v, path, func(s string) string {
 			if endpointidentity.ValidateEndpointID(s) != nil {
@@ -495,7 +486,8 @@ func (c *checker) locks(v *node, path string) error {
 // cannot honour an entry drops the cloud value at its path.
 func (c *checker) lockEffect(v *node, path string) (string, error) {
 	s, err := c.str(v, path, func(string) string { return "" })
-	if err != nil || s == LockEffectTrust {
+	// An empty effect is no effect, as a missing key is.
+	if err != nil || s == LockEffectTrust || s == "" {
 		return s, err
 	}
 	if c.strict {

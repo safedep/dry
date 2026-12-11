@@ -56,9 +56,6 @@ type fault struct {
 	line   int
 	key    string
 	reason string
-	// hard marks a fault that makes the user cloud file invalid. Other
-	// faults of that file are issues. See checker.
-	hard bool
 }
 
 func (f *fault) Error() string { return f.reason }
@@ -317,11 +314,15 @@ func fromPlist(v any, path string, depth int) (*node, error) {
 
 // plainKey matches a key that an error, the log and the check-in may name. A
 // key with other characters can be a secret that a person pasted in the
-// wrong place, so a path names it as "?".
-var plainKey = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
+// wrong place, so a path names it as "?". A secret can also look like a
+// plain name, so a name with a run of 8 or more hex digits shows as "?" too.
+var (
+	plainKey  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	secretRun = regexp.MustCompile(`[0-9a-f]{8,}`)
+)
 
 func join(path, key string) string {
-	if !plainKey.MatchString(key) {
+	if !plainKey.MatchString(key) || secretRun.MatchString(key) {
 		key = "?"
 	}
 	if path == "" {

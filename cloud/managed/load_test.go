@@ -208,6 +208,16 @@ func TestLoadAcceptsEachFormOfATenantDomain(t *testing.T) {
 		assert.Equal(t, tenant, snap.Document.Cloud.Tenant)
 		assert.NoError(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: "+tenant+"\n")), tenant)
 	}
+	// The API counts characters, not bytes. A tenant of 253 characters with
+	// letters of two bytes each is valid, and one more character is not.
+	long := "a.b." + strings.Repeat("\u00e9", 249)
+	snap, _ := loadShared(t, "cloud.yml", "version: 1\ncloud:\n  tenant: "+long+"\n")
+	require.NoError(t, snap.Err)
+	assert.NoError(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: "+long+"\n")))
+	_, err := parse("cloud.yml", []byte("version: 1\ncloud:\n  tenant: "+long+"\u00e9\n"), scopeManaged, true)
+	assert.Error(t, err)
+	assert.Error(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: "+long+"\u00e9\n")))
+
 	for _, tenant := range []string{"acme.io", "team..safedep.io", ".org.safedep.io", "team.org.safedep.io.", "team.org\u00a0x.io", "team.org\u200b.safedep.io"} {
 		assert.Error(t, validateSchema([]byte("version: 1\ncloud:\n  tenant: \""+tenant+"\"\n")), tenant)
 		_, err := parse("cloud.yml", []byte("version: 1\ncloud:\n  tenant: \""+tenant+"\"\n"), scopeManaged, true)
@@ -253,15 +263,17 @@ distribution: { channel: edge, owner: package }
 integrity: { response: alert }
 allow_loosen: true
 "` + secret + `": 1
+a3f9c2e1b7d04a6f8e2c9b1d5f7a3e0c: 1
 lock:
   - { path: package_admission.cooldown.min_age, allow_loosen: true }
   - { path: core.package_rules, effect: ALLOW }
+  - { path: package_admission.cooldown.min_age, effect: "" }
 `
 	snap, _ := loadShared(t, "cloud.yml", content)
 
 	require.NoError(t, snap.Err)
 	assert.Equal(t, LoadedManaged, snap.Mode)
-	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "?", "lock[0].allow_loosen"}, snap.UnknownKeys,
+	assert.Equal(t, []string{"cloud.fetcher", "modules", "use_cases.packages.agents", "distribution.owner", "allow_loosen", "?", "?", "lock[0].allow_loosen"}, snap.UnknownKeys,
 		"a key that is not a plain name shows as ?, so a pasted token never reaches the check-in")
 	var unsupported []string
 	for _, is := range snap.Issues {
@@ -274,8 +286,8 @@ lock:
 	assert.Equal(t, "image", doc.ToolSetup("pmg"), "the caller sees the value and reports the tool as unsupported")
 	assert.True(t, doc.UseCaseEnabled("scan"))
 	assert.False(t, doc.ToolCloud("gryph"))
-	assert.Equal(t, []Lock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}}, doc.Lock,
-		"a lock entry with an unknown key or an unknown effect still locks its whole path")
+	assert.Equal(t, []Lock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}, {Path: "package_admission.cooldown.min_age"}}, doc.Lock,
+		"a lock entry with an unknown key, an unknown effect or an empty effect still locks its whole path")
 }
 
 // The macOS profile and the YAML file carry one document. An MDM that sends
@@ -536,48 +548,62 @@ func TestLoadDropsTheKeysOfITFromTheUserCloudFile(t *testing.T) {
 
 // Detect, cloud.ReadUserCloudFile and Load read one user cloud file in one
 // process. Where Detect finds user mode, a tool that calls Load must not lose
-// its cloud link, or two tools on one machine split. So Load agrees with the
-// mode of Detect on each file that Detect reads, and it never gives
-// invalid_config where Detect gives user mode.
-func TestLoadAgreesWithDetectOnAUserCloudFileThatIsNotValid(t *testing.T) {
-	for _, content := range []string{
-		"version: 2\ncloud: {tenant: platform-eng.acme.safedep.io}\n",
-		"cloud: {tenant: \" platform-eng.acme.safedep.io \"}\n",
-		"cloud: {tenant: \"  \"}\n",
-		"cloud: {tenant: not-a-domain}\n",
-		"cloud: {tenant: 123}\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io, endpoint_id: \"bad id!\"}\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io, stale_after: forever}\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io}\nlabels: {ring: canary}\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io}\nuse_cases: 5\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io}\ntools: {Bad_Name: {cloud: true}}\n",
-		"base: &b {tenant: platform-eng.acme.safedep.io}\ncloud: *b\n",
-		"base: &b {tenant: platform-eng.acme.safedep.io}\ncloud:\n  <<: *b\n  key_storage: file\n",
-		"---\ncloud: {tenant: platform-eng.acme.safedep.io}\n---\nx: 1\n",
-		"cloud: {key_storage: file}\nversion: 7\n",
-		"cloud: {tenant: platform-eng.acme.safedep.io, key_storage: vault}\n",
-		"cloud: [tenant\n",
-	} {
-		t.Run(content, func(t *testing.T) {
+// its cloud link, or two tools on one machine split. So Load gives
+// invalid_config exactly where Detect fails, and otherwise the mode, the
+// tenant and the key storage of Detect and cloud.ReadUserCloudFile. The
+// cases are odd YAML that two YAML libraries read in different ways.
+func TestLoadAgreesWithDetectOnEveryUserCloudFile(t *testing.T) {
+	big := "cloud: {tenant: a.b.c}\n"
+	for i := range 11000 {
+		big += fmt.Sprintf("k%d: 1\n", i)
+	}
+	deep := "cloud: {tenant: a.b.c}\nx: " + strings.Repeat("[", 20) + strings.Repeat("]", 20) + "\n"
+	cases := []string{
+		"cloud: {tenant: 123}", "cloud: {tenant: [a]}", "cloud: {tenant: {a: b}}", "cloud: abc", "cloud: [1]",
+		"cloud: {key_storage: 5}", "cloud: {key_storage: \"\"}", "cloud: {key_storage: ~}", "cloud: {key_storage: [x]}", "cloud: {key_storage: File}",
+		"- a", "abc", "42", "", "# c\n", "---\n", "cloud: {tenant: a.b.c, tenant: x.y.z}",
+		"cloud: {tenant: a.b.c}\nx: {a: 1, a: 2}", "cloud: {tenant: a.b.c}\ncloud: {tenant: d.e.f}",
+		"cloud: {tenant: a.b.c}\n---\ncloud: {tenant: d.e.f}", "cloud: {tenant: a.b.c}\n---\n: : [\n", "cloud: {tenant: a.b.c}\n---\n- x\n",
+		"---\n---\ncloud: {tenant: a.b.c}\n",
+		"1: x\ncloud: {tenant: a.b.c}", "? [a]\n: b\ncloud: {tenant: a.b.c}", "true: x\ncloud: {tenant: a.b.c}",
+		"base: &b {tenant: a.b.c}\ncloud: *b", "base: &b {tenant: a.b.c}\ncloud: {<<: *b}", "base: &b {tenant: a.b.c}\ncloud: {<<: [*b]}",
+		"base: &b {cloud: {tenant: a.b.c}}\n<<: *b", "cloud: {<<: 5, tenant: a.b.c}", "cloud: {<<: *nope}",
+		"a: &a [*a]\ncloud: {tenant: a.b.c}", "cloud: &c {tenant: a.b.c, x: *c}",
+		"cloud: {tenant: true}", "cloud: {tenant: 0x10}", "cloud: {tenant: 1.50}", "cloud: {tenant: 010}", "cloud: {tenant: yes}", "cloud: {tenant: 2026-01-01}",
+		"cloud: {tenant: ~}", "cloud: {tenant: '  a.b.c  '}", "cloud: {tenant: 'bad'}", "cloud: {tenant: !!binary aGk=}", "cloud: {tenant: !foo a.b.c}",
+		"cloud: {endpoint_id: 5}", "cloud: {endpoint_id: [x]}", "cloud: {endpoint_id: 'bad id!'}", "cloud: {tenant: a.b.c, endpoint_id: {a: b}}",
+		"version: 2\ncloud: {tenant: a.b.c}", "version: x", "labels: {a: b}\ncloud: {tenant: a.b.c}", "lock: 5", "tools: 5", "tools: {Bad: 1}", "use_cases: [1]",
+		"cloud:\n\ttenant: a.b.c", "\xef\xbb\xbfcloud: {tenant: a.b.c}", "cloud: {tenant: a.b.c}\r\nx: 1\r\n", "cloud: {tenant: @a}", "cloud: {tenant: a.b.c}\nx: %y",
+		"cloud: {tenant: a.b.c}\nx: 'unterminated", "cloud: {tenant: a.b.c}\nx: [1, 2", "cloud: {tenant: a.b.c}\n x: 1", "cloud: {tenant: a.b.c}\nx: &a 1\ny: &a 2",
+		"cloud: {tenant: a.b.c}\nx: *undef", "cloud: {tenant: a.b.c}\n? x", "cloud: {tenant: a.b.c}\nx: !!int abc", "cloud: {tenant: a.b.c}\nx: !!bool 5", "Cloud: {tenant: a.b.c}", "cloud: {Tenant: a.b.c}",
+		"cloud: {tenant: a.b.c}\n...\ngarbage: [", "%YAML 1.1\n---\ncloud: {tenant: a.b.c}", "cloud: {tenant: a.b.c}\n\"cloud\": {tenant: d.e.f}",
+		"cloud: {tenant: |\n  a.b.c\n}", "cloud:\n  tenant: >\n    a.b.c\n", "{cloud: {tenant: a.b.c}}", "cloud: {tenant: a.b.c}\nx: {y: {z: {w: 1}}}", "cloud: {tenant: a.b.c}\nx: \x01",
+		"cloud: {tenant: a.b.c,}", "cloud: {tenant: a.b.c}\nx: 0o17\ny: .inf\nz: 1_000", "cloud: !!map {tenant: a.b.c}", "!!map\ncloud: {tenant: a.b.c}", "cloud: {tenant: a.b.c}\nnull: 1\n~: 2",
+		big, deep,
+		"cloud: {tenant: a.b.c, key_storage: \"\"}\n",
+		"cloud: {tenant: a.b.c}\nx: \"\\x01\"\n",
+	}
+	for i, content := range cases {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			writeFile(t, useUserConfigDir(t), content)
 			useSources(t)
 
 			st, detectErr := Detect()
+			f, readErr := cloud.ReadUserCloudFile()
 			snap := Load()
 
 			if detectErr != nil {
-				assert.Equal(t, LoadedInvalidConfig, snap.Mode, "both refuse the file")
+				assert.Equal(t, LoadedInvalidConfig, snap.Mode, "both refuse %q", content)
 				assert.ErrorIs(t, snap.Err, cloud.ErrInvalidUserCloudFile)
+				assert.ErrorIs(t, snap.Err, ErrInvalidConfig)
 				return
 			}
-			assert.NotEqual(t, LoadedInvalidConfig, snap.Mode)
-			assert.Equal(t, string(st.Mode), string(snap.Mode))
-			assert.Equal(t, st.Tenant, snap.Document.Cloud.Tenant)
-			f, err := cloud.ReadUserCloudFile()
-			require.NoError(t, err)
-			if f.KeyStorage == cloud.KeyStorageFile {
-				assert.Equal(t, "file", snap.Document.Cloud.KeyStorage)
-			}
+			require.NoError(t, readErr)
+			require.NoError(t, snap.Err, content)
+			assert.Equal(t, string(st.Mode), string(snap.Mode), content)
+			assert.Equal(t, st.Source, snap.Source, content)
+			assert.Equal(t, st.Tenant, snap.Document.Cloud.Tenant, content)
+			assert.Equal(t, string(f.KeyStorage), snap.Document.Cloud.KeyStorage, content)
 		})
 	}
 }

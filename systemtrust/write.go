@@ -2,6 +2,8 @@ package systemtrust
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,20 +40,36 @@ var now = time.Now
 //     Administrators have full control, Users can read, and the folder does
 //     not inherit the entry of %ProgramData% that lets every user create a
 //     file.
-//   - A folder that an account other than root, Administrators or SYSTEM
-//     owns moves aside to "<name>.untrusted-<UTC time>" in the same folder,
-//     and a new folder is created as above. A change of the owner in place
-//     does not stop a program of that account that holds the folder open.
-//     When the folder cannot move, PrepareSystemDir changes nothing and
-//     returns an error that names the folder.
-//   - A folder that a system account owns, but that other accounts can
-//     change, is repaired in place. On Linux and macOS it gets the owner
-//     root and the group 0, and loses the write bits of its group and of
-//     other accounts. It keeps its other bits, such as the setgid bit. On
-//     macOS its ACL is removed. On Windows it gets the owner and the DACL
-//     above.
+//   - A folder that is not safe moves aside to
+//     "<name>.untrusted-<UTC time>-<random>" in the same folder, and a new
+//     folder is created as above. On Linux and macOS that is a folder that
+//     root does not own. On Windows it is each folder that fails the check:
+//     an owner other than Administrators or SYSTEM, or an allow entry,
+//     inherited or not, that gives another account a right to write, delete
+//     or change the folder or the entries in it. CREATOR OWNER is no such
+//     account. A new owner or DACL in place does not stop a program of that
+//     account that holds the folder open. On Windows a new DACL also applies
+//     to the entries in the folder and strips the inherited entries that let
+//     a user write them, so a file that the user wrote would look like a
+//     file of the system.
+//   - When the folder cannot move, PrepareSystemDir changes nothing and
+//     returns an error that names the folder. The move never replaces an
+//     entry at the new name. When a folder appears at path again after the
+//     move, PrepareSystemDir refuses it.
+//   - On Linux and macOS a folder that root owns, but that other accounts
+//     can change, is repaired in place through an open handle. It gets the
+//     group 0, and loses the write bits of its group and of other accounts.
+//     It keeps its other bits, such as the setgid bit. On macOS its ACL is
+//     removed. The repair keeps the entries in the folder as they are. Each
+//     file keeps its own owner and mode, and a reader checks each file with
+//     RequireManagedFile.
+//   - On Windows a folder that passes the check is used as it is.
 //   - A link, a junction or a file at path is an error. PrepareSystemDir
 //     never follows a link.
+//
+// On macOS the check of the folder above does not read its ACL. An ACL that
+// lets another account delete or add an entry there lets that account
+// rename the folder. Only root can set an ACL on a folder that root owns.
 //
 // The folder lets every account read the files in it. Do not use it for the
 // folder of the API key, which no account other than the system account and
@@ -126,17 +144,27 @@ func requireSystemDir(dir string) error {
 	return requireExclusiveSystemDir(dir)
 }
 
-// asidePath is the new name of a folder that another account owned.
-func asidePath(path string) string {
-	return path + ".untrusted-" + now().UTC().Format("20060102T150405Z")
+// asidePath is the new name of a folder that another account owned. The
+// random part keeps a name that another account created first from blocking
+// each run.
+func asidePath(path string) (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return path + ".untrusted-" + now().UTC().Format("20060102T150405Z") + "-" + asideSuffix(b), nil
 }
+
+// asideSuffix is a variable so that a test can fix the name of a moved
+// folder.
+var asideSuffix = func(b [4]byte) string { return hex.EncodeToString(b[:]) }
 
 // moveAsideError is the error of a folder of another account that cannot
 // move. The person must stop the programs that use it, or delete it.
 func moveAsideError(path string, err error) error {
-	return fmt.Errorf("%w: %s is owned by another account and cannot move aside: %w. "+
-		"Close the programs that use the folder, or delete it, then run the setup again",
-		ErrNotSystemControlled, path, err)
+	return fmt.Errorf("%w: %s is not safe from other accounts and cannot move aside: %w. "+
+		"Close the programs that use the folder, or delete it, then run the setup again. %s",
+		ErrNotSystemControlled, path, err, Remedy(path, ErrNotSystemControlled))
 }
 
 // sameSystemFile reports whether path is a regular file with data and the

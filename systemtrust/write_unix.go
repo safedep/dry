@@ -23,54 +23,75 @@ const (
 	keptDirBits = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
 )
 
+// afterMoveAside runs between the move of a folder and the creation of the
+// new folder. Tests set it to act as another account in that gap.
+var afterMoveAside = func() {}
+
 func prepareSystemDir(path string) (Prepared, error) {
-	// The walk of the parent from / makes sure that no other account can
-	// rename an entry in it, so the folder at path stays the folder that
-	// this function inspects.
+	// The walk of the parent from / checks that no other account can rename
+	// an entry of root in it. A sticky parent passes, so another account
+	// can still rename or create its own entry there. So the owner comes
+	// from the open handle, and a moved folder never comes back.
 	if err := requireSystemControlled(filepath.Dir(path)); err != nil {
 		return Prepared{}, err
 	}
-	var res Prepared
-	info, err := os.Lstat(path)
+	f, err := openDirNoFollow(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		return createSystemDir(path, Prepared{})
+	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR):
+		return Prepared{}, notControlled("%s is a link or not a directory", path)
 	case err != nil:
-		return res, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
-	case !info.IsDir():
-		return res, notControlled("%s is a link or not a directory", path)
-	default:
-		if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
-			aside := asidePath(path)
-			if _, err := os.Lstat(aside); !errors.Is(err, fs.ErrNotExist) {
-				return res, moveAsideError(path, fmt.Errorf("%s exists", aside))
-			}
-			if err := os.Rename(path, aside); err != nil {
-				return res, moveAsideError(path, err)
-			}
-			log.Warnf("systemtrust: %s was owned by another account, so it moved to %s", path, aside)
-			res = Prepared{Changed: true, MovedAside: aside}
-		}
+		return Prepared{}, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
 	}
-
-	f, err := openDirNoFollow(path)
-	created := false
-	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(path, systemDirMode); err != nil {
-			return res, fmt.Errorf("systemtrust: failed to create %s: %w", path, err)
-		}
-		created, res.Changed = true, true
-		f, err = openDirNoFollow(path)
-	}
+	info, err := f.Stat()
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
-			return res, notControlled("%s is a link or not a directory", path)
+		_ = f.Close()
+		return Prepared{}, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid == 0 {
+		defer func() { _ = f.Close() }()
+		changed, err := repairDir(f, path, false)
+		return Prepared{Changed: changed}, err
+	}
+	_ = f.Close()
+
+	aside, err := asidePath(path)
+	if err != nil {
+		return Prepared{}, err
+	}
+	if err := renameNoReplace(path, aside); err != nil {
+		return Prepared{}, moveAsideError(path, err)
+	}
+	log.Warnf("systemtrust: %s was owned by another account, so it moved to %s", path, aside)
+	afterMoveAside()
+	return createSystemDir(path, Prepared{Changed: true, MovedAside: aside})
+}
+
+// createSystemDir creates a new folder at path. A folder that appears at path
+// first is a refusal: another account can create an entry in a sticky
+// parent, and that folder must not get the owner root.
+func createSystemDir(path string, res Prepared) (Prepared, error) {
+	if err := os.Mkdir(path, systemDirMode); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return res, notControlled("another account created %s again while the setup ran", path)
 		}
+		return res, fmt.Errorf("systemtrust: failed to create %s: %w", path, err)
+	}
+	res.Changed = true
+	f, err := openDirNoFollow(path)
+	if err != nil {
 		return res, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-
-	changed, err := repairDir(f, path, created)
-	res.Changed = res.Changed || changed
+	info, err := f.Stat()
+	if err != nil {
+		return res, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+		return res, notControlled("another account replaced %s while the setup ran", path)
+	}
+	_, err = repairDir(f, path, true)
 	return res, err
 }
 

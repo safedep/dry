@@ -35,14 +35,19 @@ func securityAttributes(sddl string) (*windows.SecurityAttributes, *windows.SECU
 }
 
 // prepareSystemDir creates the folder with its descriptor in one call, so no
-// other account can create a file in it before the DACL applies. It inspects
-// an existing folder through a handle that does not follow a link or a
-// junction, and moves or repairs that same object.
+// other account can create a file in it before the DACL applies.
+//
+// An existing folder is used as it is only when it passes the check of a
+// system folder. Every other folder moves aside, also one that
+// Administrators own. A change of the DACL in place applies the protected
+// descriptor to the entries in the folder too, and strips the inherited
+// entries that let another account write them. A file that such an account
+// wrote then looks like a file of the system.
 func prepareSystemDir(path string) (Prepared, error) {
 	if err := requireNoReplace(filepath.Dir(path)); err != nil {
 		return Prepared{}, err
 	}
-	sa, sd, err := securityAttributes(systemDirSDDL)
+	sa, _, err := securityAttributes(systemDirSDDL)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -58,11 +63,18 @@ func prepareSystemDir(path string) (Prepared, error) {
 		return Prepared{}, fmt.Errorf("systemtrust: failed to create %s: %w", path, err)
 	}
 
-	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER|windows.DELETE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	// The folder of another account can refuse READ_CONTROL to
+	// Administrators. DELETE comes from the right of Administrators to
+	// delete an entry of the folder above, so the folder can still move.
+	readable := true
+	handle, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.DELETE|windows.FILE_READ_ATTRIBUTES)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		readable = false
+		handle, err = openFolderNoFollow(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES)
+	}
 	if err != nil {
-		return Prepared{}, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
+		return Prepared{}, fmt.Errorf("%w: %s is not safe from other accounts, and this process cannot open it to move it aside: %w. "+
+			"Delete the folder as an administrator, then run the setup again", ErrNotSystemControlled, path, err)
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 	var info windows.ByHandleFileInformation
@@ -72,52 +84,69 @@ func prepareSystemDir(path string) (Prepared, error) {
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 		return Prepared{}, notControlled("%s is a link, a junction or not a folder", path)
 	}
-	current, err := securityOf(handle, path)
-	if err != nil {
-		return Prepared{}, err
+	if readable {
+		current, err := securityOf(handle, path)
+		if err != nil {
+			return Prepared{}, err
+		}
+		if requireDirectoryControl(current, path) == nil {
+			return Prepared{}, nil
+		}
 	}
-	owner, _, err := current.Owner()
-	if err != nil {
-		return Prepared{}, fmt.Errorf("systemtrust: failed to read the owner of %s: %w", path, err)
-	}
-	if owner == nil || !isAdministrativeSid(owner) {
-		return moveAsideAndCreate(handle, path, name, sa)
-	}
-	if validateAdministrativeControl(current, path, writeRights) == nil {
-		return Prepared{}, nil
-	}
-	newOwner, _, err := sd.Owner()
-	if err != nil {
-		return Prepared{}, err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return Prepared{}, err
-	}
-	err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		newOwner, nil, dacl, nil)
-	if err != nil {
-		return Prepared{}, fmt.Errorf("systemtrust: failed to set the owner and the DACL of %s: %w", path, err)
-	}
-	return Prepared{Changed: true}, nil
+	return moveAsideAndCreate(handle, path, name, sa)
 }
 
-// moveAsideAndCreate renames the folder of another account through its
-// handle, so the rename moves the object that the check read, and then
-// creates a new folder. The account can hold a handle to the old folder
-// that keeps a right to delete or to change the DACL, and a new owner does
-// not take that handle away.
+func openFolderNoFollow(name *uint16, access uint32) (windows.Handle, error) {
+	return windows.CreateFile(name, access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+}
+
+// requireDirectoryControl is the check of a system folder. The folder passes
+// the check of a managed file: Administrators or SYSTEM own it, and no allow
+// entry gives another account a right to write, delete or change it. No
+// inheritable entry gives such a right to the entries in it either, so a new
+// file cannot inherit it. CREATOR OWNER stands for the account that creates
+// an entry, and only Administrators and SYSTEM can create one there. pmg
+// applies the same rule to its folders.
+func requireDirectoryControl(sd *windows.SECURITY_DESCRIPTOR, path string) error {
+	if err := validateAdministrativeControl(sd, path, writeRights); err != nil {
+		return err
+	}
+	entries, err := daclEntries(sd, path)
+	if err != nil {
+		return err
+	}
+	for _, ace := range entries {
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 {
+			continue
+		}
+		sid := aceSid(ace)
+		if isAdministrativeSid(sid) || sid.IsWellKnown(windows.WinCreatorOwnerSid) || ace.Mask&writeRights == 0 {
+			continue
+		}
+		return notControlled("%s lets %s write or delete the entries in it", path, accountName(sid))
+	}
+	return nil
+}
+
+// moveAsideAndCreate renames the folder through its handle, so the rename
+// moves the object that the check read, and then creates a new folder. An
+// account can hold a handle to the old folder that keeps a right to delete it
+// or to change its DACL, and a new DACL does not take that handle away.
 func moveAsideAndCreate(handle windows.Handle, path string, name *uint16, sa *windows.SecurityAttributes) (Prepared, error) {
-	aside := asidePath(path)
+	aside, err := asidePath(path)
+	if err != nil {
+		return Prepared{}, err
+	}
 	if err := renameByHandle(handle, aside); err != nil {
 		return Prepared{}, moveAsideError(path, err)
 	}
 	if err := windows.CreateDirectory(name, sa); err != nil {
 		return Prepared{Changed: true, MovedAside: aside},
-			fmt.Errorf("systemtrust: %s moved to %s, but the new folder cannot be created: %w", path, aside, err)
+			fmt.Errorf("%w: %s moved to %s, but the new folder cannot be created: %w", ErrNotSystemControlled, path, aside, err)
 	}
-	log.Warnf("systemtrust: %s was owned by another account, so it moved to %s", path, aside)
+	log.Warnf("systemtrust: %s was not safe from other accounts, so it moved to %s", path, aside)
 	return Prepared{Changed: true, MovedAside: aside}, nil
 }
 

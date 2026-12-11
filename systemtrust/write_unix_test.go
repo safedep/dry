@@ -3,8 +3,10 @@
 package systemtrust
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -110,9 +112,7 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 // the old folder, so a person can look at it.
 func TestPrepareSystemDirMovesAsideAFolderThatAUserOwns(t *testing.T) {
 	requireRoot(t)
-	orig := now
-	t.Cleanup(func() { now = orig })
-	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.FixedZone("x", 3600)) }
+	fixAsideName(t)
 	dir := filepath.Join(rootTempDir(t), "safedep")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "planted.yml"), []byte("x"), 0o644))
@@ -121,7 +121,7 @@ func TestPrepareSystemDirMovesAsideAFolderThatAUserOwns(t *testing.T) {
 	res, err := PrepareSystemDir(dir)
 
 	require.NoError(t, err)
-	aside := dir + ".untrusted-20261211T135200Z"
+	aside := dir + ".untrusted-20261211T135200Z-0badcafe"
 	assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
 	uid, gid, mode := ownerOf(t, dir)
 	assert.Equal(t, []any{uint32(0), uint32(0), os.ModeDir | 0o755}, []any{uid, gid, mode})
@@ -140,6 +140,80 @@ func TestPrepareSystemDirMovesAsideAFolderThatAUserOwns(t *testing.T) {
 	uid, _, _ = ownerOf(t, other)
 	assert.Equal(t, uint32(501), uid)
 	assert.NoFileExists(t, filepath.Join(other, "tool.conf"))
+}
+
+// fixAsideName fixes the time and the random part of the name of a moved
+// folder.
+func fixAsideName(t *testing.T) {
+	t.Helper()
+	origNow, origSuffix := now, asideSuffix
+	t.Cleanup(func() { now, asideSuffix = origNow, origSuffix })
+	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.FixedZone("x", 3600)) }
+	asideSuffix = func([4]byte) string { return "0badcafe" }
+}
+
+// stickyParent returns a folder that every account can write, with the
+// sticky bit, as /tmp. In such a folder the owner of an entry can rename it
+// or create a new entry, so the check of the parent does not stop it.
+func stickyParent(t *testing.T) string {
+	t.Helper()
+	parent := filepath.Join(rootTempDir(t), "shared")
+	require.NoError(t, os.Mkdir(parent, 0o755))
+	require.NoError(t, os.Chmod(parent, 0o777|os.ModeSticky))
+	return parent
+}
+
+// In a sticky parent another account can create the folder again after it
+// moved aside. PrepareSystemDir must then refuse, and never make root the
+// owner of the folder of that account.
+func TestPrepareSystemDirRefusesAFolderThatComesBackAfterTheMove(t *testing.T) {
+	requireRoot(t)
+	dir := filepath.Join(stickyParent(t), "safedep")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.Chown(dir, 501, 20))
+	orig := afterMoveAside
+	t.Cleanup(func() { afterMoveAside = orig })
+	afterMoveAside = func() {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.Chmod(dir, 0o777))
+		require.NoError(t, os.Chown(dir, 501, 20))
+	}
+
+	res, err := PrepareSystemDir(dir)
+
+	assert.ErrorIs(t, err, ErrNotSystemControlled)
+	assert.ErrorContains(t, err, "created "+dir+" again")
+	assert.NotEmpty(t, res.MovedAside)
+	uid, _, mode := ownerOf(t, dir)
+	assert.Equal(t, uint32(501), uid, "the folder of the other account keeps its owner")
+	assert.Equal(t, os.ModeDir|0o777, mode)
+}
+
+// Another account can create the name of the moved folder first. The move
+// must not replace that entry. Each run uses a new random name, so the entry
+// cannot block every run.
+func TestPrepareSystemDirDoesNotReplaceAnEntryAtTheNewName(t *testing.T) {
+	requireRoot(t)
+	fixAsideName(t)
+	dir := filepath.Join(stickyParent(t), "safedep")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.Chown(dir, 501, 20))
+	taken := dir + ".untrusted-20261211T135200Z-0badcafe"
+	// An empty folder, which a plain rename of a folder replaces.
+	require.NoError(t, os.Mkdir(taken, 0o755))
+
+	_, err := PrepareSystemDir(dir)
+	assert.ErrorIs(t, err, ErrNotSystemControlled)
+	uid, _, _ := ownerOf(t, taken)
+	assert.Equal(t, uint32(0), uid, "the entry at the new name stays")
+	uid, _, _ = ownerOf(t, dir)
+	assert.Equal(t, uint32(501), uid, "nothing changed")
+
+	asideSuffix = func(b [4]byte) string { return hex.EncodeToString(b[:]) }
+	res, err := PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.NotEqual(t, taken, res.MovedAside)
+	assert.True(t, strings.HasPrefix(res.MovedAside, dir+".untrusted-20261211T135200Z-"), res.MovedAside)
 }
 
 // A folder that root owns but that other accounts can write is repaired in

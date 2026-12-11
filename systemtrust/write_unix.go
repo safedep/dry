@@ -19,58 +19,92 @@ import (
 const (
 	systemDirMode  = 0o755
 	systemFileMode = 0o644
+	// keptDirBits are the mode bits that a repair keeps.
+	keptDirBits = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
 )
 
-func prepareSystemDir(path string) (bool, error) {
+func prepareSystemDir(path string) (Prepared, error) {
 	// The walk of the parent from / makes sure that no other account can
-	// swap a folder above path for a link between this check and the open.
+	// rename an entry in it, so the folder at path stays the folder that
+	// this function inspects.
 	if err := requireSystemControlled(filepath.Dir(path)); err != nil {
-		return false, err
+		return Prepared{}, err
 	}
-	created := false
-	f, err := openDirNoFollow(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(path, systemDirMode); err != nil && !errors.Is(err, os.ErrExist) {
-			return false, fmt.Errorf("systemtrust: failed to create %s: %w", path, err)
+	var res Prepared
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return res, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
+	case !info.IsDir():
+		return res, notControlled("%s is a link or not a directory", path)
+	default:
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+			aside := asidePath(path)
+			if _, err := os.Lstat(aside); !errors.Is(err, fs.ErrNotExist) {
+				return res, moveAsideError(path, fmt.Errorf("%s exists", aside))
+			}
+			if err := os.Rename(path, aside); err != nil {
+				return res, moveAsideError(path, err)
+			}
+			log.Warnf("systemtrust: %s was owned by another account, so it moved to %s", path, aside)
+			res = Prepared{Changed: true, MovedAside: aside}
 		}
-		created = true
+	}
+
+	f, err := openDirNoFollow(path)
+	created := false
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(path, systemDirMode); err != nil {
+			return res, fmt.Errorf("systemtrust: failed to create %s: %w", path, err)
+		}
+		created, res.Changed = true, true
 		f, err = openDirNoFollow(path)
 	}
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
-			return created, notControlled("%s is a link or not a directory", path)
+			return res, notControlled("%s is a link or not a directory", path)
 		}
-		return created, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
+		return res, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
-	// The owner and the mode change through the open handle, so a link that
-	// another account puts at path later does not move the change.
+	changed, err := repairDir(f, path, created)
+	res.Changed = res.Changed || changed
+	return res, err
+}
+
+// repairDir sets the owner and the mode through the open handle, so a link
+// that appears at path later does not move the change.
+func repairDir(f *os.File, path string, created bool) (bool, error) {
 	info, err := f.Stat()
 	if err != nil {
-		return created, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
+		return false, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return created, fmt.Errorf("systemtrust: failed to read the owner of %s", path)
+		return false, fmt.Errorf("systemtrust: failed to read the owner of %s", path)
 	}
-	changed := created
+	changed := false
 	if stat.Uid != 0 || stat.Gid != 0 {
 		if err := f.Chown(0, 0); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to make root the owner of %s: %w", path, err)
 		}
 		changed = true
 	}
-	perm := info.Mode().Perm()
+	mode := info.Mode() & keptDirBits
 	if created {
-		perm = systemDirMode
+		mode = systemDirMode
 	}
-	perm &^= 0o022
-	if info.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetuid|os.ModeSetgid) != perm {
-		if err := f.Chmod(perm); err != nil {
+	mode &^= 0o022
+	if info.Mode()&keptDirBits != mode {
+		if err := f.Chmod(mode); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to set the mode of %s: %w", path, err)
 		}
 		changed = true
+	}
+	if err := removeACL(f); err != nil {
+		return changed, fmt.Errorf("systemtrust: failed to remove the ACL of %s: %w", path, err)
 	}
 	return changed, nil
 }

@@ -61,12 +61,40 @@ func TestPrepareSystemDirRepairsAFolderThatInheritsTheEntryOfProgramData(t *test
 	applySDDL(t, dir, "O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;CI;0x116;;;BU)")
 	require.ErrorIs(t, requireSystemDir(dir), ErrNotSystemControlled)
 
-	changed, err := PrepareSystemDir(dir)
+	res, err := PrepareSystemDir(dir)
 	require.NoError(t, err)
-	assert.True(t, changed)
+	assert.Equal(t, Prepared{Changed: true}, res)
 	require.NoError(t, requireSystemDir(dir))
 
-	changed, err = PrepareSystemDir(dir)
+	res, err = PrepareSystemDir(dir)
 	require.NoError(t, err)
-	assert.False(t, changed)
+	assert.Equal(t, Prepared{}, res)
+
+	file := filepath.Join(filepath.Dir(dir), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	_, err = PrepareSystemDir(file)
+	assert.ErrorIs(t, err, ErrNotSystemControlled, "a file at the path is refused")
+}
+
+// A user who creates %ProgramData%\safedep first owns it, and can hold a
+// handle with the right to delete it or to change its DACL. A new owner does
+// not take that handle away, so the folder moves aside and a new folder
+// takes its place.
+func TestPrepareSystemDirMovesAsideAFolderThatAUserOwnsOnWindows(t *testing.T) {
+	root := fakeProgramData(t)
+	orig := now
+	t.Cleanup(func() { now = orig })
+	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.UTC) }
+	dir := filepath.Join(root, "safedep")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	require.NoError(t, err)
+	applySDDL(t, dir, "O:"+user.User.Sid.String()+"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+user.User.Sid.String()+")")
+
+	res, err := PrepareSystemDir(dir)
+
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{Changed: true, MovedAside: dir + ".untrusted-20261211T145200Z"}, res)
+	require.NoError(t, requireSystemDir(dir))
+	assert.DirExists(t, res.MovedAside)
 }

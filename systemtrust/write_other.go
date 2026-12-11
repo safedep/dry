@@ -8,8 +8,8 @@ import (
 	"os"
 )
 
-func prepareSystemDir(path string) (bool, error) {
-	return false, fmt.Errorf("cannot prepare %s on this OS: %w", path, errors.ErrUnsupported)
+func prepareSystemDir(path string) (Prepared, error) {
+	return Prepared{}, fmt.Errorf("cannot prepare %s on this OS: %w", path, errors.ErrUnsupported)
 }
 
 func systemFileAccess(string, os.FileInfo) bool { return false }

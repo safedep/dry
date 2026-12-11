@@ -104,33 +104,77 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 	}
 }
 
-// A user can create the folder before the installer does. The folder must
-// then come under the control of root, or the machine is never managed.
-func TestPrepareSystemDirRepairsAFolderThatAUserCreated(t *testing.T) {
+// A user can create the folder before the installer does, and keep it open.
+// A new owner does not close the handle of that user, so the folder moves
+// aside and a new folder takes its place. The caller gets the new path of
+// the old folder, so a person can look at it.
+func TestPrepareSystemDirMovesAsideAFolderThatAUserOwns(t *testing.T) {
 	requireRoot(t)
+	orig := now
+	t.Cleanup(func() { now = orig })
+	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.FixedZone("x", 3600)) }
 	dir := filepath.Join(rootTempDir(t), "safedep")
-	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.Chmod(dir, 0o777|os.ModeSticky))
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "planted.yml"), []byte("x"), 0o644))
 	require.NoError(t, os.Chown(dir, 501, 20))
-	require.Error(t, requireSystemDir(dir))
 
-	changed, err := PrepareSystemDir(dir)
+	res, err := PrepareSystemDir(dir)
+
 	require.NoError(t, err)
-	assert.True(t, changed)
+	aside := dir + ".untrusted-20261211T135200Z"
+	assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
 	uid, gid, mode := ownerOf(t, dir)
 	assert.Equal(t, []any{uint32(0), uint32(0), os.ModeDir | 0o755}, []any{uid, gid, mode})
+	assert.NoFileExists(t, filepath.Join(dir, "planted.yml"))
+	assert.FileExists(t, filepath.Join(aside, "planted.yml"))
+	uid, _, _ = ownerOf(t, aside)
+	assert.Equal(t, uint32(501), uid, "the old folder keeps its owner")
 
-	changed, err = PrepareSystemDir(dir)
+	// WriteSystemFile does not move or change an existing folder. A folder
+	// such as /usr/local/bin holds the files of other programs.
+	other := filepath.Join(filepath.Dir(dir), "bin")
+	require.NoError(t, os.Mkdir(other, 0o755))
+	require.NoError(t, os.Chown(other, 501, 20))
+	_, err = WriteSystemFile(filepath.Join(other, "tool.conf"), []byte("x"))
+	assert.ErrorIs(t, err, ErrNotSystemControlled)
+	uid, _, _ = ownerOf(t, other)
+	assert.Equal(t, uint32(501), uid)
+	assert.NoFileExists(t, filepath.Join(other, "tool.conf"))
+}
+
+// A folder that root owns but that other accounts can write is repaired in
+// place. The repair removes only write access, so a folder keeps its other
+// bits, such as the setgid bit or a private mode.
+func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
+	requireRoot(t)
+	root := rootTempDir(t)
+	dir := filepath.Join(root, "safedep")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o777|os.ModeSetgid))
+	require.NoError(t, os.Chown(dir, 0, 20))
+	require.Error(t, requireSystemDir(dir))
+
+	res, err := PrepareSystemDir(dir)
 	require.NoError(t, err)
-	assert.False(t, changed, "a folder that passes stays as it is")
+	assert.Equal(t, Prepared{Changed: true}, res)
+	uid, gid, mode := ownerOf(t, dir)
+	assert.Equal(t, []any{uint32(0), uint32(0), os.ModeDir | os.ModeSetgid | 0o755}, []any{uid, gid, mode})
 
-	// A private folder keeps its mode. The repair only removes write access.
-	private := filepath.Join(filepath.Dir(dir), "private")
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res, "a folder that passes stays as it is")
+
+	private := filepath.Join(root, "private")
 	require.NoError(t, os.Mkdir(private, 0o700))
 	_, err = PrepareSystemDir(private)
 	require.NoError(t, err)
 	_, _, mode = ownerOf(t, private)
 	assert.Equal(t, os.ModeDir|0o700, mode)
+
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	_, err = PrepareSystemDir(file)
+	assert.ErrorIs(t, err, ErrNotSystemControlled, "a file at the path is refused")
 }
 
 // A link at the path of the folder can point at a folder of another account.

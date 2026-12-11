@@ -80,40 +80,65 @@ The writer side gives a file that passes the check of every reader. The SafeDep 
 shared managed file and their other system files with it.
 
 ```go
-changed, err := systemtrust.WriteSystemFile("/etc/safedep/cloud.yml", data)
+res, err := systemtrust.PrepareSystemDir("/etc/safedep")
 if err != nil {
-	return err // the error of RequireManagedFile when the result still fails
+	return err // the folder cannot move aside, or the result still fails the check
 }
-report.Changed = changed
+if res.MovedAside != "" {
+	// Report it: another account owned the folder, and it now has this name.
+}
+changed, err := systemtrust.WriteSystemFile("/etc/safedep/cloud.yml", data)
 ```
 
-- `PrepareSystemDir(path)` creates the folder, or repairs it, so that only a system account controls it.
-  The folder above must exist, and only a system account may replace it. `PrepareSystemDir` does not
-  create or change that folder.
-  - On Linux and macOS the folder gets the owner root and the group 0 (wheel on macOS). A new folder
-    gets the mode `0755`. An existing folder loses the write bits of its group and of other accounts,
-    and keeps its other bits. The owner and the mode change through a handle that does not follow a
-    link.
-  - On Windows a new folder gets the protected DACL
-    `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)` in the call that creates it, so no
-    other account can create a file in it first. An existing folder that fails the check gets the same
-    owner and DACL. A user who created `%ProgramData%\safedep` first loses control of it.
-  - A link or a junction at the path is an error.
-  - An entry that another account created in a repaired folder stays. It fails the check when a tool
-    reads it.
-  - The folder lets every account read the files in it. Do not use it for the folder of the API key.
-    That folder must not inherit the read entry of `Users`.
-- `WriteSystemFile(path, data)` prepares the folder of the file, then writes the file only when it
-  differs: other bytes, or an owner, a group or a mode other than root, 0 and `0644` on Linux and
-  macOS, or an ACL that fails the check on Windows.
-  - A write of the same bytes changes the time of the file, and on macOS that starts each launchd job
-    that watches the path. So a second run with the same bytes writes nothing.
-  - The write goes to a temporary file in the same folder. The temporary file gets the owner and the
-    mode, or on Windows the protected DACL
-    `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a rename replaces the path. The
-    default owner of a file that an administrator creates can be the account and not
-    `Administrators`, so the descriptor sets the owner.
-- Both report whether they created or changed something, so a setup report can say `changed: false`
-  on a second run. Both check the result and return the error of the check.
-- Both run as root or as an elevated administrator. On another OS they return an error that wraps
-  `errors.ErrUnsupported`.
+### PrepareSystemDir
+
+`PrepareSystemDir(path)` creates the folder, or makes it safe, so that only a system account controls
+it. The folder above must exist, and only a system account may replace it. `PrepareSystemDir` does not
+create or change that folder. It returns a `Prepared`: `Changed` says whether it created, moved or
+changed a folder, and `MovedAside` is the new path of a folder that moved aside.
+
+| Folder at the path | Result |
+| --- | --- |
+| none | a new folder. On Linux and macOS: owner root, group 0 (wheel on macOS), mode `0755`. On Windows: the protected DACL `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`, set in the call that creates the folder |
+| owned by an account other than root, `Administrators` or `SYSTEM` | the folder moves aside to `<name>.untrusted-<UTC time>`, as `safedep.untrusted-20261211T145200Z`, in the same folder, and a new folder takes its place |
+| owned by a system account, but other accounts can change it | a repair in place. On Linux and macOS: owner root and group 0, no write bit for the group and other accounts. The folder keeps its other bits, such as the setgid bit. On macOS its ACL is removed. On Windows: the owner and the DACL of a new folder |
+| owned by a system account, and passes the check | no change |
+| a link, a junction or a file | an error that wraps `ErrNotSystemControlled` |
+
+- A folder of another account moves aside and is not repaired. That account can hold the folder open,
+  and on Windows the handle can keep a right to delete the folder or to change its DACL. A new owner
+  does not take that handle away.
+- On Windows the move goes through a handle that does not follow a link or a junction, so it moves the
+  folder that the check read. On Linux and macOS no other account can rename an entry in the folder
+  above, because the check of that folder runs first.
+- When the folder cannot move, for example because a program holds a file in it open on Windows,
+  `PrepareSystemDir` changes nothing and returns an error that names the folder. The person closes
+  the programs that use it, or deletes it, and runs the setup again.
+- An entry in a repaired folder that another account created stays. It fails the check when a tool
+  reads it.
+- The folder lets every account read the files in it. Do not use it for the folder of the API key.
+  That folder must not inherit the read entry of `Users`.
+
+### WriteSystemFile
+
+`WriteSystemFile(path, data)` writes a file that every account reads and only a system account
+changes.
+
+- It prepares only the folder of the file, and only when that folder does not exist. An existing
+  folder must already pass the check, or the write fails with an error that wraps
+  `ErrNotSystemControlled`. `WriteSystemFile` does not move or change an existing folder, because the
+  folder can hold the files of other programs, such as `/usr/local/bin`. A caller that owns the folder
+  calls `PrepareSystemDir` first.
+- It writes the file only when it differs: other bytes, or an owner, a group or a mode other than root,
+  0 and `0644` on Linux and macOS, or an ACL that fails the check on Windows. A write of the same
+  bytes changes the time of the file, and on macOS that starts each launchd job that watches the path.
+  So a second run with the same bytes writes nothing.
+- The write goes to a temporary file in the same folder. The temporary file gets the owner and the
+  mode, or on Windows the protected DACL `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a
+  rename replaces the path. The default owner of a file that an administrator creates can be the
+  account and not `Administrators`, so the descriptor sets the owner.
+- It reports whether it created the folder or wrote the file, so a setup report can say
+  `changed: false` on a second run. It checks the result with `RequireManagedFile`.
+
+Both functions run as root or as an elevated administrator. On another OS they return an error that
+wraps `errors.ErrUnsupported`.

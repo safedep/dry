@@ -380,5 +380,5 @@ if cfg.Locked {
 | `ErrWALFull` | WAL has reached MaxPending limit | Run sync, then continue emitting |
 | `ErrMissingTransport` | No transport provided to NewSyncClient | Programming error, fix caller |
 | `ErrMissingIdentity` | No identity resolver provided | Programming error, fix caller |
-| `ErrNoMachineID` | No step names the endpoint and the host has no machine id | Set `SAFEDEP_ENDPOINT_ID` |
+| `ErrNoMachineID` | No step names the endpoint, and the resolver cannot read the machine id of the host | Set `SAFEDEP_ENDPOINT_ID`, or write the endpoint id file on a managed endpoint |
 | `ErrWALOpen` | SQLite database cannot be opened | Check file permissions, disk space |

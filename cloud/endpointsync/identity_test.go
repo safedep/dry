@@ -155,8 +155,17 @@ func TestDefaultEndpointIdentityResolverNamesTheEndpointWithoutAMachineID(t *tes
 		_, err := NewDefaultEndpointIdentityResolver("", environment.New(selfHostedCI)).Resolve()
 
 		require.ErrorIs(t, err, ErrNoMachineID)
-		assert.ErrorContains(t, err, "/etc/machine-id")
+		require.ErrorIs(t, err, fs.ErrNotExist)
 		assert.ErrorContains(t, err, "Set "+EndpointIDEnvVar)
+	})
+
+	// A caller that does not read SAFEDEP_ENDPOINT_ID, such as a locked tool,
+	// must not tell the user to set it.
+	t.Run("the host resolver does not name the variable", func(t *testing.T) {
+		_, err := NewEndpointIdentityResolver().Resolve()
+
+		require.ErrorIs(t, err, ErrNoMachineID)
+		assert.NotContains(t, err.Error(), EndpointIDEnvVar)
 	})
 
 	t.Run("an invalid SAFEDEP_ENDPOINT_ID is an error, not the machine id", func(t *testing.T) {

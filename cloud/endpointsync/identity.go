@@ -14,8 +14,9 @@ import (
 )
 
 // ErrNoMachineID is returned when no endpoint id names the endpoint and the
-// host has no machine id, such as a container with no /etc/machine-id. The
-// error says to set SAFEDEP_ENDPOINT_ID.
+// resolver cannot read the machine id of the host, such as in a container
+// with no /etc/machine-id. The resolver of NewDefaultEndpointIdentityResolver
+// also says to set SAFEDEP_ENDPOINT_ID.
 var ErrNoMachineID = errors.New("endpointsync: the host has no machine id")
 
 // protectedMachineID is a variable so that a test can stand in for a host
@@ -28,7 +29,7 @@ type EndpointIdentityResolver interface {
 }
 
 // EndpointIdentityOption configures the default identity resolver.
-type EndpointIdentityOption func(*defaultEndpointIdentityResolver)
+type EndpointIdentityOption func(*hostEndpointIdentityResolver)
 
 // WithEndpointID sets an operator-provided endpoint identifier.
 //
@@ -47,14 +48,14 @@ type EndpointIdentityOption func(*defaultEndpointIdentityResolver)
 // If not set or empty, the resolver falls back to hostname for the
 // Identifier and uses the host's machine ID for MachineId.
 func WithEndpointID(id string) EndpointIdentityOption {
-	return func(r *defaultEndpointIdentityResolver) {
+	return func(r *hostEndpointIdentityResolver) {
 		r.configuredID = id
 	}
 }
 
 // NewEndpointIdentityResolver creates a default identity resolver.
 func NewEndpointIdentityResolver(opts ...EndpointIdentityOption) EndpointIdentityResolver {
-	r := &defaultEndpointIdentityResolver{}
+	r := &hostEndpointIdentityResolver{}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -71,27 +72,31 @@ func NewEndpointIdentityResolver(opts ...EndpointIdentityOption) EndpointIdentit
 // A tool whose config an administrator locks uses ResolveManagedEndpointID
 // instead. See ResolveEndpointID.
 func NewDefaultEndpointIdentityResolver(toolID string, env *environment.Environment) EndpointIdentityResolver {
-	return toolEndpointIdentityResolver{toolID: toolID, env: env}
+	return sharedEndpointIdentityResolver{toolID: toolID, env: env}
 }
 
-type toolEndpointIdentityResolver struct {
+type sharedEndpointIdentityResolver struct {
 	toolID string
 	env    *environment.Environment
 }
 
-func (r toolEndpointIdentityResolver) Resolve() (*controltowerv1.EndpointIdentity, error) {
+func (r sharedEndpointIdentityResolver) Resolve() (*controltowerv1.EndpointIdentity, error) {
 	resolved, err := ResolveEndpointID(r.toolID, r.env)
 	if err != nil {
 		return nil, err
 	}
-	return NewEndpointIdentityResolver(WithEndpointID(resolved.ID)).Resolve()
+	identity, err := NewEndpointIdentityResolver(WithEndpointID(resolved.ID)).Resolve()
+	if errors.Is(err, ErrNoMachineID) {
+		return nil, fmt.Errorf("%w. Set %s to the name of the endpoint", err, EndpointIDEnvVar)
+	}
+	return identity, err
 }
 
-type defaultEndpointIdentityResolver struct {
+type hostEndpointIdentityResolver struct {
 	configuredID string
 }
 
-func (r *defaultEndpointIdentityResolver) Resolve() (*controltowerv1.EndpointIdentity, error) {
+func (r *hostEndpointIdentityResolver) Resolve() (*controltowerv1.EndpointIdentity, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		hostname = "unknown"
@@ -113,7 +118,7 @@ func (r *defaultEndpointIdentityResolver) Resolve() (*controltowerv1.EndpointIde
 		// raw system UUID.
 		mid, err := protectedMachineID(endpointidentity.HMACKey)
 		if err != nil {
-			return nil, fmt.Errorf("%w (%v). Set %s to the name of the endpoint", ErrNoMachineID, err, EndpointIDEnvVar)
+			return nil, fmt.Errorf("%w: %w", ErrNoMachineID, err)
 		}
 		machineID = mid
 	}

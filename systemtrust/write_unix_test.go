@@ -224,8 +224,9 @@ func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	root := rootTempDir(t)
 	dir := filepath.Join(root, "safedep")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.Chmod(dir, 0o777|os.ModeSetgid))
+	// macOS clears the setgid bit on a change of group, so the group comes first.
 	require.NoError(t, os.Chown(dir, 0, 20))
+	require.NoError(t, os.Chmod(dir, 0o777|os.ModeSetgid))
 	require.Error(t, requireSystemDir(dir))
 
 	res, err := PrepareSystemDir(dir)

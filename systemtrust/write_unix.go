@@ -106,18 +106,23 @@ func repairDir(f *os.File, path string, created bool) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("systemtrust: failed to read the owner of %s", path)
 	}
+	mode := info.Mode() & keptDirBits
+	if created {
+		mode = systemDirMode
+	}
+	mode &^= 0o022
 	changed := false
 	if stat.Uid != 0 || stat.Gid != 0 {
 		if err := f.Chown(0, 0); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to make root the owner of %s: %w", path, err)
 		}
 		changed = true
+		// macOS clears the setgid bit of a folder on a change of its owner
+		// or group, so the mode check reads the folder again.
+		if info, err = f.Stat(); err != nil {
+			return changed, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
+		}
 	}
-	mode := info.Mode() & keptDirBits
-	if created {
-		mode = systemDirMode
-	}
-	mode &^= 0o022
 	if info.Mode()&keptDirBits != mode {
 		if err := f.Chmod(mode); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to set the mode of %s: %w", path, err)

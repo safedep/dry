@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/cloud-1.schema.json",
+  "title": "cloud.yml",
+  "description": "Version 1 of the shared managed file of SafeDep. IT installs it with MDM, and every SafeDep tool on the machine reads it. A key that this schema does not name fails here, so an editor and the deploy kit catch a typo. A tool reads an unknown key with a warning, so a newer file works with an older tool.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "cloud"],
+  "properties": {
+    "version": { "description": "The major version of the file. A higher major makes every tool drop the cloud layer.", "const": 1 },
+    "min_cli_version": { "description": "An older CLI applies the keys that it knows and reports that it is outdated.", "$ref": "#/$defs/semver" },
+    "cloud": {
+      "description": "The cloud link of every tool.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "description": "false turns the cloud link off for every tool. Default true.", "type": "boolean" },
+        "tenant": { "description": "The tenant domain, as team.org.safedep.io. Required when the cloud link is on.", "$ref": "#/$defs/tenant" },
+        "endpoint_url": { "description": "The SafeDep API. Default https://api.safedep.io.", "type": "string", "pattern": "^https://[^/@?#\\s]+(/[^\\s]*)?$" },
+        "api_key_file": { "description": "The API key file. Default: the cloud/api-key file in the machine folder of SafeDep.", "$ref": "#/$defs/absolutePath" },
+        "stale_after": { "description": "With no policy fetch for this time, the endpoint warns and reports. From 1h to 90d. Default 7d.", "type": "string", "pattern": "^(([1-9][0-9]{0,2}|1[0-9]{3}|20[0-9]{2}|21[0-5][0-9]|2160)h|([1-9]|[1-8][0-9]|90)d)$" }
+      },
+      "if": {
+        "anyOf": [
+          { "not": { "required": ["enabled"] } },
+          { "properties": { "enabled": { "const": true } } }
+        ]
+      },
+      "then": { "required": ["tenant"] }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset_tag": { "description": "A name of the machine that the console shows, such as an MDM payload variable.", "type": ["string", "number", "boolean"], "maxLength": 256 }
+      }
+    },
+    "labels": {
+      "description": "Plain label names and values. The daemon adds the prefix managed/ to each name.",
+      "type": "object",
+      "maxProperties": 30,
+      "propertyNames": { "pattern": "^[A-Za-z0-9_.$#-]{1,75}$" },
+      "additionalProperties": { "type": ["string", "number", "boolean"], "maxLength": 256 }
+    },
+    "use_cases": {
+      "description": "The use cases that run here. A use case that the map does not name takes its default.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{1,40}$" },
+      "properties": {
+        "packages": { "$ref": "#/$defs/useCase" },
+        "inventory": { "$ref": "#/$defs/useCase" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/useCase" }
+    },
+    "tools": {
+      "description": "Overrides for each tool.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{1,30}$" },
+      "properties": {
+        "pmg": { "$ref": "#/$defs/tool" },
+        "vet": { "$ref": "#/$defs/tool" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/tool" }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channel": { "description": "The channel of the tool manifest. stable is the only channel.", "enum": ["stable"] },
+        "suite": { "description": "The suite that the bootstrap script installs, or stable.", "type": "string", "pattern": "^([0-9]{2}\\.[0-9]{2}\\.[1-9][0-9]*|stable)$" }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxy": { "description": "The proxy of the cloud API transport.", "type": "string", "pattern": "^(https?|socks5h?)://[^/@?#\\s]+/?$" },
+        "ca_file": { "description": "A CA file for the cloud API transport only. Never for the trust of a binary.", "$ref": "#/$defs/absolutePath" }
+      }
+    },
+    "support": {
+      "description": "Help desk text that a tool shows in a block message.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contact": { "type": ["string", "number", "boolean"], "maxLength": 256 },
+        "url": { "type": "string", "pattern": "^https?://[^/@?#\\s]+(/[^\\s]*)?$" }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "response": { "description": "What the per-user job does when a tool setup changed. Default repair.", "enum": ["repair", "report"] }
+      }
+    },
+    "lock": {
+      "description": "Paths of the policy contract that keep the value of the tool managed file. The cloud, an environment variable and a flag cannot change them.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}(\\.[a-z][a-z0-9_]{0,63}){1,7}$" },
+          "effect": { "description": "Only on core.package_rules. TRUST drops the trust entries from the cloud and keeps the block entries.", "const": "TRUST" }
+        },
+        "if": { "required": ["effect"] },
+        "then": { "properties": { "path": { "const": "core.package_rules" } } }
+      }
+    }
+  },
+  "$defs": {
+    "semver": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$" },
+    "tenant": { "type": "string", "maxLength": 253, "pattern": "^[^.\\s\\p{Z}\\p{Cc}\\p{Cf}]+(\\.[^.\\s\\p{Z}\\p{Cc}\\p{Cf}]+){2,}$" },
+    "absolutePath": { "type": "string", "pattern": "^(/|[A-Za-z]:\\\\)[^\\x00-\\x1f]*$" },
+    "useCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cloud": { "description": "The cloud link of the tool. Default true.", "type": "boolean" },
+        "setup": { "description": "off: the CLI reports the tool but runs no setup of it. Default managed.", "enum": ["managed", "off"] },
+        "binary": { "description": "The binary that the CLI and the daemon run for the tool. Default: the stable path of the tool.", "$ref": "#/$defs/absolutePath" }
+      }
+    }
+  }
+}

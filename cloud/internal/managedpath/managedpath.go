@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/safedep/dry/log"
@@ -136,6 +137,29 @@ func (p Probe) Find() (string, error) {
 		return path, nil
 	}
 	return "", nil
+}
+
+// PresentAfter returns the sources after source, in the order of Sources,
+// that are present. A source whose stat fails with an error other than
+// fs.ErrNotExist counts as present, as in Find. It returns nil when source is
+// not a source. A caller reports more than one present source as a conflict:
+// the first one applies, and the others do not.
+func (p Probe) PresentAfter(source string) []string {
+	paths, err := p.Sources()
+	if err != nil {
+		return nil
+	}
+	i := slices.Index(paths, source)
+	if i < 0 {
+		return nil
+	}
+	var present []string
+	for _, path := range paths[i+1:] {
+		if _, err := p.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			present = append(present, path)
+		}
+	}
+	return present
 }
 
 func warnOnce(path, msg string) {

@@ -62,7 +62,27 @@ jobs:
         run: go test -v ./cloud/configsync/... ./cloud/malysisbundle/...
 
       ## The owner check of managed files reads ACLs on Windows. The runner
-      ## runs elevated, so the test that sets Administrators as the owner runs.
+      ## runs elevated, so the tests that set Administrators as the owner run:
+      ## the check, the writer of system files and the tool contract.
       - name: Test the owner check of managed files
         if: runner.os == 'Windows'
-        run: go test -v ./systemtrust/... ./cloud/internal/managedpath/... ./cloud/managed/...
+        run: go test -v ./systemtrust/... ./cloud/internal/managedpath/... ./cloud/managed/... ./toolcontract/...
+
+      ## The managed sources, the macOS profile and the tool contract differ
+      ## by OS.
+      - name: Test the shared managed file and the tool contract
+        if: runner.os != 'Windows'
+        run: go test -v ./cloud/managed/... ./toolcontract/...
+
+      ## The writer of system files and the system case of the tool contract
+      ## set root as the owner of a file, so their tests run as root. The
+      ## harness builds a fake tool, so root gets the Go of the runner and a
+      ## build cache of its own.
+      - name: Test the system writer and the tool contract as root
+        if: runner.os != 'Windows'
+        run: |
+          go test -c -o "$RUNNER_TEMP/systemtrust.test" ./systemtrust
+          go test -c -o "$RUNNER_TEMP/conformance.test" ./toolcontract/conformance
+          sudo "$RUNNER_TEMP/systemtrust.test" -test.v -test.run 'WriteSystemFile|PrepareSystemDir'
+          cd toolcontract/conformance
+          sudo env "PATH=$PATH" "GOCACHE=$RUNNER_TEMP/root-gocache" "GOMODCACHE=$(go env GOMODCACHE)" "$RUNNER_TEMP/conformance.test" -test.v

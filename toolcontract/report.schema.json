@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pkg.safedep.io/schema/tool-report-1.schema.json",
+  "title": "safedep.tool.report/1",
+  "description": "The output of <tool> setup install, <tool> setup remove and <tool> status, with -o json. A setup command fills result and changed. The status command fills state. A tool adds fields within a major, so every object allows more properties.",
+  "type": "object",
+  "required": ["schema", "tool", "issues"],
+  "anyOf": [{ "required": ["result"] }, { "required": ["state"] }],
+  "if": { "required": ["result"] },
+  "then": { "required": ["changed"] },
+  "properties": {
+    "schema": { "const": "safedep.tool.report/1" },
+    "tool": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
+    "result": { "enum": ["ok", "failed", "invalid_input", "partial", "not_supported"] },
+    "changed": { "type": "boolean" },
+    "state": { "enum": ["ok", "degraded", "broken", "not_set_up"] },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "cloud": { "$ref": "#/$defs/cloud" },
+    "updates": {
+      "type": "object",
+      "required": ["self_update"],
+      "properties": {
+        "self_update": { "enum": ["on", "off"] }
+      }
+    },
+    "wrote": { "type": "array", "items": { "$ref": "#/$defs/wrote" } },
+    "tool_data": { "type": "object" }
+  },
+  "$defs": {
+    "issue": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$" },
+        "detail": { "type": "string" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["name", "category", "status"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "category": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["pass", "warn", "fail", "off"] },
+        "message": { "type": "string" },
+        "fix": { "type": "string" }
+      }
+    },
+    "cloud": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "source": { "type": "string" },
+        "tenant": { "type": "string" },
+        "fetcher": { "enum": ["daemon", "tool"] },
+        "key_storage": { "type": "string" },
+        "apply_state": { "enum": ["APPLIED", "STALE", "REJECTED", "DISABLED", "NONE"] },
+        "revision": { "type": "integer", "minimum": 0 },
+        "locks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "effect": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "wrote": {
+      "type": "object",
+      "required": ["kind"],
+      "anyOf": [{ "required": ["path"] }, { "required": ["name"] }],
+      "if": { "required": ["kind"], "properties": { "kind": { "enum": ["file", "directory"] } } },
+      "then": { "required": ["path"] },
+      "properties": {
+        "kind": { "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
+        "path": { "type": "string", "pattern": "^(/|[A-Za-z]:\\\\|\\\\\\\\[^\\\\]+\\\\[^\\\\]+)" },
+        "name": { "type": "string", "minLength": 1 },
+        "scope": { "enum": ["system", "user"] }
+      }
+    }
+  }
+}

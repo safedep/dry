@@ -92,8 +92,10 @@ func EventLoggingMiddlewareWithConfig(cfg EventLoggingMiddlewareConfig) echo.Mid
 				endAttrs := map[string]any{
 					"http.status":    status,
 					"http.bytes_out": resp.Size,
-					"http.bytes_in":  int64(0),
+					"http.bytes_in":  req.ContentLength,
 					"http.route":     c.Path(),
+					// A request with no body reads no bytes.
+					"http.body_bytes_read": int64(0),
 				}
 				if body != nil {
 					maps.Copy(endAttrs, body.attrs())

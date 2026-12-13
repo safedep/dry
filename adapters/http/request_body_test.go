@@ -44,8 +44,8 @@ func serveOne(t *testing.T, req *http.Request) map[string]any {
 // A Connect or gRPC server takes the deadline from the headers and then reads
 // the whole body before the handler runs. When the body arrives late, the
 // deadline expires with no handler code on the request line to blame. The body
-// times and the byte count show the late body, and they work for an h2c
-// request, which has no Content-Length.
+// times and the count of bytes read show the late body, and they work for an
+// h2c request, which has no Content-Length.
 func TestEventLoggingMiddlewareTimesABodyThatArrivesLate(t *testing.T) {
 	const delay = 50 * time.Millisecond
 	pr, pw := io.Pipe()
@@ -61,7 +61,8 @@ func TestEventLoggingMiddlewareTimesABodyThatArrivesLate(t *testing.T) {
 
 	got := serveOne(t, req)
 
-	assert.Equal(t, float64(len("head-tail")), got["http.bytes_in"])
+	assert.Equal(t, float64(len("head-tail")), got["http.body_bytes_read"])
+	assert.Equal(t, float64(-1), got["http.bytes_in"], "http.bytes_in stays the declared length")
 	firstByte, ok := got["http.body_first_byte_ms"].(float64)
 	require.True(t, ok, "the line has http.body_first_byte_ms")
 	complete, ok := got["http.body_complete_ms"].(float64)
@@ -85,7 +86,7 @@ func TestEventLoggingMiddlewareLogsNoCompletionForABodyThatFails(t *testing.T) {
 
 	got := serveOne(t, httptest.NewRequest(http.MethodPost, "/rpc", pr))
 
-	assert.Equal(t, float64(len("part")), got["http.bytes_in"])
+	assert.Equal(t, float64(len("part")), got["http.body_bytes_read"])
 	assert.Contains(t, got, "http.body_first_byte_ms")
 	assert.NotContains(t, got, "http.body_complete_ms")
 }
@@ -189,7 +190,7 @@ func TestEventLoggingMiddlewareTimesAnEmptyBody(t *testing.T) {
 
 	got := serveOne(t, httptest.NewRequest(http.MethodPost, "/rpc", pr))
 
-	assert.Equal(t, float64(0), got["http.bytes_in"])
+	assert.Equal(t, float64(0), got["http.body_bytes_read"])
 	assert.NotContains(t, got, "http.body_first_byte_ms")
 	assert.Contains(t, got, "http.body_complete_ms")
 }

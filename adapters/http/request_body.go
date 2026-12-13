@@ -58,7 +58,7 @@ func (b *requestBody) Read(p []byte) (int, error) {
 // attrs returns the byte count and the arrival times that happened. A handler
 // that never reads the body to the end gets no http.body_complete_ms.
 func (b *requestBody) attrs() map[string]any {
-	attrs := map[string]any{"http.bytes_in": b.bytesRead.Load()}
+	attrs := map[string]any{"http.body_bytes_read": b.bytesRead.Load()}
 	if d := b.firstByte.Load(); d != notSeen {
 		attrs["http.body_first_byte_ms"] = durationMs(time.Duration(d))
 	}

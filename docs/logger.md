@@ -68,7 +68,18 @@ func getUser(c echo.Context) error {
 }
 ```
 
-The middleware pre-populates `request_id`, `http.method`, `http.path`, `http.route`, `http.status`, `http.bytes_in`, `http.bytes_out`, `peer.ip`, `duration_ms`. Handler panics are captured onto the canonical line (`panic`, `stack`) and re-panicked for Echo's `Recover()` to convert to 500.
+The middleware pre-populates `request_id`, `http.method`, `http.path`, `http.route`, `http.status`, `http.user_agent`, `http.bytes_in`, `http.bytes_out`, `peer.ip`, `duration_ms`. Handler panics are captured onto the canonical line (`panic`, `stack`) and re-panicked for Echo's `Recover()` to convert to 500.
+
+The middleware also times the request body, because a Connect or gRPC server reads the whole body of a unary RPC before the handler runs, and a body that arrives late spends the deadline of the client:
+
+| Key | Value |
+|---|---|
+| `http.bytes_in` | The bytes that the handler read from the body. It is not the `Content-Length`, which is `-1` for an HTTP/2 request with no length. A handler that does not read the body logs `0`. |
+| `http.body_first_byte_ms` | The time from the start of the event to the first byte of the body. Absent when no byte arrived. |
+| `http.body_complete_ms` | The time from the start of the event to the end of the body (the read that returns `io.EOF`). Absent when the handler did not read to the end or the read failed. For a streaming RPC it is the time that the client closed its side. |
+| `rpc.timeout_ms` | The deadline that the client asked for, from `Connect-Timeout-Ms`, or from `Grpc-Timeout` when the content type starts with `application/grpc`. Absent when the header is missing or connect-go would reject it. |
+
+`http.user_agent` is cut to 256 bytes of valid UTF-8.
 
 ## Async (NATS)
 

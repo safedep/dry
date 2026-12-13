@@ -28,6 +28,8 @@ func serveOne(t *testing.T, req *http.Request) map[string]any {
 	e.Use(EventLoggingMiddleware())
 	e.POST("/rpc", func(c echo.Context) error {
 		if _, err := io.ReadAll(c.Request().Body); err != nil {
+			// Drain the rest, as a server does after a handler returns.
+			_, _ = io.Copy(io.Discard, c.Request().Body)
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		return c.NoContent(http.StatusOK)
@@ -75,20 +77,46 @@ func TestEventLoggingMiddlewareTimesABodyThatArrivesLate(t *testing.T) {
 	assert.LessOrEqual(t, complete, duration, "the body time is inside the request time")
 }
 
-// A client that resets the stream sends part of the body. The line must not
-// say that the body completed, and it shows how much arrived.
+// shortBody reads as the body of net/http does when a client sends fewer bytes
+// than its Content-Length: io.ErrUnexpectedEOF, and then io.EOF on every read
+// after it.
+type shortBody struct {
+	data   []byte
+	failed bool
+}
+
+func (s *shortBody) Read(p []byte) (int, error) {
+	if s.failed {
+		return 0, io.EOF
+	}
+	s.failed = true
+	return copy(p, s.data), io.ErrUnexpectedEOF
+}
+
+func (s *shortBody) Close() error { return nil }
+
+// A client that resets the stream, or sends less than its Content-Length,
+// sends part of the body. The line must not say that the body completed, even
+// when a later read returns io.EOF, and it shows how much arrived.
 func TestEventLoggingMiddlewareLogsNoCompletionForABodyThatFails(t *testing.T) {
 	pr, pw := io.Pipe()
 	go func() {
 		_, _ = pw.Write([]byte("part"))
 		_ = pw.CloseWithError(io.ErrUnexpectedEOF)
 	}()
+	cases := map[string]io.ReadCloser{
+		"a reset stream":                 pr,
+		"a short body that reads io.EOF": &shortBody{data: []byte("part")},
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := serveOne(t, httptest.NewRequest(http.MethodPost, "/rpc", body))
 
-	got := serveOne(t, httptest.NewRequest(http.MethodPost, "/rpc", pr))
-
-	assert.Equal(t, float64(len("part")), got["http.body_bytes_read"])
-	assert.Contains(t, got, "http.body_first_byte_ms")
-	assert.NotContains(t, got, "http.body_complete_ms")
+			assert.Equal(t, float64(len("part")), got["http.body_bytes_read"])
+			assert.Contains(t, got, "http.body_first_byte_ms")
+			assert.NotContains(t, got, "http.body_complete_ms")
+		})
+	}
 }
 
 // The timeout shows whose deadline expired and how long it was. The middleware

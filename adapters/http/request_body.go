@@ -15,6 +15,11 @@ import (
 // real value: a body can arrive in the same instant that the event starts.
 const notSeen = -1
 
+// readFailed marks a body whose read failed. net/http returns io.EOF on the
+// read after io.ErrUnexpectedEOF, and that io.EOF must not mark the body
+// complete.
+const readFailed = -2
+
 // maxUserAgentBytes bounds the client text that goes on a log line.
 const maxUserAgentBytes = 256
 
@@ -47,22 +52,25 @@ func (b *requestBody) Read(p []byte) (int, error) {
 		b.bytesRead.Add(int64(n))
 		b.firstByte.CompareAndSwap(notSeen, int64(time.Since(b.start)))
 	}
-	// A read error other than io.EOF means the body never completed, so it
-	// records no time.
-	if errors.Is(err, io.EOF) {
+	switch {
+	case err == nil:
+	case errors.Is(err, io.EOF):
 		b.complete.CompareAndSwap(notSeen, int64(time.Since(b.start)))
+	default:
+		b.complete.CompareAndSwap(notSeen, readFailed)
 	}
 	return n, err
 }
 
-// attrs returns the byte count and the arrival times that happened. A handler
-// that never reads the body to the end gets no http.body_complete_ms.
+// attrs returns the byte count and the arrival times that happened. A body
+// that the handler did not read to the end, or whose read failed, gets no
+// http.body_complete_ms.
 func (b *requestBody) attrs() map[string]any {
 	attrs := map[string]any{"http.body_bytes_read": b.bytesRead.Load()}
 	if d := b.firstByte.Load(); d != notSeen {
 		attrs["http.body_first_byte_ms"] = durationMs(time.Duration(d))
 	}
-	if d := b.complete.Load(); d != notSeen {
+	if d := b.complete.Load(); d >= 0 {
 		attrs["http.body_complete_ms"] = durationMs(time.Duration(d))
 	}
 	return attrs

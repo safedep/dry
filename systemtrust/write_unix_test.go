@@ -249,33 +249,62 @@ func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	require.NoError(t, err)
 	_, _, mode = ownerOf(t, private)
 	assert.Equal(t, os.ModeDir|0o700, mode)
-
-	file := filepath.Join(root, "file")
-	require.NoError(t, os.WriteFile(file, nil, 0o644))
-	_, err = PrepareSystemDir(file)
-	assert.ErrorIs(t, err, ErrNotSystemControlled, "a file at the path is refused")
 }
 
-// A link at the path of the folder can point at a folder of another account.
-// A change of its owner would then hand that folder to root, or a write would
-// go through the link.
-func TestPrepareSystemDirRefusesALink(t *testing.T) {
+// Another account can create a file or a link at the path in a sticky
+// parent before the setup runs. A refusal would block each setup until a
+// person deletes the entry, so the entry moves aside. A link at the path can
+// point at a folder of that account, so the move must rename the link and
+// never change or write its target.
+func TestPrepareSystemDirMovesAsideAFileOrALinkAtThePath(t *testing.T) {
 	requireRoot(t)
-	root := rootTempDir(t)
-	target := filepath.Join(root, "target")
-	require.NoError(t, os.Mkdir(target, 0o777))
-	require.NoError(t, os.Chown(target, 501, 20))
-	link := filepath.Join(root, "safedep")
-	require.NoError(t, os.Symlink(target, link))
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, path, target string)
+	}{
+		{name: "a file", plant: func(t *testing.T, path, _ string) {
+			require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+			require.NoError(t, os.Lchown(path, 501, 20))
+		}},
+		{name: "a link to a folder of the user", plant: func(t *testing.T, path, target string) {
+			require.NoError(t, os.Symlink(target, path))
+			require.NoError(t, os.Lchown(path, 501, 20))
+		}},
+		{name: "a link that root owns", plant: func(t *testing.T, path, target string) {
+			require.NoError(t, os.Symlink(target, path))
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fixAsideName(t)
+			parent := stickyParent(t)
+			target := filepath.Join(parent, "target")
+			require.NoError(t, os.Mkdir(target, 0o700))
+			require.NoError(t, os.Chmod(target, 0o777))
+			require.NoError(t, os.Chown(target, 501, 20))
+			dir := filepath.Join(parent, "safedep")
+			tc.plant(t, dir, target)
+			planted, err := os.Lstat(dir)
+			require.NoError(t, err)
 
-	_, err := PrepareSystemDir(link)
-	assert.ErrorIs(t, err, ErrNotSystemControlled)
-	uid, _, _ := ownerOf(t, target)
-	assert.Equal(t, uint32(501), uid, "the target of the link keeps its owner")
+			res, err := PrepareSystemDir(dir)
 
-	_, err = WriteSystemFile(filepath.Join(link, "cloud.yml"), []byte("version: 1\n"))
-	assert.ErrorIs(t, err, ErrNotSystemControlled)
-	assert.NoFileExists(t, filepath.Join(target, "cloud.yml"))
+			require.NoError(t, err)
+			aside := dir + ".untrusted-20261211T135200Z-0badcafe"
+			assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
+			uid, gid, mode := ownerOf(t, dir)
+			assert.Equal(t, []any{uint32(0), uint32(0), os.ModeDir | 0o755}, []any{uid, gid, mode})
+			moved, err := os.Lstat(aside)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(planted, moved), "the planted entry moved")
+			uid, _, mode = ownerOf(t, target)
+			assert.Equal(t, []any{uint32(501), os.ModeDir | 0o777}, []any{uid, mode}, "the target keeps its owner and mode")
+
+			_, err = WriteSystemFile(filepath.Join(dir, "cloud.yml"), []byte("version: 1\n"))
+			require.NoError(t, err)
+			assert.NoFileExists(t, filepath.Join(target, "cloud.yml"), "the write does not go through the link")
+		})
+	}
 }
 
 // The folder above must already be safe. A folder above that another account
@@ -315,4 +344,23 @@ func TestRenameIfAbsentRenamesOnlyToAnAbsentTarget(t *testing.T) {
 	require.NoError(t, renameIfAbsent(from, aside))
 	assert.FileExists(t, filepath.Join(aside, "planted.yml"))
 	assert.NoDirExists(t, from)
+
+	// A file or a link at the path moves aside too. A rename does not
+	// replace a folder with a file, so the empty entry at the target has
+	// the kind of the entry that moves.
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(aside, link))
+	err = renameIfAbsent(link, taken)
+	require.ErrorIs(t, err, fs.ErrExist)
+	movedLink := filepath.Join(dir, "link-aside")
+	require.NoError(t, renameIfAbsent(link, movedLink))
+	got, err := os.Readlink(movedLink)
+	require.NoError(t, err)
+	assert.Equal(t, aside, got, "the link moved, not its target")
+	assert.DirExists(t, aside)
+
+	movedFile := filepath.Join(dir, "file-aside")
+	require.NoError(t, renameIfAbsent(filepath.Join(dir, "file"), movedFile))
+	assert.FileExists(t, movedFile)
+	assert.NoFileExists(t, filepath.Join(dir, "file"))
 }

@@ -82,10 +82,10 @@ shared managed file and their other system files with it.
 ```go
 res, err := systemtrust.PrepareSystemDir("/etc/safedep")
 if err != nil {
-	return err // the folder cannot move aside, or the result still fails the check
+	return err // the entry at the path cannot move aside, or the result still fails the check
 }
 if res.MovedAside != "" {
-	// Report it: another account owned the folder, and it now has this name.
+	// Report it: the entry at the path was not safe, and it now has this name.
 }
 changed, err := systemtrust.WriteSystemFile("/etc/safedep/cloud.yml", data)
 ```
@@ -95,7 +95,7 @@ changed, err := systemtrust.WriteSystemFile("/etc/safedep/cloud.yml", data)
 `PrepareSystemDir(path)` creates the folder, or makes it safe, so that only a system account controls
 it. The folder above must exist, and only a system account may replace it. `PrepareSystemDir` does not
 create or change that folder. It returns a `Prepared`: `Changed` says whether it created, moved or
-changed a folder, and `MovedAside` is the new path of a folder that moved aside.
+changed a folder, and `MovedAside` is the new path of a folder, a file or a link that moved aside.
 
 | Folder at the path | Linux and macOS | Windows |
 | --- | --- | --- |
@@ -104,14 +104,21 @@ changed a folder, and `MovedAside` is the new path of a folder that moved aside.
 | root owns it, but other accounts can change it | a repair in place: group 0, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
 | fails the check of a system folder | | moves aside, and a new folder takes its place |
 | passes the check | no change | no change |
-| a link, a junction or a file | an error that wraps `ErrNotSystemControlled` | an error that wraps `ErrNotSystemControlled` |
+| a link, a junction or a file | moves aside, and a new folder takes its place | moves aside, and a new folder takes its place |
 
-- A folder moves aside to `<name>.untrusted-<UTC time>-<random>`, as
+- An entry moves aside to `<name>.untrusted-<UTC time>-<random>`, as
   `safedep.untrusted-20261211T145200Z-0badcafe`, in the same folder. The random part keeps a name that
   another account created first from blocking each run. The move never replaces an entry at the new
   name: Linux uses `renameat2` with `RENAME_NOREPLACE`, and macOS uses `renamex_np` with `RENAME_EXCL`.
-  A file system or a system with no such rename first gets an empty folder of root at the new name,
-  which fails when an entry is there. The rename then replaces only that folder.
+  A file system or a system with no such rename first gets an empty entry of root at the new name,
+  which fails when an entry is there. That entry is a folder for a folder, and a file for a file or a
+  link, because a rename does not replace a folder with a file. The rename then replaces only that
+  entry.
+- A file, a link or a junction at the path moves aside as a folder that is not safe does. A standard
+  user can create such an entry in `%ProgramData%` on Windows, or in a sticky folder on Linux and macOS.
+  A refusal would stop each setup until an administrator deletes the entry. The move renames the link
+  or the junction itself and never follows it, so its target does not change. On Linux and macOS the
+  open of the path uses `O_NOFOLLOW`. On Windows the handle uses `FILE_FLAG_OPEN_REPARSE_POINT`.
 - A folder of another account moves aside and is not repaired. That account can hold the folder open,
   and on Windows the handle can keep a right to delete the folder or to change its DACL. A new owner
   does not take that handle away.
@@ -140,8 +147,12 @@ changed a folder, and `MovedAside` is the new path of a folder that moved aside.
 - On macOS the check of the folder above does not read its ACL. An ACL that lets another account
   delete or add an entry there lets that account rename the folder. Only root can set an ACL on a
   folder that root owns.
-- When the folder cannot move, `PrepareSystemDir` changes nothing and returns an error that names the
-  folder. The person closes the programs that use it, or deletes it, and runs the setup again.
+- When the entry cannot move, `PrepareSystemDir` changes nothing and returns an error that names it.
+  The person closes the programs that use it, or deletes it, and runs the setup again.
+- Known limit on Windows: a folder does not move while a program holds a file in it open. A standard
+  user can create a folder that fails the check, open a file in it, and keep the file open. The setup
+  then stops with an error and changes nothing until that program closes the file. The person stops
+  the program, or signs the user out, and runs the setup again.
 - The folder lets every account read the files in it. Do not use it for the folder of the API key.
   That folder must not inherit the read entry of `Users`.
 

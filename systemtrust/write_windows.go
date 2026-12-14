@@ -43,6 +43,10 @@ func securityAttributes(sddl string) (*windows.SecurityAttributes, *windows.SECU
 // descriptor to the entries in the folder too, and strips the inherited
 // entries that let another account write them. A file that such an account
 // wrote then looks like a file of the system.
+//
+// A file, a link or a junction at path moves aside too. %ProgramData% lets
+// every user create one, so a refusal would let a user block each setup
+// until an administrator deletes it.
 func prepareSystemDir(path string) (Prepared, error) {
 	if err := requireNoReplace(filepath.Dir(path)); err != nil {
 		return Prepared{}, err
@@ -91,10 +95,11 @@ func prepareSystemDir(path string) (Prepared, error) {
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return Prepared{}, fmt.Errorf("systemtrust: failed to inspect %s: %w", path, err)
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return Prepared{}, notControlled("%s is a link, a junction or not a folder", path)
-	}
-	if readable {
+	// The handle opened the entry at path and not the target of a link or a
+	// junction, so the rename moves that entry and never its target.
+	folder := info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 &&
+		info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	if folder && readable {
 		current, err := securityOf(handle, path)
 		if err != nil {
 			return Prepared{}, err
@@ -143,7 +148,7 @@ func requireDirectoryControl(sd *windows.SECURITY_DESCRIPTOR, path string) error
 	return nil
 }
 
-// moveAsideAndCreate renames the folder through its handle, so the rename
+// moveAsideAndCreate renames the entry through its handle, so the rename
 // moves the object that the check read, and then creates a new folder. An
 // account can hold a handle to the old folder that keeps a right to delete it
 // or to change its DACL, and a new DACL does not take that handle away.

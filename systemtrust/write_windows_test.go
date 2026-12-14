@@ -2,6 +2,7 @@ package systemtrust
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -82,11 +83,61 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 	require.NoError(t, windows.CloseHandle(held))
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{}, res)
+}
 
-	file := filepath.Join(filepath.Dir(dir), "file")
-	require.NoError(t, os.WriteFile(file, nil, 0o644))
-	_, err = PrepareSystemDir(file)
-	assert.ErrorIs(t, err, ErrNotSystemControlled, "a file at the path is refused")
+// %ProgramData% lets every user create a file, a junction or a link at the
+// path before the setup runs. A refusal would block each setup until an
+// administrator deletes the entry, so the entry moves aside. A junction needs
+// no privilege and can point at a folder of the user, so the move must rename
+// the junction and never change or write its target.
+func TestPrepareSystemDirMovesAsideAFileOrAJunctionAtThePath(t *testing.T) {
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, path, target string)
+	}{
+		{name: "a file", plant: func(t *testing.T, path, _ string) {
+			require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+		}},
+		{name: "a junction", plant: func(t *testing.T, path, target string) {
+			require.NoError(t, exec.Command("cmd", "/c", "mklink", "/J", path, target).Run())
+		}},
+		{name: "a link to a folder", plant: func(t *testing.T, path, target string) {
+			require.NoError(t, os.Symlink(target, path))
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			origNow, origSuffix := now, asideSuffix
+			t.Cleanup(func() { now, asideSuffix = origNow, origSuffix })
+			now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.UTC) }
+			asideSuffix = func([4]byte) string { return "0badcafe" }
+			programData := fakeProgramData(t)
+			target := filepath.Join(programData, "target")
+			require.NoError(t, os.Mkdir(target, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(target, "cloud.yml"), []byte("x"), 0o644))
+			dir := filepath.Join(programData, "safedep")
+			tc.plant(t, dir, target)
+
+			res, err := PrepareSystemDir(dir)
+
+			require.NoError(t, err)
+			aside := dir + ".untrusted-20261211T145200Z-0badcafe"
+			assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
+			require.NoError(t, requireSystemDir(dir), "a new folder, not a reparse point, is at the path")
+			assert.NoFileExists(t, filepath.Join(dir, "cloud.yml"))
+			_, err = os.Lstat(aside)
+			require.NoError(t, err, "the planted entry moved")
+			got, err := os.ReadFile(filepath.Join(target, "cloud.yml"))
+			require.NoError(t, err)
+			assert.Equal(t, "x", string(got), "the target keeps its file")
+
+			_, err = WriteSystemFile(filepath.Join(dir, "cloud.yml"), []byte("version: 1\n"))
+			require.NoError(t, err)
+			got, err = os.ReadFile(filepath.Join(target, "cloud.yml"))
+			require.NoError(t, err)
+			assert.Equal(t, "x", string(got), "the write does not go through the junction")
+		})
+	}
 }
 
 // Every folder that fails the check moves aside, also one that

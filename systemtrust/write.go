@@ -17,9 +17,9 @@ type Prepared struct {
 	// Changed reports whether PrepareSystemDir created, moved or changed a
 	// folder.
 	Changed bool
-	// MovedAside is the new path of a folder that another account owned, or
-	// "" when no folder moved. A caller reports it, so that a person can
-	// look at the folder and delete it.
+	// MovedAside is the new path of a folder, a file or a link that was at
+	// the path and was not safe, or "" when nothing moved. A caller reports
+	// it, so that a person can look at the entry and delete it.
 	MovedAside string
 }
 
@@ -52,10 +52,13 @@ var now = time.Now
 //     to the entries in the folder and strips the inherited entries that let
 //     a user write them, so a file that the user wrote would look like a
 //     file of the system.
-//   - When the folder cannot move, PrepareSystemDir changes nothing and
-//     returns an error that names the folder. The move never replaces an
-//     entry at the new name. When a folder appears at path again after the
-//     move, PrepareSystemDir refuses it.
+//   - When the entry cannot move, PrepareSystemDir changes nothing and
+//     returns an error that names it. The move never replaces an entry at
+//     the new name. When a folder appears at path again after the move,
+//     PrepareSystemDir refuses it. On Windows a folder does not move while a
+//     program holds a file in it open, so a user who keeps a file open in a
+//     folder that fails the check stops the setup until that program closes
+//     the file.
 //   - On Linux and macOS a folder that root owns, but that other accounts
 //     can change, is repaired in place through an open handle. It gets the
 //     group 0, and loses the write bits of its group and of other accounts.
@@ -64,8 +67,11 @@ var now = time.Now
 //     file keeps its own owner and mode, and a reader checks each file with
 //     RequireManagedFile.
 //   - On Windows a folder that passes the check is used as it is.
-//   - A link, a junction or a file at path is an error. PrepareSystemDir
-//     never follows a link.
+//   - A file, a link or a junction at path moves aside as a folder that is
+//     not safe does, and a new folder is created. PrepareSystemDir never
+//     follows a link: the move renames the link and not its target. Another
+//     account can create such an entry in %ProgramData% or in a sticky
+//     folder, so a refusal would block each setup.
 //
 // On macOS the check of the folder above does not read its ACL. An ACL that
 // lets another account delete or add an entry there lets that account
@@ -145,7 +151,7 @@ func requireSystemDir(dir string) error {
 	return requireExclusiveSystemDir(dir)
 }
 
-// asidePath is the new name of a folder that another account owned. The
+// asidePath is the new name of an entry that another account owned. The
 // random part keeps a name that another account created first from blocking
 // each run.
 func asidePath(path string) (string, error) {
@@ -160,7 +166,7 @@ func asidePath(path string) (string, error) {
 // folder.
 var asideSuffix = func(b [4]byte) string { return hex.EncodeToString(b[:]) }
 
-// moveAsideError is the error of a folder of another account that cannot
+// moveAsideError is the error of an entry of another account that cannot
 // move. The person must stop the programs that use it, or delete it.
 func moveAsideError(path string, err error) error {
 	return fmt.Errorf("%w: %s is not safe from other accounts and cannot move aside: %w. "+

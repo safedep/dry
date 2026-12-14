@@ -40,7 +40,10 @@ func prepareSystemDir(path string) (Prepared, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return createSystemDir(path, Prepared{})
 	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR):
-		return Prepared{}, notControlled("%s is a link or not a directory", path)
+		// A file or a link at path moves aside as a folder of another
+		// account does. A refusal would let an account that can create an
+		// entry in a sticky parent block each setup.
+		return moveAsideAndCreate(path, "was a link or not a folder")
 	case err != nil:
 		return Prepared{}, fmt.Errorf("systemtrust: failed to open %s: %w", path, err)
 	}
@@ -55,7 +58,13 @@ func prepareSystemDir(path string) (Prepared, error) {
 		return Prepared{Changed: changed}, err
 	}
 	_ = f.Close()
+	return moveAsideAndCreate(path, "was owned by another account")
+}
 
+// moveAsideAndCreate renames the entry at path and creates a new folder. A
+// rename acts on the last component itself, so it moves a link and never its
+// target. The rename never replaces an entry at the new name.
+func moveAsideAndCreate(path, reason string) (Prepared, error) {
 	aside, err := asidePath(path)
 	if err != nil {
 		return Prepared{}, err
@@ -63,7 +72,7 @@ func prepareSystemDir(path string) (Prepared, error) {
 	if err := renameNoReplace(path, aside); err != nil {
 		return Prepared{}, moveAsideError(path, err)
 	}
-	log.Warnf("systemtrust: %s was owned by another account, so it moved to %s", path, aside)
+	log.Warnf("systemtrust: %s %s, so it moved to %s", path, reason, aside)
 	afterMoveAside()
 	return createSystemDir(path, Prepared{Changed: true, MovedAside: aside})
 }

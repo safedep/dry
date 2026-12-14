@@ -179,27 +179,35 @@ func loadManaged(source string) Snapshot {
 	return s
 }
 
-// loadUser reads the user cloud file. cloud.ReadUserCloudFile decides
-// whether the file is valid, the tenant, the key storage and the endpoint id,
-// and so the mode, exactly as Detect does: every tool on one machine then
-// agrees on user mode. The reader of version 1 adds only the other keys, the
-// issues and the unknown keys. A file that it cannot read is one issue, and
-// it never changes the mode or the tenant.
+// loadUserCloudFile is a variable so that a test can change the file
+// between the read and the decode.
+var loadUserCloudFile = usercloud.Load
+
+// loadUser reads the user cloud file once. The decoder of
+// cloud.ReadUserCloudFile decides whether the file is valid, the tenant, the
+// key storage and the endpoint id, and so the mode, exactly as Detect does:
+// every tool on one machine then agrees on user mode. The reader of version
+// 1 decodes the same bytes and adds only the other keys, the issues and the
+// unknown keys. A file that it cannot read is one issue, and it never changes
+// the mode or the tenant.
 func loadUser() Snapshot {
-	f, err := usercloud.Read()
+	path, err := cloud.UserCloudFilePath()
 	if err != nil {
-		path, _ := cloud.UserCloudFilePath()
-		return Snapshot{Mode: LoadedInvalidConfig, Source: path, Err: fmt.Errorf("%w: %w", ErrInvalidConfig, err)}
-	}
-	if f.Path == "" || f.Data == nil {
 		return Snapshot{Mode: LoadedUnconfigured}
 	}
-	s := Snapshot{Mode: LoadedUser, Source: f.Path}
-	c, err := checkDocument(f.Path, f.Data, scopeUser)
+	f, data, err := loadUserCloudFile(path)
+	if err != nil {
+		return Snapshot{Mode: LoadedInvalidConfig, Source: path, Err: fmt.Errorf("%w: %w", ErrInvalidConfig, err)}
+	}
+	if data == nil {
+		return Snapshot{Mode: LoadedUnconfigured}
+	}
+	s := Snapshot{Mode: LoadedUser, Source: path}
+	c, err := checkDocument(path, data, scopeUser)
 	switch {
 	case err != nil:
 		detail := "the reader of version 1 cannot read the file, so only the tenant, the key storage and the endpoint id apply: " + err.Error()
-		warnOnce(f.Path, detail)
+		warnOnce(path, detail)
 		s.Issues = []toolcontract.Issue{{Code: toolcontract.IssueUnsupportedValue, Detail: detail}}
 		s.Document.Version = 1
 	default:

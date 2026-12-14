@@ -748,12 +748,11 @@ func TestLoadReadsTheTenantAndTheKeysOfTheUserCloudFileFromOneRead(t *testing.T)
 	path := useUserConfigDir(t)
 	writeFile(t, path, "version: 1\ncloud: {tenant: platform-eng.acme.safedep.io}\nuse_cases: {packages: {enabled: true}}\n")
 	useSources(t)
-	read := usercloud.Read
-	t.Cleanup(func() { usercloud.Read = read })
-	usercloud.Read = func() (usercloud.File, error) {
-		f, err := read()
+	t.Cleanup(func() { loadUserCloudFile = usercloud.Load })
+	loadUserCloudFile = func(p string) (usercloud.Keys, []byte, error) {
+		k, data, err := usercloud.Load(p)
 		writeFile(t, path, "version: 1\ncloud: {tenant: other.acme.safedep.io}\nuse_cases: {packages: {enabled: false}}\n")
-		return f, err
+		return k, data, err
 	}
 
 	snap := Load()

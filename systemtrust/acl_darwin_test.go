@@ -76,6 +76,7 @@ func TestWriteSystemFileRefusesTheSameBytesInAFolderWithAnACLOnMacOS(t *testing.
 	out, err = exec.Command("/bin/ls", "-le", path).CombinedOutput()
 	require.NoError(t, err)
 	require.NotContains(t, string(out), "everyone allow", "the file must have no ACL, or the test misses the folder check")
+	require.True(t, sameSystemFile(path, data), "the call must reach the check for the same bytes")
 
 	_, err = WriteSystemFile(path, data)
 

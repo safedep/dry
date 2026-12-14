@@ -59,8 +59,13 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 		{bug: "remove-leaves-file", kase: CaseSetup, want: "setup remove -o json left"},
 		{bug: "setup-second-wrote-differs", kase: CaseSetup, want: "(second run) names [] in wrote"},
 		{bug: "setup-wrote-missing", kase: CaseSetup, want: ".missing in wrote, but it does not exist"},
+		{bug: "setup-invalid-input", kase: CaseSetup, want: "want the result ok or not_supported, got invalid_input"},
+		{bug: "setup-failed", kase: CaseSetup, want: "want the result ok or not_supported, got failed"},
+		{bug: "status-writes-under:AppData/Roaming", kase: CaseStatus, want: "outside the state and the cache folders"},
+		{bug: "status-writes-under:Library/Preferences", kase: CaseStatus, want: "outside the state and the cache folders"},
 		{bug: "system-path-helper", kase: CaseSystem, want: "/id from PATH", root: true},
 		{bug: "setup-rewrites", kase: CaseSystem, want: "(second run) touched", root: true},
+		{bug: "setup-invalid-input", kase: CaseSystem, want: "want the result ok or not_supported, got invalid_input", root: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.bug+"/"+tc.kase, func(t *testing.T) {
@@ -78,22 +83,80 @@ func TestEachCaseFailsOnAToolThatBreaksItsRule(t *testing.T) {
 	}
 }
 
+// pmg finds its cache with os.UserCacheDir, which is ~/Library/Caches on
+// macOS and LOCALAPPDATA on Windows, whatever XDG_CACHE_HOME says. The status
+// case must take a write to the state or the cache folder of each OS, or it
+// fails a tool that follows the contract.
+func TestStatusTakesAWriteToTheStateOrTheCacheFolderOfEachOS(t *testing.T) {
+	for _, rel := range []string{".local/state", ".cache", "Library/Caches", "Library/Application Support", "AppData/Local"} {
+		t.Run(rel, func(t *testing.T) {
+			tool := buildFakeTool(t, "status-writes-under:"+rel, t.TempDir())
+			r := runCase(CaseStatus, tool, t.TempDir())
+			if r.skip != "" {
+				t.Skip(r.skip)
+			}
+			assert.Empty(t, r.failures)
+		})
+	}
+}
+
+// A tool can have no setup of the user on an OS. It reports not_supported
+// and changes nothing. The setup case then skips and says why. It must not
+// run the second install and the remove as if the first one was ok.
+func TestSetupSkipsAToolThatReportsNotSupported(t *testing.T) {
+	tool := buildFakeTool(t, "setup-not-supported", t.TempDir())
+	r := runCase(CaseSetup, tool, t.TempDir())
+	assert.Empty(t, r.failures)
+	assert.Contains(t, r.skip, "setup install -o json reports not_supported")
+}
+
 // A tool CI that must run every case sets the strict variable. A case that
 // cannot deny the network then fails, so a broken sandbox does not pass in
 // silence.
 func TestStrictTurnsAMissingNetworkDenialIntoAFailure(t *testing.T) {
 	t.Setenv(StrictEnv, "")
 	var r result
-	noNetworkDenial(&r, "cannot deny the network on plan9")
+	cannotRun(&r, "cannot deny the network on plan9")
 	assert.Equal(t, "cannot deny the network on plan9", r.skip)
 	assert.Empty(t, r.failures)
 
 	t.Setenv(StrictEnv, "1")
 	r = result{}
-	noNetworkDenial(&r, "cannot deny the network on plan9")
+	cannotRun(&r, "cannot deny the network on plan9")
 	assert.Empty(t, r.skip)
 	require.Len(t, r.failures, 1)
 	assert.Contains(t, r.failures[0], StrictEnv+"=1")
+}
+
+// A CI job that sets the strict variable must run the system case. If the
+// job does not run as root, the case must fail, or the job passes with the
+// system setup never checked.
+func TestStrictFailsTheSystemCaseAsAnotherAccount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the system case runs on Linux and macOS")
+	}
+	orig := geteuid
+	t.Cleanup(func() { geteuid = orig })
+	geteuid = func() int { return 1000 }
+	tool := Tool{Binary: filepath.Join(t.TempDir(), "faketool"), Name: "faketool"}
+
+	for _, tc := range []struct {
+		strict   string
+		wantSkip bool
+	}{{strict: "", wantSkip: true}, {strict: "1", wantSkip: false}} {
+		t.Run("strict="+tc.strict, func(t *testing.T) {
+			t.Setenv(StrictEnv, tc.strict)
+			r := runCase(CaseSystem, tool, t.TempDir())
+			if tc.wantSkip {
+				assert.Equal(t, "the system case runs as root", r.skip)
+				assert.Empty(t, r.failures)
+				return
+			}
+			assert.Empty(t, r.skip)
+			require.Len(t, r.failures, 1)
+			assert.Contains(t, r.failures[0], "the system case runs as root, and "+StrictEnv+"=1")
+		})
+	}
 }
 
 // A tool can start a child that inherits stdout and then hang. The harness

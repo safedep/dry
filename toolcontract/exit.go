@@ -1,6 +1,7 @@
 package toolcontract
 
-// Result is the result of a setup command, in Report.Result.
+// Result is the result of a setup command, in Report.Result. It is an open
+// set: a reader takes a result that it does not know.
 type Result string
 
 // The results of a setup command.

@@ -2,9 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://pkg.safedep.io/schema/tool-version-1.schema.json",
   "title": "safedep.tool/1 version",
-  "description": "The output of <tool> version -o json. A tool adds fields within a major, so every object allows more properties.",
+  "description": "The output of <tool> version -o json. A tool adds fields within a major, so every object allows more properties. A legacy binary names no contract and needs only tool and version.",
   "type": "object",
-  "required": ["tool", "version", "os", "arch", "use_cases"],
+  "required": ["tool", "version"],
+  "if": { "required": ["contract"], "properties": { "contract": { "minLength": 1 } } },
+  "then": { "required": ["os", "arch", "use_cases"] },
   "properties": {
     "tool": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
     "version": { "type": "string", "minLength": 1, "maxLength": 128 },

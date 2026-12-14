@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/safedep/dry/toolcontract"
 )
 
 // userHelpers are names of programs that a setup might run by name. The
@@ -20,6 +22,11 @@ var userHelpers = []string{
 	"getent", "useradd", "groupadd", "curl", "wget", "git", "install", "tee", "true",
 }
 
+// geteuid gives the account that runs the harness. A test of the harness
+// replaces it to check the system case as another account while it runs as
+// root.
+var geteuid = os.Geteuid
+
 // nobody is the uid and the gid of the folders of the system case that a
 // user controls.
 const nobody = 65534
@@ -29,13 +36,13 @@ func checkSystem(r *result, tool Tool, tmp string) {
 		r.skip = "the system case runs on Linux and macOS"
 		return
 	}
-	if os.Geteuid() != 0 {
-		r.skip = "the system case runs as root"
+	if geteuid() != 0 {
+		cannotRun(r, "the system case runs as root")
 		return
 	}
 	deny, why := denyNetwork()
 	if deny == nil {
-		noNetworkDenial(r, why)
+		cannotRun(r, why)
 		return
 	}
 	trapDir := filepath.Join(tmp, "user-bin")
@@ -73,7 +80,7 @@ func checkSystem(r *result, tool Tool, tmp string) {
 		"TMPDIR=" + home,
 	}
 
-	installTwiceThenRemove(r, tool, deny, env, "system", "--system")
+	installTwiceThenRemove(r, tool, deny, env, toolcontract.ScopeSystem, "--system")
 
 	ran, err := os.ReadDir(ranDir)
 	if err != nil {

@@ -12,8 +12,9 @@
 //	<tool> config show --origin -o json     ConfigShow
 //
 // A command prints one JSON document on stdout and its messages on stderr.
-// Within a major of the contract, a tool only adds fields. So a reader takes
-// a field that it does not know, and the schemas allow more properties in
-// every object. The package toolcontract/conformance checks a tool binary
+// Within a major of the contract, a tool only adds fields and values. So a
+// reader takes a field or a value that it does not know: the schemas allow
+// more properties in every object, and check only the form of a value such
+// as a state. The package toolcontract/conformance checks a tool binary
 // against the contract.
 package toolcontract

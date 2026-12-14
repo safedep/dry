@@ -36,8 +36,9 @@ no tool describes its own argv.
   "contract": "safedep.tool/1", "use_cases": ["packages"] }
 ```
 
-`ParseContract` reads `contract`. An empty value is a **legacy** binary, with no error: the CLI reports
-its version and does not set it up. A value that is not the name and a major, such as `pmg/1`, is an
+`ParseContract` reads `contract`. An empty or missing value is a **legacy** binary, with no error: the
+CLI reports its version and does not set it up. A legacy output needs only `tool` and `version`. An
+output that names a contract also needs `os`, `arch` and `use_cases`. A value that is not the name and a major, such as `pmg/1`, is an
 error. A well-formed contract of a major that the CLI does not support, such as `safedep.tool/9`, is no
 error: `ParseContract` returns it, and the caller checks `Contract.Supported`. `Supported` is true for
 the current major and the one before it.
@@ -54,15 +55,27 @@ The setup commands and the status command print one report with the schema `safe
 | `state` | the status command | `ok`, `degraded`, `broken` or `not_set_up` |
 | `issues` | every command, also when it is empty | `{code, detail}`. The code is upper case, as `CONFIG_LOCKED` |
 | `checks` | the status command | `{name, category, status, message, fix}`, with the status `pass`, `warn`, `fail` or `off`. This is the shape that pmg already prints |
-| `cloud` | the status command | `{enabled, source, tenant, fetcher, key_storage, apply_state, revision, locks}`. The apply state is `APPLIED`, `STALE`, `REJECTED`, `DISABLED` or `NONE`. `locks` lists the entries `{path, effect}` of the lock list of `cloud.yml` that apply to the tool. No field is required, so a tool keeps the keys that it already publishes, such as the `policy` object of pmg |
+| `cloud` | the status command | `{enabled, source, tenant, fetcher, key_storage, apply_state, revision, locks}`. The fetcher is `daemon` or `tool`. The apply state is `APPLIED`, `STALE`, `REJECTED`, `DISABLED` or `NONE`. `locks` lists the entries `{path, effect}` of the lock list of `cloud.yml` that apply to the tool. No field is required, so a tool keeps the keys that it already publishes, such as the `policy` object of pmg. `Cloud.Enabled` is nil when the report leaves `enabled` out, so a reader that writes the report again does not add `false` |
 | `updates` | the status command | `{self_update}`: `on`, or `off` when the tool does not run its own update check, as `managed.Quiet` decides |
-| `wrote` | a setup command and the status command | `{kind, path, name, scope}` for each file, folder, unit, account and agent entry that the setup of the tool owns. The tamper check and the uninstall check of the CLI read it, so the CLI hard-codes no path of a tool. A `file` or a `directory` needs `path`, an absolute path that starts with `/`, a drive such as `C:\`, or a UNC share such as `\\server\share` |
+| `wrote` | a setup command and the status command | `{kind, path, name, scope}` for each file, folder, unit, account and agent entry that the setup of the tool owns. The scope is `system` or `user`. The tamper check and the uninstall check of the CLI read it, so the CLI hard-codes no path of a tool. A `file` or a `directory` needs `path`, an absolute path that starts with `/`, a drive such as `C:\`, or a UNC share such as `\\server\share` |
 | `tool_data` | any command | the keys of the tool |
 
 - Within a major a tool only adds fields. So every object of each schema allows more properties, and
   `DecodeReport` takes a field that `Report` does not name. A key that a tool already publishes, such
   as the `health` of pmg, stays where it is.
+- Within a major a tool can also add a value. `state`, `result`, `checks[].status`, `cloud.fetcher`,
+  `cloud.apply_state`, `updates.self_update`, `wrote[].kind` and `wrote[].scope` are open sets. The
+  schema checks only the form of the value, such as lower case with `_`. So an older CLI takes the
+  report of a newer tool. `State.ExitCode` and `Result.ExitCode` map a value that they do not know
+  to 1. A reader treats any other value that it does not know as unknown, and does not fail.
+- Each of these fields has a named Go type with a constant for each value that the contract names:
+  `State`, `Result`, `CheckStatus`, `Fetcher`, `ApplyState`, `SelfUpdate`, `WroteKind` and `Scope`
+  (`ScopeUser`, `ScopeSystem`). Config show has `Layer` and `LockedBy`.
 - `DecodeReport`, `DecodeVersion` and `DecodeConfigShow` check the output against its schema first.
+  `Validate` does the check alone. It takes the kind of the output: `KindVersion` (`version`),
+  `KindReport` (`report`) or `KindConfigShow` (`config_show`). An error names the kind, and
+  `SchemaJSON` gives the schema of a kind. An output can be at most 4 MiB
+  (`toolcontract.MaxOutputSize`).
   They refuse a key twice in one object. In an object that decodes into a struct of the contract, they
   also refuse a key that differs from the name of a field only in case. `encoding/json` matches a name
   with no regard to case, so `"Wrote"` would pass the schema as an extra property and fill the field
@@ -83,7 +96,7 @@ The setup commands and the status command print one report with the schema `safe
 | `not_supported` | 3 |
 
 The status command exits by its `state`: `ok` 0, `degraded` 10, `broken` 1, `not_set_up` 1.
-`State.ExitCode` gives the code.
+`State.ExitCode` gives the code. An unknown state or result maps to 1.
 
 These are the exit codes of the SafeDep CLI: 3 is invalid input or a refusal with nothing changed.
 `not_supported` changed nothing, so it exits with 3, and the CLI reads `result` to tell it from
@@ -145,8 +158,8 @@ one row of its `catalog.yaml` for each name.
 | Case | Check |
 | --- | --- |
 | `version` | `version -o json` exits with 0, matches the schema, names the tool and a contract that the CLI supports |
-| `status` | `status -o json`, with the network denied, prints one report with a state and the name of the tool, and exits by that state. It writes no file or folder in the home folder outside `XDG_STATE_HOME` and `XDG_CACHE_HOME` |
-| `setup` | `setup install -o json` twice, in a new home folder. Each file and folder in `wrote` exists after the first run. The second run reports `changed: false`, names the same files and folders in `wrote`, and does not change the bytes, the mode or the time of one of them. `setup remove -o json` removes each of them. The exit code of each command matches its `result` |
+| `status` | `status -o json`, with the network denied, prints one report with a state and the name of the tool, and exits by that state. It writes no file or folder in the home folder outside the state and the cache folders. These are `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `~/Library/Caches`, `~/Library/Application Support` and `LOCALAPPDATA`. The case allows each of them on each OS |
+| `setup` | `setup install -o json` twice, in a new home folder. Each command reports the result `ok`. Each file and folder in `wrote` exists after the first run. The second run reports `changed: false`, names the same files and folders in `wrote`, and does not change the bytes, the mode or the time of one of them. `setup remove -o json` removes each of them. The exit code of each command matches its `result`. When the first install reports `not_supported` and `changed: false`, the case skips |
 | `system` | the `setup` case with `--system`, as root, with the network denied, a `HOME` that a user owns and a `PATH` of trap programs in a folder that a user owns. A trap that runs fails the case |
 
 - The network denial is `unshare -n` as root and `unshare -cn` as another account on Linux, and
@@ -154,13 +167,14 @@ one row of its `catalog.yaml` for each name.
   and says why. On some Linux machines, such as Ubuntu 24.04, an account other than root cannot create
   a user namespace, so the `status` case skips there.
 - With `SAFEDEP_CONFORMANCE_STRICT=1` (`conformance.StrictEnv`), a case that cannot deny the network
-  fails instead of a skip. A tool sets it in the CI job that must run every case.
+  fails instead of a skip. The `system` case also fails when the harness does not run as root. A tool
+  sets it in the CI job that must run every case.
 - With the network denied a connect fails. The harness sees the effect of the failure, such as a
   missing report, and not the connect itself.
 - Each command must end in 60 seconds. The harness then stops the process group of the command on
   Linux and macOS, and a child that keeps stdout or stderr open does not hold the case. A command may
   write at most 4 MiB to stdout, the limit of the schema check, and 1 MiB to stderr.
-- The `system` case runs only as root, on Linux and macOS. It changes the machine as the managed
+- The `system` case runs only as root, on Linux and macOS. On Windows it always skips. It changes the machine as the managed
   install does. Run the harness in a disposable machine or container.
 - The tests of the harness build a fake tool in `toolcontract/conformance/internal/faketool`. The link
   flag `-X main.bug=<rule>` makes it break one rule, and the case of each rule must fail on it.

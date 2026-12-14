@@ -46,14 +46,14 @@ func main() {
 	case "status -o json":
 		status()
 	case "setup install -o json":
-		install(userFile(), "user")
+		install(userFile(), toolcontract.ScopeUser)
 	case "setup remove -o json":
 		remove(userFile())
 	case "setup install --system -o json":
 		if bug == "system-path-helper" {
 			_ = exec.Command("id").Run()
 		}
-		install(filepath.Join(systemDir, "faketool.conf"), "system")
+		install(filepath.Join(systemDir, "faketool.conf"), toolcontract.ScopeSystem)
 	case "setup remove --system -o json":
 		remove(filepath.Join(systemDir, "faketool.conf"))
 	default:
@@ -79,17 +79,10 @@ func version() {
 	case "version-legacy":
 		v.Contract = ""
 	case "version-exits-child-holds-stdout":
-		child := exec.Command(os.Args[0], "sleep-pid")
-		child.Stdout, child.Stderr = os.Stdout, os.Stderr
-		if err := child.Start(); err != nil {
-			panic(err)
-		}
-		for i := 0; i < 50; i++ {
-			if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "child.pid")); err == nil {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		startChildThatHoldsStdout()
+	case "version-floods-exits-child-holds-stdout":
+		startChildThatHoldsStdout()
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte(" "), 5<<20))
 	case "version-child-holds-stdout":
 		child := exec.Command(os.Args[0], "sleep")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
@@ -101,11 +94,36 @@ func version() {
 	print(v)
 }
 
+// startChildThatHoldsStdout starts a child that inherits stdout and sleeps,
+// and waits until the child writes its pid to child.pid in XDG_STATE_HOME.
+func startChildThatHoldsStdout() {
+	child := exec.Command(os.Args[0], "sleep-pid")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		panic(err)
+	}
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "child.pid")); err == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func status() {
 	rep := toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, State: toolcontract.StateOK, Issues: []toolcontract.Issue{}}
 	state := filepath.Join(os.Getenv("XDG_STATE_HOME"), name)
 	if err := os.MkdirAll(state, 0o700); err == nil {
 		_ = os.WriteFile(filepath.Join(state, "last-status"), []byte("ok\n"), 0o600)
+	}
+	if rel, ok := strings.CutPrefix(bug, "status-writes-under:"); ok {
+		dir := filepath.Join(os.Getenv("HOME"), filepath.FromSlash(rel), name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "last-status"), []byte("ok\n"), 0o600); err != nil {
+			panic(err)
+		}
 	}
 	switch bug {
 	case "status-two-documents":
@@ -133,7 +151,15 @@ func userFile() string {
 	return filepath.Join(os.Getenv("HOME"), ".faketool", "hook")
 }
 
-func install(path, scope string) {
+func install(path string, scope toolcontract.Scope) {
+	switch bug {
+	case "setup-invalid-input":
+		refuse(toolcontract.ResultInvalidInput)
+	case "setup-failed":
+		refuse(toolcontract.ResultFailed)
+	case "setup-not-supported":
+		refuse(toolcontract.ResultNotSupported)
+	}
 	want := []byte("hook of faketool\n")
 	changed := false
 	old, err := os.ReadFile(path)
@@ -174,6 +200,13 @@ func remove(path string) {
 		changed = err == nil
 	}
 	print(toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: toolcontract.ResultOK, Changed: &changed, Issues: []toolcontract.Issue{}})
+}
+
+// refuse prints a report with the result res that changed nothing, and
+// exits by that result.
+func refuse(res toolcontract.Result) {
+	print(toolcontract.Report{Schema: toolcontract.ReportSchema, Tool: name, Result: res, Changed: new(bool), Issues: []toolcontract.Issue{}})
+	os.Exit(res.ExitCode())
 }
 
 func fail(err error) {

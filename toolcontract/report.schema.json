@@ -11,9 +11,9 @@
   "properties": {
     "schema": { "const": "safedep.tool.report/1" },
     "tool": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
-    "result": { "enum": ["ok", "failed", "invalid_input", "partial", "not_supported"] },
+    "result": { "description": "An open set. The contract names ok, failed, invalid_input, partial and not_supported. Result.ExitCode maps any other value to 1.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
     "changed": { "type": "boolean" },
-    "state": { "enum": ["ok", "degraded", "broken", "not_set_up"] },
+    "state": { "description": "An open set. The contract names ok, degraded, broken and not_set_up. State.ExitCode maps any other value to 1.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
     "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } },
     "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
     "cloud": { "$ref": "#/$defs/cloud" },
@@ -21,7 +21,7 @@
       "type": "object",
       "required": ["self_update"],
       "properties": {
-        "self_update": { "enum": ["on", "off"] }
+        "self_update": { "description": "An open set. The contract names on and off.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" }
       }
     },
     "wrote": { "type": "array", "items": { "$ref": "#/$defs/wrote" } },
@@ -42,7 +42,7 @@
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "category": { "type": "string", "minLength": 1 },
-        "status": { "enum": ["pass", "warn", "fail", "off"] },
+        "status": { "description": "An open set. The contract names pass, warn, fail and off.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
         "message": { "type": "string" },
         "fix": { "type": "string" }
       }
@@ -53,9 +53,9 @@
         "enabled": { "type": "boolean" },
         "source": { "type": "string" },
         "tenant": { "type": "string" },
-        "fetcher": { "enum": ["daemon", "tool"] },
+        "fetcher": { "description": "An open set. The contract names daemon and tool.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
         "key_storage": { "type": "string" },
-        "apply_state": { "enum": ["APPLIED", "STALE", "REJECTED", "DISABLED", "NONE"] },
+        "apply_state": { "description": "An open set. The contract names APPLIED, STALE, REJECTED, DISABLED and NONE.", "type": "string", "pattern": "^[A-Z][A-Z_]{0,31}$" },
         "revision": { "type": "integer", "minimum": 0 },
         "locks": {
           "type": "array",
@@ -80,7 +80,7 @@
         "kind": { "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" },
         "path": { "type": "string", "pattern": "^(/|[A-Za-z]:\\\\|\\\\\\\\[^\\\\]+\\\\[^\\\\]+)" },
         "name": { "type": "string", "minLength": 1 },
-        "scope": { "enum": ["system", "user"] }
+        "scope": { "description": "An open set. The contract names system and user.", "type": "string", "pattern": "^[a-z][a-z_]{0,31}$" }
       }
     }
   }

@@ -23,12 +23,12 @@ var fullReport = Report{
 	State:   StateDegraded,
 	Issues:  []Issue{{Code: IssueConfigLocked, Detail: "package_admission.cooldown.min_age is locked"}},
 	Checks:  []Check{{Name: "shims.path_order", Category: "setup", Status: CheckFail, Message: "a user shim comes first", Fix: "safedep setup sync"}},
-	Cloud: &Cloud{Enabled: true, Source: "/etc/safedep/cloud.yml", Tenant: "platform-eng.acme.safedep.io", Fetcher: "daemon",
+	Cloud: &Cloud{Enabled: ptr(true), Source: "/etc/safedep/cloud.yml", Tenant: "platform-eng.acme.safedep.io", Fetcher: FetcherDaemon,
 		KeyStorage: "keychain", ApplyState: ApplyStateApplied, Revision: 52,
 		Locks: []CloudLock{{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules", Effect: "TRUST"}}},
-	Updates: &Updates{SelfUpdate: "off"},
-	Wrote: []Wrote{{Kind: WroteFile, Path: "/opt/safedep/pmg/shims/npm", Scope: "system"}, {Kind: WroteUnit, Name: "io.safedep.pmg", Scope: "system"},
-		{Kind: WroteFile, Path: `\\server\share\pmg\config.yml`, Scope: "system"}},
+	Updates: &Updates{SelfUpdate: SelfUpdateOff},
+	Wrote: []Wrote{{Kind: WroteFile, Path: "/opt/safedep/pmg/shims/npm", Scope: ScopeSystem}, {Kind: WroteUnit, Name: "io.safedep.pmg", Scope: ScopeSystem},
+		{Kind: WroteFile, Path: `\\server\share\pmg\config.yml`, Scope: ScopeSystem}},
 	ToolData: json.RawMessage(`{"profile":"strict"}`),
 }
 
@@ -131,7 +131,49 @@ func TestDecodeReportTakesTheFieldsOfANewerTool(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateOK, r.State)
 	assert.Equal(t, IssueCode("SHADOW_COPY"), r.Issues[0].Code)
-	assert.Equal(t, "on", r.Updates.SelfUpdate)
+	assert.Equal(t, SelfUpdateOn, r.Updates.SelfUpdate)
+}
+
+// A newer tool of the same major can add a value to state, result, a check
+// status, the cloud fields, self_update or a wrote scope. An older CLI must
+// still read the report, and exit by the documented rule: an unknown state
+// or result exits with 1.
+func TestDecodeReportTakesAValueThatANewerToolAdds(t *testing.T) {
+	status, err := DecodeReport([]byte(`{"schema":"safedep.tool.report/1","tool":"pmg","state":"frozen","issues":[],
+	  "checks":[{"name":"a","category":"b","status":"skipped"}],
+	  "cloud":{"fetcher":"agent","apply_state":"PENDING"},
+	  "updates":{"self_update":"scheduled"},
+	  "wrote":[{"kind":"file","path":"/etc/pmg.yml","scope":"machine"}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, State("frozen"), status.State)
+	assert.Equal(t, ExitFailed, status.State.ExitCode())
+	assert.Equal(t, CheckStatus("skipped"), status.Checks[0].Status)
+	assert.Equal(t, Fetcher("agent"), status.Cloud.Fetcher)
+	assert.Equal(t, ApplyState("PENDING"), status.Cloud.ApplyState)
+	assert.Equal(t, SelfUpdate("scheduled"), status.Updates.SelfUpdate)
+	assert.Equal(t, Scope("machine"), status.Wrote[0].Scope)
+
+	setup, err := DecodeReport([]byte(`{"schema":"safedep.tool.report/1","tool":"pmg","result":"rolled_back","changed":true,"issues":[]}`))
+	require.NoError(t, err)
+	assert.Equal(t, Result("rolled_back"), setup.Result)
+	assert.Equal(t, ExitFailed, setup.Result.ExitCode())
+}
+
+// No cloud field is required, so a tool can leave out enabled. A reader that
+// decodes the report and writes it again must not add "enabled": false, or
+// the CLI tells the next reader that the cloud link is off.
+func TestReportDoesNotAddACloudFieldThatTheToolLeftOut(t *testing.T) {
+	r, err := DecodeReport([]byte(`{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"cloud":{"tenant":"a.b.c"}}`))
+	require.NoError(t, err)
+	assert.Nil(t, r.Cloud.Enabled)
+
+	data, err := json.Marshal(r)
+	require.NoError(t, err)
+	var out struct {
+		Cloud map[string]any `json:"cloud"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out))
+	assert.Equal(t, map[string]any{"tenant": "a.b.c"}, out.Cloud)
 }
 
 // The CLI acts on the fields that it knows, so a wrong value there must fail
@@ -143,8 +185,9 @@ func TestDecodeReportRefusesABrokenReport(t *testing.T) {
 		"another schema":                          `{"schema":"safedep.tool.report/2","tool":"pmg","state":"ok","issues":[]}`,
 		"no result and no state":                  `{"schema":"safedep.tool.report/1","tool":"pmg","issues":[]}`,
 		"a result with no changed":                `{"schema":"safedep.tool.report/1","tool":"pmg","result":"ok","issues":[]}`,
-		"an unknown state":                        `{"schema":"safedep.tool.report/1","tool":"pmg","state":"fine","issues":[]}`,
-		"an unknown result":                       `{"schema":"safedep.tool.report/1","tool":"pmg","result":"done","changed":true,"issues":[]}`,
+		"a state that is not a name":              `{"schema":"safedep.tool.report/1","tool":"pmg","state":"OK","issues":[]}`,
+		"an empty result":                         `{"schema":"safedep.tool.report/1","tool":"pmg","result":"","changed":true,"issues":[]}`,
+		"an apply state in lower case":            `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"cloud":{"apply_state":"applied"}}`,
 		"an issue code in lower":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[{"code":"locked"}]}`,
 		"a check with no status":                  `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"checks":[{"name":"a","category":"b"}]}`,
 		"a relative path in wrote":                `{"schema":"safedep.tool.report/1","tool":"pmg","state":"ok","issues":[],"wrote":[{"kind":"file","path":"shims/npm"}]}`,
@@ -162,6 +205,7 @@ func TestDecodeReportRefusesABrokenReport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := DecodeReport([]byte(data))
 			assert.ErrorIs(t, err, ErrInvalidOutput)
+			assert.ErrorContains(t, err, "contract: report: ", "the error names the output")
 		})
 	}
 }
@@ -191,7 +235,8 @@ func TestDecodeReportTakesTheStatusReportOfPmg(t *testing.T) {
 	r, err := DecodeReport(data)
 	require.NoError(t, err)
 	assert.Equal(t, StateDegraded, r.State)
-	assert.True(t, r.Cloud.Enabled)
+	require.NotNil(t, r.Cloud.Enabled)
+	assert.True(t, *r.Cloud.Enabled)
 	assert.Equal(t, CheckOff, r.Checks[0].Status)
 }
 
@@ -217,6 +262,38 @@ func TestNilListsWriteAnEmptyList(t *testing.T) {
 		data, err := json.Marshal(v)
 		require.NoError(t, err)
 		assert.NoError(t, Validate(kind, data), string(data))
+	}
+}
+
+// The CLI reports the version of a binary from before the contract as
+// legacy, so DecodeVersion must take its output with only tool and version.
+// A binary that names a contract must give each field of the contract. A
+// decoded legacy version must also pass the schema when a reader writes it
+// again.
+func TestDecodeVersionTakesALegacyBinaryAndRefusesAContractWithoutItsFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"legacy", `{"tool":"pmg","version":"2.3.0"}`, true},
+		{"legacy with an empty contract", `{"tool":"pmg","version":"2.3.0","contract":""}`, true},
+		{"legacy with no version", `{"tool":"pmg"}`, false},
+		{"a contract with no os", `{"tool":"pmg","version":"2.4.0","contract":"safedep.tool/1","arch":"arm64","use_cases":[]}`, false},
+		{"a contract with no arch", `{"tool":"pmg","version":"2.4.0","contract":"safedep.tool/1","os":"linux","use_cases":[]}`, false},
+		{"a contract with no use cases", `{"tool":"pmg","version":"2.4.0","contract":"safedep.tool/1","os":"linux","arch":"arm64"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := DecodeVersion([]byte(tc.data))
+			if !tc.ok {
+				assert.ErrorIs(t, err, ErrInvalidOutput)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "pmg", v.Tool)
+			data, err := json.Marshal(v)
+			require.NoError(t, err)
+			assert.NoError(t, Validate(KindVersion, data), string(data))
+		})
 	}
 }
 

@@ -14,15 +14,24 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// Kind names one output of the contract and its JSON Schema file.
+// Kind names one output of the contract.
 type Kind string
 
 // The outputs of the contract.
 const (
-	KindVersion    Kind = "version.schema.json"
-	KindReport     Kind = "report.schema.json"
-	KindConfigShow Kind = "config-show.schema.json"
+	KindVersion    Kind = "version"
+	KindReport     Kind = "report"
+	KindConfigShow Kind = "config_show"
 )
+
+// schemaFiles maps each output to its embedded JSON Schema file. The name of
+// a file is no part of the API, so a caller names the output and not the
+// file.
+var schemaFiles = map[Kind]string{
+	KindVersion:    "version.schema.json",
+	KindReport:     "report.schema.json",
+	KindConfigShow: "config-show.schema.json",
+}
 
 // ErrInvalidOutput is the error of a decode of an output that is not valid
 // JSON or fails its schema.
@@ -35,18 +44,19 @@ var kindTypes = map[Kind]reflect.Type{
 	KindConfigShow: reflect.TypeFor[ConfigShow](),
 }
 
-// maxOutputSize limits an output that a decode reads. A tool prints a few
-// kilobytes.
-const maxOutputSize = 4 << 20
+// MaxOutputSize is the largest output, in bytes, that Validate and each
+// decode take. A tool prints a few kilobytes. A reader that captures the
+// stdout of a tool stops at this size, as the conformance harness does.
+const MaxOutputSize = 4 << 20
 
 //go:embed *.schema.json
-var schemaFiles embed.FS
+var schemaFS embed.FS
 
 var compileSchemas = sync.OnceValues(func() (map[Kind]*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
 	ids := map[Kind]string{}
 	for _, k := range []Kind{KindVersion, KindReport, KindConfigShow} {
-		raw, err := schemaFiles.ReadFile(string(k))
+		raw, err := SchemaJSON(k)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +83,11 @@ var compileSchemas = sync.OnceValues(func() (map[Kind]*jsonschema.Schema, error)
 
 // SchemaJSON returns the JSON Schema of one output.
 func SchemaJSON(k Kind) ([]byte, error) {
-	return schemaFiles.ReadFile(string(k))
+	name, ok := schemaFiles[k]
+	if !ok {
+		return nil, fmt.Errorf("toolcontract: no schema %s", k)
+	}
+	return schemaFS.ReadFile(name)
 }
 
 // Validate checks data, one JSON document, against the schema of k. A field
@@ -89,8 +103,8 @@ func Validate(k Kind, data []byte) error {
 	if !ok {
 		return fmt.Errorf("toolcontract: no schema %s", k)
 	}
-	if len(data) > maxOutputSize {
-		return fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidOutput, k, maxOutputSize)
+	if len(data) > MaxOutputSize {
+		return fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidOutput, k, MaxOutputSize)
 	}
 	if err := rejectDuplicateKeys(data, kindTypes[k]); err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInvalidOutput, k, err)

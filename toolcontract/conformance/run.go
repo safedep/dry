@@ -37,16 +37,17 @@ const (
 	// by that state, with the network denied, and writes no file outside the
 	// state and the cache folders of the user.
 	CaseStatus = "status"
-	// CaseSetup: setup install -o json twice. The second run reports
-	// changed false and does not touch a file that the first run wrote.
-	// setup remove -o json removes each such file. Each exit code matches
-	// the result of its report.
+	// CaseSetup: setup install -o json twice. Each run reports the result
+	// ok. The second run reports changed false and does not touch a file
+	// that the first run wrote. setup remove -o json reports ok and removes
+	// each such file. Each exit code matches the result of its report. A
+	// first install that reports not_supported skips the case.
 	CaseSetup = "setup"
 	// CaseSystem: setup install --system -o json and setup remove --system
 	// -o json, as root, with a PATH and a HOME that a user controls and the
 	// network denied. A binary in a folder of the user must not run. The
-	// install runs twice, as in CaseSetup. On Windows and as another
-	// account the case skips.
+	// install runs twice, as in CaseSetup. On Windows the case skips. As
+	// another account it skips, or fails with StrictEnv.
 	CaseSystem = "system"
 )
 
@@ -55,13 +56,14 @@ func CaseNames() []string {
 	return []string{CaseVersion, CaseStatus, CaseSetup, CaseSystem}
 }
 
-// StrictEnv is the environment variable that makes a case that cannot deny
-// the network fail instead of skip. A tool sets it to 1 in the CI job that
-// must run every case.
+// StrictEnv is the environment variable that makes a case that cannot run
+// on this machine fail instead of skip: a case that cannot deny the network,
+// and the system case as an account other than root. A tool sets it to 1 in
+// the CI job that must run every case.
 const StrictEnv = "SAFEDEP_CONFORMANCE_STRICT"
 
-// noNetworkDenial skips the case, or fails it when StrictEnv is 1.
-func noNetworkDenial(r *result, why string) {
+// cannotRun skips the case, or fails it when StrictEnv is 1.
+func cannotRun(r *result, why string) {
 	if os.Getenv(StrictEnv) == "1" {
 		r.fail("%s, and %s=1 requires every case to run", why, StrictEnv)
 		return
@@ -78,12 +80,9 @@ var commandTimeout = 60 * time.Second
 // is stopped. A child that inherits them must not hold the case.
 const waitDelay = 5 * time.Second
 
-// maxStdout is the limit of toolcontract.Validate. maxStderr bounds the log
-// of a command, which the harness only shows.
-const (
-	maxStdout = 4 << 20
-	maxStderr = 1 << 20
-)
+// maxStderr bounds the log of a command, which the harness only shows.
+// Stdout stops at toolcontract.MaxOutputSize, the most that a decode takes.
+const maxStderr = 1 << 20
 
 // capped keeps the first limit bytes of a stream and drains the rest, so
 // the tool does not block on a full pipe.
@@ -108,11 +107,12 @@ func Run(t *testing.T, tool Tool) {
 	for _, name := range CaseNames() {
 		t.Run(name, func(t *testing.T) {
 			r := runCase(name, tool, t.TempDir())
-			if r.skip != "" {
-				t.Skip(r.skip)
-			}
 			for _, f := range r.failures {
 				t.Error(f)
+			}
+			// A failure found before the reason to skip still fails the case.
+			if r.skip != "" && len(r.failures) == 0 {
+				t.Skip(r.skip)
 			}
 		})
 	}
@@ -176,35 +176,43 @@ func run(tool Tool, prefix []string, env []string, args ...string) (output, erro
 	}
 	cmd.WaitDelay = waitDelay
 	stopGroupOnCancel(cmd)
-	stdout, stderr := &capped{limit: maxStdout}, &capped{limit: maxStderr}
+	stdout, stderr := &capped{limit: toolcontract.MaxOutputSize}, &capped{limit: maxStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	out := output{stdout: stdout.buf.Bytes(), stderr: stderr.buf.Bytes()}
+	// The tool ended, so the deadline does not stop the group. The child
+	// that holds the output must not outlive the case, whatever else the
+	// command did wrong.
+	var stopErr error
+	if errors.Is(err, exec.ErrWaitDelay) {
+		stopErr = stopGroup(cmd)
+	}
 	name := strings.Join(args, " ")
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return out, fmt.Errorf("%s did not end in %s", name, commandTimeout)
+		err = fmt.Errorf("%s did not end in %s", name, commandTimeout)
 	case stdout.over:
-		return out, fmt.Errorf("%s wrote more than %d bytes to stdout", name, maxStdout)
+		err = fmt.Errorf("%s wrote more than %d bytes to stdout", name, toolcontract.MaxOutputSize)
 	case stderr.over:
-		return out, fmt.Errorf("%s wrote more than %d bytes to stderr", name, maxStderr)
+		err = fmt.Errorf("%s wrote more than %d bytes to stderr", name, maxStderr)
 	case errors.Is(err, exec.ErrWaitDelay):
-		// The tool ended, so the deadline does not stop the group. The child
-		// that holds the output must not outlive the case.
-		return out, errors.Join(fmt.Errorf("%s left a process that holds stdout or stderr open", name), stopGroup(cmd))
+		err = fmt.Errorf("%s left a process that holds stdout or stderr open", name)
 	case errors.As(err, &exit):
-		out.code = exit.ExitCode()
+		out.code, err = exit.ExitCode(), nil
 	case err != nil:
-		return out, fmt.Errorf("cannot run %s: %w", name, err)
+		err = fmt.Errorf("cannot run %s: %w", name, err)
 	}
-	return out, nil
+	return out, errors.Join(err, stopErr)
 }
 
 // userEnv is the environment of a command of the user, with a home folder
 // of its own.
 type userEnv struct {
-	home, state, cache, config string
+	home, state, cache, config, roaming, local string
+	// macCaches and macSupport are the folders that os.UserCacheDir and
+	// os.UserConfigDir give on macOS, where no XDG variable moves them.
+	macCaches, macSupport string
 }
 
 func newUserEnv(tmp string) (userEnv, error) {
@@ -212,12 +220,27 @@ func newUserEnv(tmp string) (userEnv, error) {
 	u.state = filepath.Join(u.home, ".local", "state")
 	u.cache = filepath.Join(u.home, ".cache")
 	u.config = filepath.Join(u.home, ".config")
-	for _, d := range []string{u.state, u.cache, u.config} {
+	u.roaming = filepath.Join(u.home, "AppData", "Roaming")
+	u.local = filepath.Join(u.home, "AppData", "Local")
+	u.macCaches = filepath.Join(u.home, "Library", "Caches")
+	u.macSupport = filepath.Join(u.home, "Library", "Application Support")
+	// A real home has the folders of each OS already, so a tool that writes
+	// into one creates no parent folder outside it.
+	for _, d := range []string{u.state, u.cache, u.config, u.roaming, u.local, u.macCaches, u.macSupport} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return u, err
 		}
 	}
 	return u, nil
+}
+
+// stateAndCache are the folders where the status command may write. A tool
+// finds its state and its cache folder through XDG on Linux, through
+// os.UserCacheDir and os.UserConfigDir on macOS, and through LOCALAPPDATA on
+// Windows. Each OS gets the same list, so a test on Linux covers the folders
+// of macOS too.
+func (u userEnv) stateAndCache() []string {
+	return []string{u.state, u.cache, u.local, u.macCaches, u.macSupport}
 }
 
 func (u userEnv) environ() []string {
@@ -227,8 +250,8 @@ func (u userEnv) environ() []string {
 		"XDG_CONFIG_HOME=" + u.config,
 		"XDG_STATE_HOME=" + u.state,
 		"XDG_CACHE_HOME=" + u.cache,
-		"APPDATA=" + filepath.Join(u.home, "AppData", "Roaming"),
-		"LOCALAPPDATA=" + filepath.Join(u.home, "AppData", "Local"),
+		"APPDATA=" + u.roaming,
+		"LOCALAPPDATA=" + u.local,
 		"PATH=" + os.Getenv("PATH"),
 	}
 	for _, k := range []string{"SYSTEMROOT", "TMPDIR", "TEMP", "TMP"} {
@@ -275,7 +298,7 @@ func checkVersion(r *result, tool Tool, tmp string) {
 func checkStatus(r *result, tool Tool, tmp string) {
 	deny, why := denyNetwork()
 	if deny == nil {
-		noNetworkDenial(r, why)
+		cannotRun(r, why)
 		return
 	}
 	u, err := newUserEnv(tmp)
@@ -307,7 +330,7 @@ func checkStatus(r *result, tool Tool, tmp string) {
 		return
 	}
 	for _, p := range changedPaths(before, after) {
-		if !within(u.state, p) && !within(u.cache, p) {
+		if !slices.ContainsFunc(u.stateAndCache(), func(root string) bool { return within(root, p) }) {
 			r.fail("status -o json wrote %s, outside the state and the cache folders", p)
 		}
 	}
@@ -319,12 +342,14 @@ func checkSetup(r *result, tool Tool, tmp string) {
 		r.fail("%v", err)
 		return
 	}
-	installTwiceThenRemove(r, tool, nil, u.environ(), "user")
+	installTwiceThenRemove(r, tool, nil, u.environ(), toolcontract.ScopeUser)
 }
 
 // installTwiceThenRemove runs setup install twice and setup remove, with
-// extra arguments such as --system.
-func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope string, extra ...string) {
+// extra arguments such as --system. Each command must report ok. Only the
+// first install may report not_supported instead: the tool has no such
+// action here, so the case skips.
+func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope toolcontract.Scope, extra ...string) {
 	args := func(verb string) []string {
 		return append(append([]string{"setup", verb}, extra...), "-o", "json")
 	}
@@ -335,8 +360,12 @@ func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope st
 		r.fail("%v", err)
 		return
 	}
-	first, ok := decodeSetup(r, name("install"), tool, out)
+	first, ok := decodeSetup(r, name("install"), tool, out, toolcontract.ResultOK, toolcontract.ResultNotSupported)
 	if !ok {
+		return
+	}
+	if first.Result == toolcontract.ResultNotSupported {
+		notSupported(r, name("install"), first)
 		return
 	}
 	files := ownedFiles(r, name("install"), first, scope)
@@ -352,7 +381,7 @@ func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope st
 		r.fail("%v", err)
 		return
 	}
-	second, ok := decodeSetup(r, name("install")+" (second run)", tool, out)
+	second, ok := decodeSetup(r, name("install")+" (second run)", tool, out, toolcontract.ResultOK)
 	if !ok {
 		return
 	}
@@ -374,7 +403,7 @@ func installTwiceThenRemove(r *result, tool Tool, prefix, env []string, scope st
 		r.fail("%v", err)
 		return
 	}
-	if _, ok := decodeSetup(r, name("remove"), tool, out); !ok {
+	if _, ok := decodeSetup(r, name("remove"), tool, out, toolcontract.ResultOK); !ok {
 		return
 	}
 	for _, f := range files {
@@ -397,8 +426,10 @@ func decodeReport(r *result, name string, tool Tool, out output) (toolcontract.R
 	return rep, true
 }
 
-// decodeSetup checks a setup report and its exit code.
-func decodeSetup(r *result, name string, tool Tool, out output) (toolcontract.Report, bool) {
+// decodeSetup checks a setup report, its exit code and that its result is
+// one of want. A setup in a new home has no reason to fail, so a tool that
+// always reports invalid_input or failed must not pass.
+func decodeSetup(r *result, name string, tool Tool, out output, want ...toolcontract.Result) (toolcontract.Report, bool) {
 	rep, ok := decodeReport(r, name, tool, out)
 	if !ok {
 		return rep, false
@@ -407,16 +438,38 @@ func decodeSetup(r *result, name string, tool Tool, out output) (toolcontract.Re
 		r.fail("%s: the report has no result", name)
 		return rep, false
 	}
-	if want := rep.Result.ExitCode(); out.code != want {
-		r.fail("%s: the result %s wants exit code %d, got %d", name, rep.Result, want, out.code)
+	if code := rep.Result.ExitCode(); out.code != code {
+		r.fail("%s: the result %s wants exit code %d, got %d", name, rep.Result, code, out.code)
+	}
+	if !slices.Contains(want, rep.Result) {
+		r.fail("%s: want the result %s, got %s with the issues %v (%s)", name, joinResults(want), rep.Result, rep.Issues, out)
+		return rep, false
 	}
 	return rep, true
+}
+
+func joinResults(rs []toolcontract.Result) string {
+	s := make([]string, len(rs))
+	for i, res := range rs {
+		s[i] = string(res)
+	}
+	return strings.Join(s, " or ")
+}
+
+// notSupported skips a case whose first install reports not_supported. That
+// result says that the tool changed nothing, so a report that says it
+// changed something fails.
+func notSupported(r *result, name string, rep toolcontract.Report) {
+	if rep.Changed != nil && *rep.Changed {
+		r.fail("%s: the result not_supported changed nothing, so want changed false, got true", name)
+	}
+	r.skip = name + " reports not_supported: the tool has no such action on this OS or in this scope"
 }
 
 // ownedFiles returns the paths of the files that a report names in wrote.
 // A setup of the user writes only entries of the user, and a system setup
 // only system entries.
-func ownedFiles(r *result, name string, rep toolcontract.Report, scope string) []string {
+func ownedFiles(r *result, name string, rep toolcontract.Report, scope toolcontract.Scope) []string {
 	var files []string
 	for _, w := range rep.Wrote {
 		if w.Scope != "" && w.Scope != scope {

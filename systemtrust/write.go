@@ -98,11 +98,12 @@ func PrepareSystemDir(path string) (Prepared, error) {
 // folder must already pass the check. WriteSystemFile does not move or
 // change an existing folder, because the folder can hold the files of other
 // programs, such as /usr/local/bin. A caller that owns the folder calls
-// PrepareSystemDir first.
+// PrepareSystemDir first. On macOS the existing folder must also have no
+// ACL, because a new file takes the inheritable entries of its folder.
 //
 // It writes only when the file differs: other bytes, or an owner, a group or
-// a mode other than root, 0 and 0644 on Linux and macOS, or an ACL that fails
-// the check on Windows. A write of the same bytes changes the time of the
+// a mode other than root, 0 and 0644 on Linux and macOS, an ACL on macOS, or
+// an ACL that fails the check on Windows. A write of the same bytes changes the time of the
 // file, and on macOS that starts each launchd job that watches the path. The
 // write goes to a temporary file in the same folder, which gets the owner and
 // the mode or the DACL before a rename replaces path. A reader sees the old

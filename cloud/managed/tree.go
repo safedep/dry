@@ -266,11 +266,15 @@ func decodePlist(data []byte) (tree *node, err error) {
 			return nil, err
 		}
 	}
-	return fromPlist(v, "", 0)
+	nodes := 0
+	return fromPlist(v, "", 0, &nodes)
 }
 
-func fromPlist(v any, path string, depth int) (*node, error) {
-	if depth > maxDepth {
+// fromPlist counts the values in nodes, so a property list has the limit of
+// a YAML document.
+func fromPlist(v any, path string, depth int, nodes *int) (*node, error) {
+	*nodes++
+	if depth > maxDepth || *nodes > maxNodes {
 		return nil, &fault{key: path, reason: "is nested too deep or holds too many values"}
 	}
 	switch x := v.(type) {
@@ -282,7 +286,7 @@ func fromPlist(v any, path string, depth int) (*node, error) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			c, err := fromPlist(x[k], join(path, k), depth+1)
+			c, err := fromPlist(x[k], join(path, k), depth+1, nodes)
 			if err != nil {
 				return nil, err
 			}
@@ -294,7 +298,7 @@ func fromPlist(v any, path string, depth int) (*node, error) {
 	case []any:
 		out := &node{kind: kindList}
 		for i, item := range x {
-			c, err := fromPlist(item, fmt.Sprintf("%s[%d]", path, i), depth+1)
+			c, err := fromPlist(item, fmt.Sprintf("%s[%d]", path, i), depth+1, nodes)
 			if err != nil {
 				return nil, err
 			}

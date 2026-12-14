@@ -140,9 +140,42 @@ func openDirNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
 }
 
-func systemFileAccess(_ string, info os.FileInfo) bool {
+// systemFileAccess also reads the macOS ACL of the file, because the owner
+// and the mode do not show an ACL entry that lets another account write. A
+// file with an ACL gets a new write, which has none.
+func systemFileAccess(path string, info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == 0 && stat.Gid == 0 && info.Mode() == systemFileMode
+	if !ok || stat.Uid != 0 || stat.Gid != 0 || info.Mode() != systemFileMode {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	has, err := hasACL(f)
+	return err == nil && !has
+}
+
+// requireNoFolderACL refuses a folder with a macOS ACL. A new file takes the
+// inheritable entries of its folder when it is created, before a change of
+// its owner, its mode or its ACL, so another account could keep a handle
+// that writes the file. WriteSystemFile does not change an existing folder,
+// so the caller removes the ACL with PrepareSystemDir.
+func requireNoFolderACL(dir string) error {
+	f, err := openDirNoFollow(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	has, err := hasACL(f)
+	if err != nil {
+		return err
+	}
+	if has {
+		return fmt.Errorf("the folder %s has an ACL, which a new file can inherit: run PrepareSystemDir on it", dir)
+	}
+	return nil
 }
 
 // writeSystemFile replaces path. The temporary file gets the owner and the
@@ -151,6 +184,9 @@ func systemFileAccess(_ string, info os.FileInfo) bool {
 // is set too.
 func writeSystemFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
+	if err := requireNoFolderACL(dir); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, safefile.TempPrefix+"*")
 	if err != nil {
 		return err

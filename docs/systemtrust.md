@@ -154,10 +154,12 @@ changes.
   folder must already pass the check, or the write fails with an error that wraps
   `ErrNotSystemControlled`. `WriteSystemFile` does not move or change an existing folder, because the
   folder can hold the files of other programs, such as `/usr/local/bin`. A caller that owns the folder
-  calls `PrepareSystemDir` first.
+  calls `PrepareSystemDir` first. On macOS the existing folder must also have no ACL, because a new
+  file takes the inheritable entries of its folder before the write sets its owner and mode.
+  `PrepareSystemDir` removes the ACL.
 - It writes the file only when it differs: other bytes, or an owner, a group or a mode other than root,
-  0 and `0644` on Linux and macOS, or on Windows an ACL that fails the check or does not let `Users`
-  read the file. A write of the same
+  0 and `0644` on Linux and macOS, an ACL on macOS, or on Windows an ACL that fails the check or does
+  not let `Users` read the file. A write of the same
   bytes changes the time of the file, and on macOS that starts each launchd job that watches the path.
   So a second run with the same bytes writes nothing.
 - The write goes to a temporary file in the same folder. The temporary file gets the owner and the

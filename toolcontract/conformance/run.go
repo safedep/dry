@@ -190,7 +190,9 @@ func run(tool Tool, prefix []string, env []string, args ...string) (output, erro
 	case stderr.over:
 		return out, fmt.Errorf("%s wrote more than %d bytes to stderr", name, maxStderr)
 	case errors.Is(err, exec.ErrWaitDelay):
-		return out, fmt.Errorf("%s left a process that holds stdout or stderr open", name)
+		// The tool ended, so the deadline does not stop the group. The child
+		// that holds the output must not outlive the case.
+		return out, errors.Join(fmt.Errorf("%s left a process that holds stdout or stderr open", name), stopGroup(cmd))
 	case errors.As(err, &exit):
 		out.code = exit.ExitCode()
 	case err != nil:

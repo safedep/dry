@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,12 @@ func main() {
 	case "version -o json":
 		version()
 	case "sleep":
+		time.Sleep(15 * time.Second)
+	case "sleep-pid":
+		pid := []byte(strconv.Itoa(os.Getpid()))
+		if err := os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "child.pid"), pid, 0o600); err != nil {
+			panic(err)
+		}
 		time.Sleep(15 * time.Second)
 	case "status -o json":
 		status()
@@ -71,6 +78,18 @@ func version() {
 		v.Tool = "othertool"
 	case "version-legacy":
 		v.Contract = ""
+	case "version-exits-child-holds-stdout":
+		child := exec.Command(os.Args[0], "sleep-pid")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		for i := 0; i < 50; i++ {
+			if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "child.pid")); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	case "version-child-holds-stdout":
 		child := exec.Command(os.Args[0], "sleep")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr

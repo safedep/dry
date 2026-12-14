@@ -23,11 +23,9 @@ const (
 // folder with at least one entry.
 const filesecNoEntries = 44
 
-// removeACL removes the ACL of the folder through its handle and reports
-// whether the folder had one. The check of the owner does not read a macOS
-// ACL, so an ACL that lets another account write must go. A file system with
-// no ACL support is no error.
-func removeACL(f *os.File) (bool, error) {
+// hasACL reports whether the file or folder of f has an ACL with at least
+// one entry.
+func hasACL(f *os.File) (bool, error) {
 	st, sec, size := new(unix.Stat_t), make([]byte, filesecNoEntries), new(uint64)
 	*size = filesecNoEntries
 	//nolint:staticcheck // x/sys has no wrapper of fstat64_extended, and dry builds with no cgo.
@@ -39,11 +37,20 @@ func removeACL(f *os.File) (bool, error) {
 	if errno != 0 {
 		return false, errno
 	}
-	if *size <= filesecNoEntries {
-		return false, nil
+	return *size > filesecNoEntries, nil
+}
+
+// removeACL removes the ACL of the folder through its handle and reports
+// whether the folder had one. The check of the owner does not read a macOS
+// ACL, so an ACL that lets another account write must go. A file system with
+// no ACL support is no error.
+func removeACL(f *os.File) (bool, error) {
+	has, err := hasACL(f)
+	if err != nil || !has {
+		return false, err
 	}
 	//nolint:staticcheck // x/sys has no wrapper of fchmodx_np, and dry builds with no cgo.
-	_, _, errno = unix.Syscall6(unix.SYS_FCHMOD_EXTENDED, f.Fd(), uintptr(kauthNone), uintptr(kauthNone),
+	_, _, errno := unix.Syscall6(unix.SYS_FCHMOD_EXTENDED, f.Fd(), uintptr(kauthNone), uintptr(kauthNone),
 		^uintptr(0), filesecRemoveACL, 0)
 	if errno == 0 {
 		return true, nil

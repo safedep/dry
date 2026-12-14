@@ -386,6 +386,12 @@ func TestLoadRefusesAProfileWithAKeyTwiceOrATreeThatExpands(t *testing.T) {
 			reason:  "appears twice",
 		},
 		{name: "a binary array shared many times", data: plistBomb(), wantKey: "x", reason: "too many values"},
+		{
+			name:    "an XML array with more values than the limit",
+			data:    []byte(`<plist><dict><key>version</key><integer>1</integer><key>x</key><array>` + strings.Repeat("<true/>", maxNodes) + `</array></dict></plist>`),
+			wantKey: "x",
+			reason:  "too many values",
+		},
 		{name: "a binary array that holds itself", data: binaryPlist([][]byte{{0xD1, 1, 2}, str("x"), {0xA1, 2}}), reason: "nested too deep"},
 	}
 	for _, tc := range tests {

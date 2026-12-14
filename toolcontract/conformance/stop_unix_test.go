@@ -19,12 +19,13 @@ import (
 
 // A tool can end while a child still holds stdout. The case fails, and the
 // harness must also stop the child, or each run of the suite leaves a
-// process behind. A tool that also floods stdout fails on the flood first,
-// and its child must stop too.
+// process behind. A tool that also floods stdout, or that exits with an
+// error, fails on that first, and its child must stop too.
 func TestRunStopsTheChildOfAToolThatEndsAndLeavesStdoutOpen(t *testing.T) {
 	for _, tc := range []struct{ bug, want string }{
 		{bug: "version-exits-child-holds-stdout", want: "left a process that holds stdout or stderr open"},
 		{bug: "version-floods-exits-child-holds-stdout", want: "wrote more than 4194304 bytes to stdout"},
+		{bug: "version-fails-child-holds-stdout", want: "want exit code 0, got exit code 1"},
 	} {
 		t.Run(tc.bug, func(t *testing.T) {
 			tool := buildFakeTool(t, tc.bug, t.TempDir())
@@ -32,7 +33,7 @@ func TestRunStopsTheChildOfAToolThatEndsAndLeavesStdoutOpen(t *testing.T) {
 
 			r := runCase(CaseVersion, tool, tmp)
 
-			require.Len(t, r.failures, 1)
+			require.NotEmpty(t, r.failures)
 			assert.Contains(t, r.failures[0], tc.want)
 			data, err := os.ReadFile(filepath.Join(tmp, "home", ".local", "state", "child.pid"))
 			require.NoError(t, err)

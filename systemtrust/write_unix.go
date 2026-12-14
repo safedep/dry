@@ -193,9 +193,6 @@ func requireNoFolderACL(dir string) error {
 // is set too.
 func writeSystemFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := requireNoFolderACL(dir); err != nil {
-		return err
-	}
 	tmp, err := os.CreateTemp(dir, safefile.TempPrefix+"*")
 	if err != nil {
 		return err

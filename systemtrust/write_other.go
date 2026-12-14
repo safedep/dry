@@ -17,3 +17,5 @@ func systemFileAccess(string, os.FileInfo) bool { return false }
 func writeSystemFile(path string, _ []byte) error {
 	return fmt.Errorf("cannot write %s on this OS: %w", path, errors.ErrUnsupported)
 }
+
+func requireNoFolderACL(string) error { return nil }

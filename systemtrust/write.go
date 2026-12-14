@@ -130,6 +130,11 @@ func WriteSystemFile(path string, data []byte) (bool, error) {
 	} else if err := requireSystemDir(dir); err != nil {
 		return false, fmt.Errorf("systemtrust: the folder of %s does not pass the check, and WriteSystemFile does not change an existing folder: %w", path, err)
 	}
+	// The folder check comes before the check for the same bytes, so a
+	// folder that fails it fails every call, also one that writes nothing.
+	if err := requireNoFolderACL(dir); err != nil {
+		return false, fmt.Errorf("systemtrust: failed to write %s: %w", path, err)
+	}
 	if !sameSystemFile(path, data) {
 		if err := writeSystemFile(path, data); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to write %s: %w", path, err)

@@ -57,6 +57,12 @@ func TestWriteSystemFileRefusesAFolderWithAnACLOnMacOS(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "has an ACL")
 	assert.NoFileExists(t, path)
+
+	// A file that already holds the bytes does not hide the folder.
+	require.NoError(t, os.WriteFile(path, []byte("version: 1\n"), 0o644))
+	_, err = WriteSystemFile(path, []byte("version: 1\n"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has an ACL")
 }
 
 // The owner and the mode do not show an ACL entry on the file itself. A

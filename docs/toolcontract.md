@@ -138,8 +138,8 @@ optional.
 | `SHADOWED_USER_CLOUD_FILE` | a user cloud file is present on a managed endpoint. No tool reads it there |
 | `USER_CREDENTIAL_IGNORED` | a tool found a credential of the user on a managed endpoint and did not use it |
 | `LOCK_WITHOUT_VALUE` | the shared managed file locks a contract path, and the tool managed file sets none of its keys. The tool keeps the default value |
-| `UNSUPPORTED_VALUE` | a config value is valid, but this version does not know it, such as a lock effect on a path that it does not support. Its entry does nothing |
-| `IGNORED_KEY` | the user cloud file sets a key that only the shared managed file may set, or a key with a value that is not valid. The tools ignore the key |
+| `UNSUPPORTED_VALUE` | a config value is valid, but this version does not know it. Its entry does nothing, except a lock entry, which still locks its whole path |
+| `IGNORED_KEY` | the user cloud file sets a key that only the shared managed file may set, or a key with a value that is not valid. The tools ignore the key, except `cloud.tenant`, which still decides the mode and the tenant as `cloud.ReadUserCloudFile` reads it |
 
 A tool can add a code of its own. A code never changes its meaning.
 

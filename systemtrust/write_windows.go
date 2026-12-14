@@ -264,3 +264,7 @@ func writeSystemFile(path string, data []byte) error {
 	}
 	return nil
 }
+
+// A new file takes the protected DACL of the writer, so it inherits no entry
+// of its folder.
+func requireNoFolderACL(string) error { return nil }

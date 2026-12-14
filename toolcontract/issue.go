@@ -31,8 +31,9 @@ const (
 	IssueLockWithoutValue IssueCode = "LOCK_WITHOUT_VALUE"
 
 	// IssueUnsupportedValue: a config value is valid, but this version does
-	// not know it, such as a lock effect on a path that it does not support.
-	// The entry that holds the value does nothing.
+	// not know it. The entry that holds the value does nothing, except a lock
+	// entry: a lock with an effect or a path that this version does not know
+	// still locks its whole path, so a newer file never loosens a lock.
 	IssueUnsupportedValue IssueCode = "UNSUPPORTED_VALUE"
 
 	// IssueIgnoredKey: the user cloud file sets a key that only the shared

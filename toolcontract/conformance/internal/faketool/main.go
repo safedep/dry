@@ -80,6 +80,9 @@ func version() {
 		v.Contract = ""
 	case "version-exits-child-holds-stdout":
 		startChildThatHoldsStdout()
+	case "version-fails-child-holds-stdout":
+		startChildThatHoldsStdout()
+		os.Exit(1)
 	case "version-floods-exits-child-holds-stdout":
 		startChildThatHoldsStdout()
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte(" "), 5<<20))

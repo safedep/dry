@@ -183,8 +183,12 @@ func run(tool Tool, prefix []string, env []string, args ...string) (output, erro
 	// The tool ended, so the deadline does not stop the group. The child
 	// that holds the output must not outlive the case, whatever else the
 	// command did wrong.
+	// Go reports a held pipe as ErrWaitDelay only after an exit with 0. A
+	// tool that exits with another code reports an ExitError, and its child
+	// can hold the pipe too.
 	var stopErr error
-	if errors.Is(err, exec.ErrWaitDelay) {
+	var exitErr *exec.ExitError
+	if errors.Is(err, exec.ErrWaitDelay) || errors.As(err, &exitErr) {
 		stopErr = stopGroup(cmd)
 	}
 	name := strings.Join(args, " ")

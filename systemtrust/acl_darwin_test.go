@@ -57,10 +57,28 @@ func TestWriteSystemFileRefusesAFolderWithAnACLOnMacOS(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "has an ACL")
 	assert.NoFileExists(t, path)
+}
 
-	// A file that already holds the bytes does not hide the folder.
-	require.NoError(t, os.WriteFile(path, []byte("version: 1\n"), 0o644))
-	_, err = WriteSystemFile(path, []byte("version: 1\n"))
+// A file that already holds the bytes, with no ACL of its own, must not hide
+// the ACL of its folder. The folder gets the ACL after the file exists, so
+// the file inherits nothing and the check for the same bytes would pass.
+func TestWriteSystemFileRefusesTheSameBytesInAFolderWithAnACLOnMacOS(t *testing.T) {
+	requireRoot(t)
+	dir := filepath.Join(rootTempDir(t), "safedep")
+	_, err := PrepareSystemDir(dir)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "cloud.yml")
+	data := []byte("version: 1\n")
+	_, err = WriteSystemFile(path, data)
+	require.NoError(t, err)
+	out, err := exec.Command("/bin/chmod", "+a", "everyone allow add_file,delete_child", dir).CombinedOutput()
+	require.NoError(t, err, string(out))
+	out, err = exec.Command("/bin/ls", "-le", path).CombinedOutput()
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "everyone allow", "the file must have no ACL, or the test misses the folder check")
+
+	_, err = WriteSystemFile(path, data)
+
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "has an ACL")
 }

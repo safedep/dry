@@ -326,6 +326,8 @@ The built-in hosts give these ids. [environment.md](environment.md) has the rule
 - `cloud.ReadUserEndpointID` gives no id on a managed endpoint, as `cloud.ReadKeyStorage` gives
   `keychain` there (see [cloud-managed.md](cloud-managed.md)). The daemon names a managed
   endpoint, and a file that a user can write must not move it.
+- `cloud.ReadUserEndpointID` does not check `cloud.key_storage`. A key storage that is not valid
+  stops the credential, and it does not also stop the check-in.
 - A user cloud file that cannot be read, or whose `cloud.endpoint_id` fails `ValidateEndpointID`,
   is an error that wraps `cloud.ErrInvalidUserCloudFile`, and `ErrInvalidEndpointID` for a bad id.
   It names the file and `SAFEDEP_ENDPOINT_ID`, and does not quote the value, because a person can

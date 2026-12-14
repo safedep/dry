@@ -19,3 +19,5 @@ func requireNoReplace(string) error { return nil }
 func resolveSystemControlled(path string) (string, error) {
 	return path, requireSystemControlled(path)
 }
+
+func requireSystemBinary(path string) error { return RequireManagedFile(path) }

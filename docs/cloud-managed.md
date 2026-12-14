@@ -375,10 +375,7 @@ use it.
 
 `managed.Quiet()` reports whether a tool must turn off its own update check and its update notice. It
 is true when a managed source is present, also one that fails the check of the owner, or when only a
-system account can replace the binary of the tool (`systemtrust.RequireManagedFile`). In both cases IT
-or the package manager of the system owns the update, and a notice such as "run brew upgrade" sends the
-user to a fix that they must not make. `Quiet` reads no content and makes no network call.
-
-On Windows the clause of the binary does not hold for a tool under `Program Files`: `TrustedInstaller`
-owns that folder, and the check accepts only `Administrators` and `SYSTEM`. There only a managed source
-makes `Quiet` true.
+system account can replace the binary of the tool (`systemtrust.RequireSystemBinary`). On Windows
+that includes a tool that an MSI installed under `Program Files`. In both cases IT or the package
+manager of the system owns the update, and a notice such as "run brew upgrade" sends the user to a fix
+that they must not make. `Quiet` reads no content and makes no network call.

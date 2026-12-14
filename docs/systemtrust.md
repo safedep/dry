@@ -74,6 +74,18 @@ The system account is root on Linux and macOS, and `Administrators` or `SYSTEM` 
 - `cloud/managed`, `cloud.ReadKeyStorage` and `endpointsync.ResolveManagedEndpointID` use the check.
   See [cloud-managed.md](cloud-managed.md) and [cloud-endpoint-sync.md](cloud-endpoint-sync.md).
 
+## Check the binary of a tool
+
+`RequireSystemBinary(path)` checks that only a system account can replace the binary of a tool. It
+applies the rules of `RequireManagedFile`. On Windows it also accepts `TrustedInstaller` as the owner
+and as a writer of the file, its folder and the folder above. `TrustedInstaller` owns `Program Files`
+and has full control of each folder that an MSI installs there. A standard user cannot act as
+`TrustedInstaller`.
+
+- Use it for the binary of a tool, such as the update clause of `managed.Quiet`.
+- Do not use it for a managed file. `TrustedInstaller` is not the account of IT, so a file that it
+  owns does not make a machine managed.
+
 ## Write a system file
 
 The writer side gives a file that passes the check of every reader. The SafeDep CLI and pmg write the

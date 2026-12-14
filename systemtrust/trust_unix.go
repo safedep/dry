@@ -172,3 +172,6 @@ func validateSystemControl(path string, uid uint32, mode os.FileMode, readOnly b
 	}
 	return nil
 }
+
+// The system account is root, and Program Files has no counterpart.
+func requireSystemBinary(path string) error { return RequireManagedFile(path) }

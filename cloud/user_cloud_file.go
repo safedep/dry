@@ -135,10 +135,12 @@ func ReadKeyStorage() (KeyStorage, error) {
 // user can write must not move it.
 //
 // Otherwise it reads the file as ReadUserCloudFile does, with the same
-// errors. An id that does not pass endpointidentity.ValidateEndpointID is an
-// error that wraps ErrInvalidUserCloudFile and
-// endpointidentity.ErrInvalidEndpointID. The error names the file and not
-// the value, because a person can paste an API key into the file.
+// errors. It does not check cloud.key_storage. A key storage that is not
+// valid stops the credential, and it must not also stop the endpoint id. An
+// id that does not pass endpointidentity.ValidateEndpointID is an error that
+// wraps ErrInvalidUserCloudFile and endpointidentity.ErrInvalidEndpointID.
+// The error names the file and not the value, because a person can paste an
+// API key into the file.
 func ReadUserEndpointID() (string, error) {
 	if source, err := managedProbe.Find(); source != "" {
 		if err == nil {
@@ -147,18 +149,31 @@ func ReadUserEndpointID() (string, error) {
 		return "", nil
 	}
 
-	f, err := ReadUserCloudFile()
+	path, err := UserCloudFilePath()
+	if err != nil {
+		return "", nil
+	}
+	data, err := readUserCloudFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if f.EndpointID == "" {
+	var f userCloudFileYAML
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return "", notValidYAML(path, err)
+	}
+
+	id := f.Cloud.EndpointID
+	if id == "" {
 		return "", nil
 	}
-	if endpointidentity.ValidateEndpointID(f.EndpointID) != nil {
+	if endpointidentity.ValidateEndpointID(id) != nil {
 		return "", fmt.Errorf("%w: %s: cloud.endpoint_id is not a valid endpoint id: %w",
-			ErrInvalidUserCloudFile, f.Path, endpointidentity.ErrInvalidEndpointID)
+			ErrInvalidUserCloudFile, path, endpointidentity.ErrInvalidEndpointID)
 	}
-	return f.EndpointID, nil
+	return id, nil
 }
 
 // ReadUserCloudFile returns the tenant and the key storage of the user

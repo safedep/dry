@@ -501,13 +501,17 @@ func TestReadUserEndpointID(t *testing.T) {
 		userFile string
 		managed  bool
 		want     string
-		wantErr  bool
+		wantErr  error
 	}{
 		{name: "no user cloud file names no endpoint"},
 		{name: "a file with no endpoint id names no endpoint", userFile: "cloud:\n  tenant: acme.safedep.io\n"},
 		{name: "the stored id names the endpoint", userFile: "cloud:\n  endpoint_id: box-1\n", want: "box-1"},
 		{name: "a managed endpoint ignores the stored id", userFile: "cloud:\n  endpoint_id: box-1\n", managed: true},
-		{name: "a stored id that is not valid is an error", userFile: "cloud:\n  endpoint_id: \"box 1\"\n", wantErr: true},
+		{name: "a stored id that is not valid is an error", userFile: "cloud:\n  endpoint_id: \"box 1\"\n", wantErr: endpointidentity.ErrInvalidEndpointID},
+		{name: "a file that does not decode is an error", userFile: "cloud:\n  endpoint_id: [box 1]\n", wantErr: ErrInvalidUserCloudFile},
+		// The key storage is the concern of the credential. A key storage
+		// that is not valid must not also stop the check-in.
+		{name: "a key storage that is not valid does not stop the id", userFile: "cloud:\n  key_storage: vault\n  endpoint_id: box-1\n", want: "box-1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -523,9 +527,9 @@ func TestReadUserEndpointID(t *testing.T) {
 
 			got, err := ReadUserEndpointID()
 
-			if tc.wantErr {
+			if tc.wantErr != nil {
 				require.ErrorIs(t, err, ErrInvalidUserCloudFile)
-				require.ErrorIs(t, err, endpointidentity.ErrInvalidEndpointID)
+				require.ErrorIs(t, err, tc.wantErr)
 				assert.ErrorContains(t, err, path)
 				assert.NotContains(t, err.Error(), "box 1")
 				return

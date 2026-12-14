@@ -3,15 +3,13 @@ package managed
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"slices"
 	"strings"
 	"sync"
 
-	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/smallfile"
 	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/log"
 	"github.com/safedep/dry/toolcontract"
@@ -94,8 +92,10 @@ type Snapshot struct {
 	Source string
 	// Document is the content of the source in managed and user mode. In
 	// unconfigured mode it is the content of a user cloud file that names
-	// no tenant, so a caller can read its key storage. It is zero in
-	// invalid_config mode.
+	// no tenant, so a caller can read its key storage. In invalid_config
+	// mode it is empty. In both modes Load sets Cloud.Enabled to false, so
+	// a tool that reads CloudEnabled or ToolCloud and skips the mode does
+	// not link to SafeDep Cloud.
 	Document Document
 	// Issues are the problems that do not stop the config: a value that this
 	// version does not know, a second managed source, a user cloud file on a
@@ -112,9 +112,6 @@ type Snapshot struct {
 	// cloud.ReadUserCloudFile and cloud.ErrInvalidUserCloudFile.
 	Err error
 }
-
-// maxFileSize limits the read of a source. The file holds a few keys.
-const maxFileSize = 1 << 20
 
 // Load reads the config of this machine and decides its mode.
 //
@@ -138,6 +135,15 @@ const maxFileSize = 1 << 20
 // Detect does not check the content of a managed source, so where Load
 // returns invalid_config for a managed source, Detect returns managed.
 func Load() Snapshot {
+	s := load()
+	if s.Mode == LoadedInvalidConfig || s.Mode == LoadedUnconfigured {
+		off := false
+		s.Document.Cloud.Enabled = &off
+	}
+	return s
+}
+
+func load() Snapshot {
 	source, err := probe.Find()
 	if err != nil {
 		return Snapshot{Mode: LoadedInvalidConfig, Source: source, Err: err}
@@ -153,7 +159,7 @@ func Load() Snapshot {
 }
 
 func loadManaged(source string) Snapshot {
-	c, err := readDocument(source, scopeManaged)
+	c, err := readDocument(source)
 	if err != nil {
 		if !errors.Is(err, ErrInvalidConfig) {
 			// The source went away after the owner check.
@@ -168,7 +174,7 @@ func loadManaged(source string) Snapshot {
 			Detail: fmt.Sprintf("%s applies, and %s does not", source, strings.Join(others, ", ")),
 		})
 	}
-	if path, err := cloud.UserCloudFilePath(); err == nil {
+	if path, err := usercloud.Path(); err == nil {
 		if _, err := probe.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
 			s.Issues = append(s.Issues, toolcontract.Issue{
 				Code:   toolcontract.IssueShadowedUserCloudFile,
@@ -191,7 +197,7 @@ var loadUserCloudFile = usercloud.Load
 // unknown keys. A file that it cannot read is one issue, and it never changes
 // the mode or the tenant.
 func loadUser() Snapshot {
-	path, err := cloud.UserCloudFilePath()
+	path, err := usercloud.Path()
 	if err != nil {
 		return Snapshot{Mode: LoadedUnconfigured}
 	}
@@ -208,19 +214,18 @@ func loadUser() Snapshot {
 	case err != nil:
 		detail := "the reader of version 1 cannot read the file, so only the tenant, the key storage and the endpoint id apply: " + err.Error()
 		warnOnce(path, detail)
-		s.Issues = []toolcontract.Issue{{Code: toolcontract.IssueUnsupportedValue, Detail: detail}}
+		s.Issues = []toolcontract.Issue{{Code: issueIgnoredKey, Detail: detail}}
 		s.Document.Version = 1
 	default:
 		s.Document, s.Issues, s.UnknownKeys = c.doc, c.issues, c.unknown
 	}
 	s.Document.Cloud.Tenant = f.Tenant
 	s.Document.Cloud.KeyStorage = f.KeyStorage
-	s.Document.Cloud.EndpointID = ""
 	if f.EndpointID != "" {
 		if endpointidentity.ValidateEndpointID(f.EndpointID) == nil {
 			s.Document.Cloud.EndpointID = f.EndpointID
-		} else if !slices.ContainsFunc(s.Issues, func(is toolcontract.Issue) bool { return strings.HasPrefix(is.Detail, "cloud.endpoint_id ") }) {
-			s.Issues = append(s.Issues, toolcontract.Issue{Code: toolcontract.IssueUnsupportedValue,
+		} else {
+			s.Issues = append(s.Issues, toolcontract.Issue{Code: issueIgnoredKey,
 				Detail: "cloud.endpoint_id is not a valid endpoint id. The tools ignore the key"})
 		}
 	}
@@ -230,10 +235,11 @@ func loadUser() Snapshot {
 	return s
 }
 
-// readDocument reads and checks the file at path. A missing file gives an
-// error that wraps fs.ErrNotExist. Every other error wraps ErrInvalidConfig.
-func readDocument(path string, sc scope) (*checker, error) {
-	data, err := readSource(path)
+// readDocument reads and checks the managed source at path. A missing file
+// gives an error that wraps fs.ErrNotExist. Every other error wraps
+// ErrInvalidConfig.
+func readDocument(path string) (*checker, error) {
+	data, err := smallfile.Read(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -241,7 +247,7 @@ func readDocument(path string, sc scope) (*checker, error) {
 		e := &ConfigError{Source: path, Reason: "cannot be read"}
 		return nil, fmt.Errorf("%w: %w", e, err)
 	}
-	return checkDocument(path, data, sc)
+	return checkDocument(path, data, scopeManaged)
 }
 
 // checkDocument checks the content of the file at path and warns once of
@@ -291,34 +297,4 @@ func parse(path string, data []byte, sc scope, strict bool) (*checker, error) {
 		f = &fault{reason: err.Error()}
 	}
 	return nil, &ConfigError{Source: path, Line: f.line, Key: f.key, Reason: f.reason}
-}
-
-// readSource reads a regular file of at most maxFileSize bytes. It opens the
-// file once and checks the type on the open handle, so the path cannot change
-// to another file between the check and the read. The open does not wait on a
-// FIFO. A link is followed: the owner check of a managed source already
-// accepts only a link that root owns, and the user cloud file belongs to the
-// user.
-func readSource(path string) ([]byte, error) {
-	f, err := openSource(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxFileSize {
-		return nil, fmt.Errorf("larger than %d bytes", maxFileSize)
-	}
-	return data, nil
 }

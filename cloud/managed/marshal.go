@@ -12,6 +12,8 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/safedep/dry/cloud/internal/smallfile"
 )
 
 //go:embed cloud.schema.json
@@ -62,8 +64,8 @@ func Marshal(d Document) ([]byte, error) {
 		return nil, fmt.Errorf("cloud/managed: encode cloud.yml: %w", err)
 	}
 	out := buf.Bytes()
-	if len(out) > maxFileSize {
-		return nil, fmt.Errorf("%w: cloud.yml is larger than %d bytes, which Load does not read", ErrInvalidConfig, maxFileSize)
+	if len(out) > smallfile.MaxSize {
+		return nil, fmt.Errorf("%w: cloud.yml is larger than %d bytes, which Load does not read", ErrInvalidConfig, smallfile.MaxSize)
 	}
 	if _, err := parse("cloud.yml", out, scopeManaged, true); err != nil {
 		return nil, err

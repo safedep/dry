@@ -6,20 +6,20 @@ package usercloud
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/safedep/dry/cloud/internal/smallfile"
 )
 
 // ErrInvalid is the error of a user cloud file that exists but cannot be
 // read, is not a regular file, is too large, does not parse, or holds an
 // unknown cloud.key_storage.
 var ErrInvalid = errors.New("cloud: invalid user cloud file")
-
-// MaxSize limits the read. The file holds a few keys.
-const MaxSize = 1 << 20
 
 const (
 	KeyStorageKeychain = "keychain"
@@ -41,6 +41,18 @@ type fileYAML struct {
 		KeyStorage string `yaml:"key_storage"`
 		EndpointID string `yaml:"endpoint_id"`
 	} `yaml:"cloud"`
+}
+
+// Path returns the path of the user cloud file:
+//   - Linux: $XDG_CONFIG_HOME/safedep/cloud.yml, default ~/.config/safedep/cloud.yml
+//   - macOS: ~/Library/Application Support/safedep/cloud.yml
+//   - Windows: %APPDATA%\safedep\cloud.yml
+func Path() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("cloud: failed to find the user config directory: %w", err)
+	}
+	return filepath.Join(dir, "safedep", "cloud.yml"), nil
 }
 
 // Load reads the file at path once and decodes it. It returns the content
@@ -106,34 +118,13 @@ func notValidYAML(name string, err error) error {
 	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalid, name)
 }
 
-// ReadFile reads a regular file of at most MaxSize bytes. It opens the file
-// once and checks the type on the open handle, so the path cannot change to
-// another file between the check and the read. The open does not wait on a
-// FIFO. The file belongs to the user, so a symlink is followed.
+// ReadFile reads the file at path with the limits of smallfile.Read. A
+// missing file gives an error that wraps fs.ErrNotExist. Every other error
+// wraps ErrInvalid and names the file.
 func ReadFile(path string) ([]byte, error) {
-	f, err := openFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
+	data, err := smallfile.Read(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalid, path, err)
 	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalid, path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInvalid, path)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalid, path, err)
-	}
-	if len(data) > MaxSize {
-		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalid, path, MaxSize)
-	}
-	return data, nil
+	return data, err
 }

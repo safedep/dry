@@ -1,7 +1,7 @@
 package managed
 
 import (
-	"fmt"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -218,13 +218,16 @@ func boolOr(b *bool, def bool) bool {
 	return *b
 }
 
-// parseStaleAfter reads a count and a unit: h for hours, d for days, as in
-// 7d or 36h. The range is 1 hour to 90 days.
+// maxStaleAfter is the upper end of the range of cloud.stale_after.
 const maxStaleAfter = 90 * 24 * time.Hour
 
+var errStaleAfterForm = errors.New("must be a count and a unit, h or d, such as 7d")
+
+// parseStaleAfter reads a count and a unit: h for hours, d for days, as in
+// 7d or 36h. The range is 1 hour to 90 days.
 func parseStaleAfter(s string) (time.Duration, error) {
 	if len(s) < 2 {
-		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
+		return 0, errStaleAfterForm
 	}
 	unit := time.Hour
 	switch s[len(s)-1] {
@@ -232,24 +235,21 @@ func parseStaleAfter(s string) (time.Duration, error) {
 	case 'd':
 		unit = 24 * time.Hour
 	default:
-		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
+		return 0, errStaleAfterForm
 	}
 	digits := s[:len(s)-1]
 	if digits[0] < '1' || digits[0] > '9' {
-		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
+		return 0, errStaleAfterForm
 	}
 	n, err := strconv.ParseUint(digits, 10, 32)
 	if err != nil {
-		return 0, fmt.Errorf("must be a count and a unit, h or d, such as 7d")
+		return 0, errStaleAfterForm
 	}
 	// The count is checked before the multiplication, so a large count
-	// cannot overflow into a duration that passes the range.
+	// cannot overflow into a duration that passes the range. A count of at
+	// least 1 is at least 1 hour.
 	if n > uint64(maxStaleAfter/unit) {
-		return 0, fmt.Errorf("must be from 1h to 90d")
+		return 0, errors.New("must be from 1h to 90d")
 	}
-	d := time.Duration(n) * unit
-	if d < time.Hour || d > maxStaleAfter {
-		return 0, fmt.Errorf("must be from 1h to 90d")
-	}
-	return d, nil
+	return time.Duration(n) * unit, nil
 }

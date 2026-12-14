@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"howett.net/plist"
+
+	"github.com/safedep/dry/cloud/internal/smallfile"
 )
 
 // The deploy kit writes cloud.yml with Marshal, and every tool reads it with
@@ -52,7 +54,7 @@ func TestMarshalRefusesADocumentThatIsNotStrictlyValid(t *testing.T) {
 		{name: "a stale time out of range", doc: Document{Cloud: Cloud{Tenant: tenant.Tenant, StaleAfter: "100d"}}, want: "cloud.stale_after"},
 		{name: "a lock with an effect on another path", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "a.b", Effect: LockEffectTrust}}}, want: "only on core.package_rules"},
 		{name: "an unknown lock effect", doc: Document{Cloud: tenant, Lock: []Lock{{Path: "core.package_rules", Effect: "BLOCK"}}}, want: "lock[0].effect must be TRUST"},
-		{name: "a file larger than Load reads", doc: Document{Cloud: tenant, Network: Network{CAFile: "/" + strings.Repeat("a", maxFileSize)}}, want: "larger than"},
+		{name: "a file larger than Load reads", doc: Document{Cloud: tenant, Network: Network{CAFile: "/" + strings.Repeat("a", smallfile.MaxSize)}}, want: "larger than"},
 		{name: "a proxy with a path, which only the schema refuses", doc: Document{Cloud: tenant, Network: Network{Proxy: "http://proxy:3128/Zq9Secret"}}, want: "does not match its schema at network.proxy"},
 	}
 	for _, tc := range tests {
@@ -147,28 +149,6 @@ func TestDocumentFieldsAgreeWithTheSchema(t *testing.T) {
 	assert.Equal(t, tags(UseCase{}), props(at("$defs", "useCase")))
 	assert.Equal(t, tags(Tool{}), props(at("$defs", "tool")))
 	assert.Equal(t, tags(Lock{}), props(at("properties", "lock", "items")))
-}
-
-// The label rules come from the API, so a tool never sends a label that the
-// API refuses. The schema holds a copy of the limit, which must match.
-func TestTheLabelRulesComeFromTheAPI(t *testing.T) {
-	rules, err := loadAPIRules()
-	require.NoError(t, err)
-	assert.Equal(t, `^[a-z0-9.-]+/[A-Za-z0-9_.$#-]{1,75}$`, rules.labelKey.String())
-	assert.Equal(t, 128, rules.labelKeyMax)
-	assert.Equal(t, 256, rules.labelValueMax)
-	assert.Equal(t, 30, rules.maxFileLabels, "32 labels in a check-in, less os and arch")
-	assert.Equal(t, 253, rules.tenantMax)
-
-	var schema struct {
-		Properties struct {
-			Labels struct {
-				MaxProperties int `json:"maxProperties"`
-			} `json:"labels"`
-		} `json:"properties"`
-	}
-	require.NoError(t, json.Unmarshal(SchemaJSON(), &schema))
-	assert.Equal(t, rules.maxFileLabels, schema.Properties.Labels.MaxProperties)
 }
 
 // fuzzSeeds are files that reach each branch of the reader.

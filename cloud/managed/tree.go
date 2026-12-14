@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 	"howett.net/plist"
@@ -29,7 +30,8 @@ const (
 )
 
 // node is one value of a document. A scalar holds a string, an int64, a
-// bool, a float64 or otherScalar. text is the scalar as the file writes it.
+// bool, a float64, timestamp or otherScalar. text is the scalar as the file
+// writes it.
 type node struct {
 	kind  nodeKind
 	line  int // the line in a YAML file. A property list has no lines, so it is 0.
@@ -41,8 +43,13 @@ type node struct {
 	text  string
 }
 
-// otherScalar is a scalar of a type that no key takes, such as a date.
+// otherScalar is a scalar of a type that no key takes, such as a date of a
+// property list.
 type otherScalar struct{}
+
+// timestamp is a YAML timestamp, such as 2026-01-01. Only a key that takes
+// text reads it, as its text in the file.
+type timestamp struct{}
 
 // maxDepth limits the nesting of a document. The deepest key of version 1 is
 // at depth 3, so a deeper document is not valid, and the limit keeps a hostile
@@ -59,6 +66,26 @@ type fault struct {
 }
 
 func (f *fault) Error() string { return f.reason }
+
+func tooLarge(line int, path string) error {
+	return &fault{line: line, key: path, reason: "is nested too deep or holds too many values"}
+}
+
+func twice(line int, path string) error {
+	return &fault{line: line, key: path, reason: "appears twice"}
+}
+
+func notAMap(line int, path string) error {
+	return &fault{line: line, key: path, reason: "is not a map of keys"}
+}
+
+// isTimestamp reports whether the YAML library reads n as a time. The JSON
+// Schema check reads the file with the same library, and it refuses a
+// timestamp that does not decode.
+func isTimestamp(n *yaml.Node) bool {
+	var t time.Time
+	return n.Decode(&t) == nil
+}
 
 // yamlLine finds the line of a parse error of the YAML library. The rest of
 // the text of the library can quote the file, so it is dropped.
@@ -120,7 +147,7 @@ func yamlSyntaxFault(err error) error {
 func (r *yamlReader) read(n *yaml.Node, path string, depth int) (*node, error) {
 	r.nodes++
 	if depth > maxDepth || r.nodes > maxNodes {
-		return nil, &fault{line: n.Line, key: path, reason: "is nested too deep or holds too many values"}
+		return nil, tooLarge(n.Line, path)
 	}
 	switch n.Kind {
 	case yaml.AliasNode:
@@ -164,7 +191,7 @@ func (r *yamlReader) mapping(n *yaml.Node, path string, depth int) (*node, error
 		}
 		child := join(path, k.Value)
 		if seen[k.Value] {
-			return nil, &fault{line: k.Line, key: child, reason: "appears twice"}
+			return nil, twice(k.Line, child)
 		}
 		seen[k.Value] = true
 		c, err := r.read(v, child, depth+1)
@@ -231,6 +258,21 @@ func yamlScalar(n *yaml.Node) *node {
 		} else {
 			out.value = otherScalar{}
 		}
+	case "!!timestamp":
+		out.value = otherScalar{}
+		if isTimestamp(n) {
+			out.value = timestamp{}
+		}
+	case "!!binary":
+		// The YAML library and the JSON Schema read the decoded bytes as a
+		// string, so the reader does too. Bytes that are not UTF-8 are no
+		// text.
+		var s string
+		if n.Decode(&s) == nil && utf8.ValidString(s) {
+			out.value, out.text = s, s
+		} else {
+			out.value = otherScalar{}
+		}
 	default:
 		out.value = otherScalar{}
 	}
@@ -275,7 +317,7 @@ func decodePlist(data []byte) (tree *node, err error) {
 func fromPlist(v any, path string, depth int, nodes *int) (*node, error) {
 	*nodes++
 	if depth > maxDepth || *nodes > maxNodes {
-		return nil, &fault{key: path, reason: "is nested too deep or holds too many values"}
+		return nil, tooLarge(0, path)
 	}
 	switch x := v.(type) {
 	case map[string]any:
@@ -320,8 +362,6 @@ func fromPlist(v any, path string, depth int, nodes *int) (*node, error) {
 		return &node{kind: kindScalar, value: x, text: strconv.FormatFloat(x, 'g', -1, 64)}, nil
 	case float32:
 		return &node{kind: kindScalar, value: float64(x), text: strconv.FormatFloat(float64(x), 'g', -1, 32)}, nil
-	case time.Time, []byte:
-		return &node{kind: kindScalar, value: otherScalar{}}, nil
 	}
 	return &node{kind: kindScalar, value: otherScalar{}}, nil
 }

@@ -9,8 +9,8 @@
 package managed
 
 import (
-	"github.com/safedep/dry/cloud"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 )
 
 // Mode is how this machine links to SafeDep Cloud.
@@ -103,12 +103,19 @@ func Detect() (Status, error) {
 		return Status{Mode: ModeManaged, Source: source}, nil
 	}
 
-	f, err := cloud.ReadUserCloudFile()
+	// usercloud is the reader of cloud.ReadUserCloudFile. Package cloud
+	// imports the SafeDep API, and vet reads cloud.yml with this package
+	// where it does not allow the API contract.
+	path, err := usercloud.Path()
+	if err != nil {
+		return Status{Mode: ModeUnconfigured}, nil
+	}
+	f, _, err := usercloud.Load(path)
 	if err != nil {
 		return Status{}, err
 	}
 	if f.Tenant == "" {
 		return Status{Mode: ModeUnconfigured}, nil
 	}
-	return Status{Mode: ModeUser, Source: f.Path, Tenant: f.Tenant}, nil
+	return Status{Mode: ModeUser, Source: path, Tenant: f.Tenant}, nil
 }

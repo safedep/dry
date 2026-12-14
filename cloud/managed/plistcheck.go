@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"unicode/utf16"
+
+	"github.com/safedep/dry/cloud/internal/smallfile"
 )
 
 // The plist library gives a dictionary a key twice as the last value, while
@@ -15,14 +17,6 @@ import (
 // forms of a property list, so a profile and a YAML file follow one rule.
 
 var errBadPlist = &fault{reason: "is not a valid property list"}
-
-func tooLarge(path string) error {
-	return &fault{key: path, reason: "is nested too deep or holds too many values"}
-}
-
-func twice(path string) error {
-	return &fault{key: path, reason: "appears twice"}
-}
 
 // checkXMLPlistKeys refuses a dictionary of an XML property list that has a
 // key twice.
@@ -59,7 +53,7 @@ func checkXMLPlistKeys(data []byte) error {
 					return errBadPlist
 				}
 				if top.keys[k] {
-					return twice(join(top.path, k))
+					return twice(0, join(top.path, k))
 				}
 				top.keys[k], top.key = true, k
 				continue
@@ -92,22 +86,37 @@ func checkXMLPlistKeys(data []byte) error {
 }
 
 // bplist reads the object table of a binary property list. The plist
-// library gives each reference to an array or a dictionary its own copy,
-// so a file of a few hundred bytes can expand to a tree of gigabytes. The
-// walk counts the values of the expanded tree before the library reads it.
+// library gives each reference to an array or a dictionary its own copy, and
+// it decodes each object of a string on its own, also when two objects
+// overlap in the file. So a file of a few hundred bytes can expand to a tree
+// of gigabytes. The walk measures the expanded tree before the library reads
+// it.
 type bplist struct {
 	data     []byte
 	offSize  uint64
 	refSize  uint64
 	objects  uint64
 	offTable uint64
-	counts   []int
+	costs    []cost
 }
 
+// cost is the size of an object as the library expands it: the count of
+// values, and the payload bytes of each string and data object, with each
+// key and each reference counted.
+type cost struct {
+	values int
+	bytes  int
+}
+
+// maxPayload limits the payload bytes of the expanded tree. A YAML file of
+// the size limit holds no more text, and a real profile holds a few
+// kilobytes, also when the writer shares one string between many keys.
+const maxPayload = smallfile.MaxSize
+
 // checkBinaryPlist refuses a binary property list whose expanded tree is
-// deeper than maxDepth or holds more than maxNodes values, and a dictionary
-// with a key twice. A shared string or number is one value, as the library
-// reads it.
+// deeper than maxDepth, holds more than maxNodes values or more than
+// maxPayload bytes of strings and data, and a dictionary with a key twice.
+// A shared string or number is one value, as the library reads it.
 func checkBinaryPlist(data []byte) error {
 	if len(data) < 40 {
 		return errBadPlist
@@ -125,7 +134,7 @@ func checkBinaryPlist(data []byte) error {
 		b.offTable < 9 || b.offTable >= t || b.objects > (t-b.offTable)/b.offSize || top >= b.objects {
 		return errBadPlist
 	}
-	b.counts = make([]int, b.objects)
+	b.costs = make([]cost, b.objects)
 	_, err := b.walk(top, "", 0)
 	return err
 }
@@ -179,6 +188,22 @@ func (b *bplist) refs(start, count uint64) []uint64 {
 	return out
 }
 
+// payload returns the bytes of the content of a string or a data object at
+// off, and 0 for any other object.
+func (b *bplist) payload(off uint64) (int, error) {
+	unit := uint64(1)
+	switch b.data[off] & 0xF0 {
+	case 0x40, 0x50:
+	case 0x60:
+		unit = 2
+	default:
+		return 0, nil
+	}
+	n, _, err := b.size(off, unit)
+	return int(n * unit), err
+}
+
+// key returns the key at object i. The caller counts its payload first.
 func (b *bplist) key(i uint64) (string, error) {
 	off, err := b.object(i)
 	if err != nil {
@@ -205,60 +230,85 @@ func (b *bplist) key(i uint64) (string, error) {
 	return "", errBadPlist
 }
 
-// walk returns the count of values of object i as the library expands it.
-// The depth limit also stops a reference cycle.
-func (b *bplist) walk(i uint64, path string, depth int) (int, error) {
+// walk returns the cost of object i as the library expands it. The depth
+// limit also stops a reference cycle.
+func (b *bplist) walk(i uint64, path string, depth int) (cost, error) {
 	if depth > maxDepth {
-		return 0, tooLarge(path)
+		return cost{}, tooLarge(0, path)
 	}
 	off, err := b.object(i)
 	if err != nil {
-		return 0, err
+		return cost{}, err
 	}
-	if b.counts[i] > 0 {
-		return b.counts[i], nil
+	if b.costs[i].values > 0 {
+		return b.costs[i], nil
 	}
-	total := 1
-	add := func(child uint64, p string) error {
-		n, err := b.walk(child, p, depth+1)
-		total += n
-		if err == nil && total > maxNodes {
-			err = tooLarge(path)
+	total := cost{values: 1}
+	add := func(c cost) error {
+		total.values += c.values
+		total.bytes += c.bytes
+		if total.values > maxNodes || total.bytes > maxPayload {
+			return tooLarge(0, path)
 		}
-		return err
+		return nil
 	}
 	switch b.data[off] & 0xF0 {
 	case 0xA0:
 		n, start, err := b.size(off, b.refSize)
 		if err != nil {
-			return 0, err
+			return cost{}, err
 		}
 		for j, r := range b.refs(start, n) {
-			if err := add(r, fmt.Sprintf("%s[%d]", path, j)); err != nil {
-				return 0, err
+			c, err := b.walk(r, fmt.Sprintf("%s[%d]", path, j), depth+1)
+			if err == nil {
+				err = add(c)
+			}
+			if err != nil {
+				return cost{}, err
 			}
 		}
 	case 0xD0:
 		n, start, err := b.size(off, 2*b.refSize)
 		if err != nil {
-			return 0, err
+			return cost{}, err
 		}
 		refs := b.refs(start, 2*n)
 		seen := make(map[string]bool, n)
 		for j := range n {
+			// The key counts before the walk decodes it, so a key that many
+			// dictionaries share cannot fill the memory here either.
+			koff, err := b.object(refs[j])
+			if err != nil {
+				return cost{}, err
+			}
+			kbytes, err := b.payload(koff)
+			if err == nil {
+				err = add(cost{bytes: kbytes})
+			}
+			if err != nil {
+				return cost{}, err
+			}
 			k, err := b.key(refs[j])
 			if err != nil {
-				return 0, err
+				return cost{}, err
 			}
 			if seen[k] {
-				return 0, twice(join(path, k))
+				return cost{}, twice(0, join(path, k))
 			}
 			seen[k] = true
-			if err := add(refs[n+j], join(path, k)); err != nil {
-				return 0, err
+			c, err := b.walk(refs[n+j], join(path, k), depth+1)
+			if err == nil {
+				err = add(c)
+			}
+			if err != nil {
+				return cost{}, err
 			}
 		}
+	default:
+		if total.bytes, err = b.payload(off); err != nil {
+			return cost{}, err
+		}
 	}
-	b.counts[i] = total
+	b.costs[i] = total
 	return total, nil
 }

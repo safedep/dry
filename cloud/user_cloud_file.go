@@ -4,11 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/smallfile"
 	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/log"
 )
@@ -34,12 +33,7 @@ const (
 // sign-in.
 var ErrInvalidUserCloudFile = usercloud.ErrInvalid
 
-const (
-	userCloudDirName  = "safedep"
-	userCloudFileName = "cloud.yml"
-
-	maxUserCloudFileSize = usercloud.MaxSize
-)
+const maxUserCloudFileSize = smallfile.MaxSize
 
 // UserCloudFile holds the keys of the user cloud file that the SafeDep
 // tools read.
@@ -71,11 +65,7 @@ var managedProbe = managedpath.DefaultProbe()
 // The SafeDep CLI writes the file with WriteUserCloudFile. Other tools only
 // read it.
 func UserCloudFilePath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("cloud: failed to find the user config directory: %w", err)
-	}
-	return filepath.Join(dir, userCloudDirName, userCloudFileName), nil
+	return usercloud.Path()
 }
 
 // ReadKeyStorage returns where the shared credential of the SafeDep tools

@@ -5,83 +5,39 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
-
-	"buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
-	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
-	specv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/policy/spec/v1"
-	ctv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-
-	"github.com/safedep/dry/cloud/endpointsync"
 )
 
 // The label prefix of the shared managed file. The daemon adds it to each
 // label of the file, so a person writes only the name.
 const managedLabelPrefix = "managed/"
 
-// apiRules are the rules of the SafeDep API that the file must meet, so that a
-// tool never sends a value that the API refuses. They come from the
-// buf.validate options of the API messages, so the reader and the API share
-// one source.
-type apiRules struct {
-	labelKey      *regexp.Regexp
-	labelKeyMax   int
-	labelValueMax int
-	// maxFileLabels is the limit of the labels of the check-in, less the
-	// reported labels that every tool adds.
-	maxFileLabels int
-	tenantMax     int
-}
+// The rules of the SafeDep API for a label and a tenant, so that a tool never
+// sends a value that the API refuses. vet reads the file with this package
+// and must not import the API contract, so the rules are a copy. A test
+// compares them with the buf.validate options of the API messages.
+const (
+	labelKeyMax   = 128
+	labelValueMax = 256
+	// maxFileLabels is the limit of the labels of the check-in, 32, less
+	// the reported labels that every tool adds: reported/os and
+	// reported/arch.
+	maxFileLabels = 30
+	tenantMax     = 253
+)
 
-var loadAPIRules = sync.OnceValues(func() (apiRules, error) {
-	label := (&controltowerv1.Label{}).ProtoReflect().Descriptor()
-	key := stringRules(label, "key")
-	value := stringRules(label, "value")
-	checkIn := fieldRules((&ctv1.CheckInRequest{}).ProtoReflect().Descriptor(), "labels").GetRepeated()
-	tenant := stringRules((&specv1.ResolvedPolicyHeader{}).ProtoReflect().Descriptor(), "tenant")
-	if key.GetPattern() == "" || key.GetMaxLen() == 0 || value.GetMaxLen() == 0 ||
-		checkIn.GetMaxItems() == 0 || tenant.GetMaxLen() == 0 {
-		return apiRules{}, fmt.Errorf("the label and tenant rules of the API are missing")
-	}
-	re, err := regexp.Compile(key.GetPattern())
-	if err != nil {
-		return apiRules{}, fmt.Errorf("the label key rule of the API does not compile: %w", err)
-	}
-	return apiRules{
-		labelKey:      re,
-		labelKeyMax:   int(key.GetMaxLen()),
-		labelValueMax: int(value.GetMaxLen()),
-		maxFileLabels: int(checkIn.GetMaxItems()) - len(endpointsync.ReportedLabels()),
-		tenantMax:     int(tenant.GetMaxLen()),
-	}, nil
-})
-
-func fieldRules(msg protoreflect.MessageDescriptor, field protoreflect.Name) *validate.FieldRules {
-	fd := msg.Fields().ByName(field)
-	if fd == nil {
-		return nil
-	}
-	rules, _ := proto.GetExtension(fd.Options(), validate.E_Field).(*validate.FieldRules)
-	return rules
-}
-
-func stringRules(msg protoreflect.MessageDescriptor, field protoreflect.Name) *validate.StringRules {
-	return fieldRules(msg, field).GetString()
-}
+var labelKey = regexp.MustCompile(`^[a-z0-9.-]+/[A-Za-z0-9_.$#-]{1,75}$`)
 
 // checkLabel checks one label of the file with the rules of the API for the
 // label that the daemon sends.
-func (r apiRules) checkLabel(name, value string) string {
+func checkLabel(name, value string) string {
 	key := managedLabelPrefix + name
-	if !r.labelKey.MatchString(key) || utf8.RuneCountInString(key) > r.labelKeyMax {
+	if !labelKey.MatchString(key) || utf8.RuneCountInString(key) > labelKeyMax {
 		return "has a label name that the API refuses. A name has at most 75 letters, digits and the characters _ . $ # -"
 	}
-	if utf8.RuneCountInString(value) > r.labelValueMax {
-		return fmt.Sprintf("has a value that is longer than %d characters", r.labelValueMax)
+	if utf8.RuneCountInString(value) > labelValueMax {
+		return fmt.Sprintf("has a value that is longer than %d characters", labelValueMax)
 	}
 	return ""
 }
@@ -91,9 +47,9 @@ func (r apiRules) checkLabel(name, value string) string {
 // slugs, so a domain needs three parts that are not empty. A slug can hold
 // "_" and has no length limit of a DNS label, so the check does not apply the
 // rules of a host name.
-func (r apiRules) checkTenant(s string) string {
+func checkTenant(s string) string {
 	parts := strings.Split(s, ".")
-	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > r.tenantMax || len(parts) < 3 {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > tenantMax || len(parts) < 3 {
 		return "is not a tenant domain, such as team.org.safedep.io"
 	}
 	for _, p := range parts {

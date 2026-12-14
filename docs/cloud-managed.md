@@ -4,6 +4,10 @@ Package `cloud/managed` decides how a machine links to SafeDep Cloud, and reads 
 managed file that IT installs, or the user cloud file. Every SafeDep tool calls it, so that all tools on
 one machine agree on the mode and on the config. The mode comes from files only.
 
+The package imports no package of the SafeDep API, also not through another package of dry. vet reads
+`cloud.yml` with it, and vet allows the API contract only in its enrichers and cloud plugins. A test
+fails when the package gets such an import.
+
 - `managed.Detect` returns the mode. It checks the owner of a managed source, and not its content.
 - `managed.Load` returns the mode and the content, and checks the content. A tool that reads a key of
   `cloud.yml` uses `Load`. See [Load the config](#load-the-config).
@@ -157,6 +161,9 @@ case managed.LoadedUnconfigured:
 | `unconfigured` | no managed source, and no user cloud file or no tenant in it | empty | nil |
 
 - In `invalid_config` mode every tool drops the cloud layer, and the user cloud file does not decide.
+- In `invalid_config` and `unconfigured` mode, `Load` sets `Document.Cloud.Enabled` to `false`. So
+  `CloudEnabled` and `ToolCloud` return `false`, and a tool that reads them and skips the mode does not
+  link to SafeDep Cloud.
 - `Load` and `Detect` agree on the mode of a valid file. Where the content of a managed source is not
   valid, `Detect` returns `managed` and `Load` returns `invalid_config`. On a user cloud file they
   always agree: see [Scopes](#scopes).
@@ -164,6 +171,9 @@ case managed.LoadedUnconfigured:
   source as YAML. Both forms decode into one tree, and one validator checks the tree. So the profile
   and the file follow the same rules. A key twice in one map is an error in each form. A tree of more
   than 10000 values is an error, also when a binary property list refers to one array many times.
+- In a binary property list, the strings and the data of the expanded tree can hold at most 1 MiB. The
+  check counts a string once for each key and each reference to it, also when two objects share their
+  bytes in the file. A small profile can otherwise make the library use gigabytes of memory.
 - A managed source and the user cloud file must be a regular file of at most 1 MiB. `Load` does not
   wait on a FIFO.
 - `Snapshot.Issues` holds the problems that do not stop the config, with the issue codes of
@@ -173,7 +183,8 @@ case managed.LoadedUnconfigured:
   | --- | --- |
   | `CONFIG_CONFLICT` | a second managed source is present. The first one applies. On macOS the profile wins over the file |
   | `SHADOWED_USER_CLOUD_FILE` | a user cloud file is present on a managed endpoint. No tool reads it there |
-  | `UNSUPPORTED_VALUE` | an enumerated key has a value that this version does not know, and the entry that holds it does nothing. In the user cloud file, also a key with a value that is not valid, which the reader drops |
+  | `UNSUPPORTED_VALUE` | a key has a valid value that this version does not know: a value of an enumerated key, and the entry that holds it does nothing, or a lock effect, and the lock holds its whole path |
+  | `IGNORED_KEY` | the user cloud file sets a key that only the shared managed file may set, or a key with a value that is not valid. The tools ignore the key. A `cloud.tenant` that is not a tenant domain stays, because it decides the mode as in `Detect` |
 
 - `Snapshot.UnknownKeys` holds the dotted path of each key that version 1 does not know. Check-in
   carries them. `Load` writes a warning to the log for each unknown key and each issue, once for each
@@ -268,9 +279,13 @@ lock:
 - A label name and a label value follow the rules of the API for the label `managed/<name>`, which the
   daemon sends: the name has at most 75 letters, digits and the characters `_ . $ # -`, and the value
   has at most 256 characters. The file holds at most 30 labels: the check-in takes 32, and every tool
-  adds `reported/os` and `reported/arch`. The reader takes the rules from the `buf.validate` options of
-  the API messages, so the file and the API cannot disagree.
-- A number or a boolean is text where the key takes text, so `tier: 1` needs no quotes.
+  adds `reported/os` and `reported/arch`. The reader has a copy of these rules, because the package
+  imports no package of the API. A test compares the copy with the `buf.validate` options of the API
+  messages, so the file and the API cannot disagree.
+- A number, a boolean or a YAML date is text where the key takes text, so `tier: 1` and
+  `expiry: 2026-01-01` need no quotes. The text is the value as the file writes it. A YAML value with the
+  tag `!!binary` is the text of its decoded bytes, as for the JSON Schema. Bytes that are not UTF-8 are
+  no text. A date is not text where the key takes a string, such as `distribution.suite`.
 - An absolute path is a Linux or macOS path, or a Windows path with a drive letter. The deploy kit
   writes a file for another OS, so the check does not depend on the OS that runs it.
 - A use case id matches `^[a-z][a-z0-9_]{1,40}$`, and a tool name matches `^[a-z][a-z0-9-]{1,30}$`. A
@@ -286,7 +301,7 @@ IT keeps the file in MDM for years, so a newer file must work with an older tool
 | a key that version 1 does not know | a warning, and the dotted path in `UnknownKeys` |
 | a key that is not a plain name | a warning, and `?` in its place in `UnknownKeys` |
 | a value of `tools.<tool>.setup`, `integrity.response` or `distribution.channel` that this version does not know | `UNSUPPORTED_VALUE`. The value stays in the document, and the entry does nothing |
-| a value of `lock[].effect` that this version does not know | `UNSUPPORTED_VALUE`. The entry stays as a lock on its whole path |
+| a value of `lock[].effect` that this version does not know, or an effect on a path other than `core.package_rules` | `UNSUPPORTED_VALUE`. The entry stays as a lock on its whole path |
 | a value that is not valid | `invalid_config` |
 | a YAML alias, a key twice, or a second YAML document | `invalid_config` |
 
@@ -302,15 +317,17 @@ file they are unknown keys, so a later version can add them there.
 `cloud.ReadUserCloudFile`, which `Detect` uses, decides on the user cloud file. A tool can read the
 file with either function, and two tools on one machine must agree on user mode:
 
+- `Detect` and `Load` read the user cloud file with the reader of `cloud.ReadUserCloudFile`.
 - `Load` gives `invalid_config` exactly when `cloud.ReadUserCloudFile` returns an error: the file
   cannot be read, it is not a regular file, it is larger than 1 MiB, it does not parse, or it has an
   unknown `cloud.key_storage`. `Snapshot.Err` wraps that error and `cloud.ErrInvalidUserCloudFile`.
 - The tenant, the key storage, the endpoint id and so the mode come from `cloud.ReadUserCloudFile`,
   as in `Detect`. A blank tenant is no tenant.
 - The reader of version 1 adds only the other keys, the issues and the unknown keys. A fault of a key
-  is an issue, and the reader drops the key: a key that only IT may set, a `version` other than 1, or a
-  value of the wrong type. A `cloud.endpoint_id` that is not valid is an issue too, and
-  `Document.Cloud.EndpointID` is then empty, as `cloud.ReadUserEndpointID` refuses it.
+  is the issue `IGNORED_KEY`, and the reader drops the key: a key that only IT may set, a `version`
+  other than 1, or a value of the wrong type. A `cloud.endpoint_id` that is not valid is one
+  `IGNORED_KEY` issue too, and `Document.Cloud.EndpointID` is then empty, as `cloud.ReadUserEndpointID`
+  refuses it.
 - When the reader of version 1 cannot read the file at all, for example a YAML form that it reads in
   another way, that is one issue. It never changes the mode or the tenant.
 
@@ -333,11 +350,13 @@ the key.
 - `path` is a contract path, such as `package_admission.cooldown.min_age`. dry holds no list of the
   fields of the contract. A tool that cannot apply a lock drops the value from the cloud at that path.
 - `effect` is allowed only on `core.package_rules`. With `TRUST` the tool drops the trust entries from
-  the cloud and keeps the block entries. `TRUST` is the only effect.
+  the cloud and keeps the block entries. `TRUST` is the only effect. `Marshal` refuses an effect on
+  another path.
 - An empty `effect` is no effect.
-- A lock entry with a key or an effect that this version does not know is still a lock on its whole
-  path. The reader reports the key or the effect and keeps the lock, so a newer file never loosens a
-  lock.
+- A lock entry with a key or an effect that this version does not know, or with an effect on another
+  path, is still a lock on its whole path. The reader reports the key or the effect and keeps the lock,
+  so a newer file never loosens a lock. Such an entry never makes `invalid_config`, because that drops
+  every lock of the file.
 - `Load` reads the locks and returns them in `Document.Lock`. A tool applies them through its binding
   table.
 

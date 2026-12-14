@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"howett.net/plist"
 
 	"github.com/safedep/dry/cloud"
+	"github.com/safedep/dry/cloud/internal/smallfile"
 	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/systemtrust"
 	"github.com/safedep/dry/toolcontract"
@@ -156,7 +159,6 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "a min CLI version that is not semver", content: "version: 1\nmin_cli_version: v1.8\n" + head[11:], wantLine: 2, wantKey: "min_cli_version", reason: "semantic version"},
 		{name: "a lock path that is not a contract path", content: head + "lock:\n  - path: " + secret + "\n", wantLine: 5, wantKey: "lock[0].path", reason: "path of the policy contract"},
 		{name: "a lock with no path", content: head + "lock:\n  - effect: TRUST\n", wantLine: 5, wantKey: "lock[0].path", reason: "is missing"},
-		{name: "a lock effect on another path", content: head + "lock:\n  - {path: package_admission.cooldown.min_age, effect: TRUST}\n", wantLine: 5, wantKey: "lock[0].effect", reason: "only on core.package_rules"},
 		{name: "a key twice", content: head + "  tenant: platform-eng.acme.safedep.io\n", wantLine: 4, wantKey: "cloud.tenant", reason: "appears twice"},
 		{name: "a YAML alias", content: head + "endpoint: &tag {asset_tag: x}\nsupport: *tag\n", wantLine: 5, wantKey: "support", reason: "alias"},
 		{name: "a map where a list goes", content: head + "lock: {path: core.package_rules}\n", wantLine: 4, wantKey: "lock", reason: "list of locks"},
@@ -173,7 +175,7 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 
 			assert.Equal(t, LoadedInvalidConfig, snap.Mode)
 			assert.Equal(t, path, snap.Source)
-			assert.Equal(t, Document{}, snap.Document)
+			assert.Equal(t, Document{Cloud: Cloud{Enabled: ptr(false)}}, snap.Document, "the document says that the cloud link is off")
 			require.ErrorIs(t, snap.Err, ErrInvalidConfig)
 			assert.NotErrorIs(t, snap.Err, cloud.ErrInvalidUserCloudFile)
 			var ce *ConfigError
@@ -228,6 +230,67 @@ func TestLoadAcceptsEachFormOfATenantDomain(t *testing.T) {
 	}
 }
 
+// A person writes a date or a value with a YAML tag where a key takes text,
+// and an editor that checks the file with the JSON Schema accepts it. A tool
+// that refuses the file drops the cloud layer on the whole fleet. So the
+// reader takes such a value as text where the schema does, and refuses it
+// where the schema refuses it.
+func TestLoadReadsADateOrABinaryValueAsTextWhereTheSchemaDoes(t *testing.T) {
+	const tenant = "platform-eng.acme.safedep.io"
+	head := "version: 1\ncloud:\n  tenant: " + tenant + "\n"
+	tests := []struct {
+		name    string
+		content string
+		want    Document // the zero Document when the schema and Load refuse the file
+	}{
+		{
+			name: "a date as a label", content: head + "labels: {expiry: 2026-01-01}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Labels: map[string]string{"expiry": "2026-01-01"}},
+		},
+		{
+			name: "a tagged date as a label", content: head + "labels: {expiry: !!timestamp 2026-1-1}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Labels: map[string]string{"expiry": "2026-1-1"}},
+		},
+		{
+			name: "a time as an asset tag", content: head + "endpoint: {asset_tag: 2001-12-14t21:59:43.10-05:00}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Endpoint: Endpoint{AssetTag: "2001-12-14t21:59:43.10-05:00"}},
+		},
+		{
+			name: "a binary value as a contact", content: head + "support: {contact: !!binary aGVscGRlc2s=}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Support: Support{Contact: "helpdesk"}},
+		},
+		{
+			name: "a binary value as a tenant", content: "version: 1\ncloud: {tenant: !!binary YS5iLmM=}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: "a.b.c"}},
+		},
+		{name: "a date where a key takes a string", content: head + "distribution: {suite: 2026-01-01}\n"},
+		{name: "a tagged date that is not a date", content: head + "labels: {expiry: !!timestamp soon}\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			schemaErr := validateSchema([]byte(tc.content))
+			snap, _ := loadShared(t, "cloud.yml", tc.content)
+
+			if tc.want.Version == 0 {
+				assert.Error(t, schemaErr)
+				assert.ErrorIs(t, snap.Err, ErrInvalidConfig)
+				return
+			}
+			require.NoError(t, schemaErr)
+			require.NoError(t, snap.Err)
+			assert.Equal(t, tc.want, snap.Document)
+		})
+	}
+
+	// The YAML library writes a string that is not UTF-8 as a binary value.
+	// It is no text, so Marshal refuses it before a tool reads it.
+	_, err := Marshal(Document{Cloud: Cloud{Tenant: "platform-eng.acme.safedep.io"}, Labels: map[string]string{"ring": "\xff"}})
+	var ce *ConfigError
+	require.ErrorAs(t, err, &ce)
+	assert.Equal(t, "labels.ring", ce.Key)
+	assert.Equal(t, "is not a text value", ce.Reason)
+}
+
 func manyLabels(n int) string {
 	var b strings.Builder
 	for i := range n {
@@ -274,6 +337,8 @@ lock:
   - { path: core.package_rules, effect: TRUST, future: true }
   - { path: core.package_rules, future: true, effect: TRUST }
   - { path: core.package_rules, effect: TRUST }
+  - { path: core.other_rules, effect: TRUST }
+  - { path: core.other_rules, effect: BLOCK }
 `
 	snap, _ := loadShared(t, "cloud.yml", content)
 
@@ -286,7 +351,7 @@ lock:
 		require.Equal(t, toolcontract.IssueUnsupportedValue, is.Code)
 		unsupported = append(unsupported, strings.Fields(is.Detail)[0])
 	}
-	assert.Equal(t, []string{"tools.pmg.setup", "distribution.channel", "integrity.response", "lock[1].effect"}, unsupported)
+	assert.Equal(t, []string{"tools.pmg.setup", "distribution.channel", "integrity.response", "lock[1].effect", "lock[6].effect", "lock[7].effect"}, unsupported)
 
 	doc := snap.Document
 	assert.Equal(t, "image", doc.ToolSetup("pmg"), "the caller sees the value and reports the tool as unsupported")
@@ -295,8 +360,9 @@ lock:
 	assert.Equal(t, []Lock{
 		{Path: "package_admission.cooldown.min_age"}, {Path: "core.package_rules"}, {Path: "package_admission.cooldown.min_age"},
 		{Path: "core.package_rules"}, {Path: "core.package_rules"}, {Path: "core.package_rules", Effect: LockEffectTrust},
+		{Path: "core.other_rules"}, {Path: "core.other_rules"},
 	}, doc.Lock,
-		"a lock entry with an unknown key, an unknown effect or an empty effect still locks its whole path")
+		"a lock entry with an unknown key, an unknown effect, an effect on another path or an empty effect still locks its whole path")
 }
 
 // The macOS profile and the YAML file carry one document. An MDM that sends
@@ -393,6 +459,8 @@ func TestLoadRefusesAProfileWithAKeyTwiceOrATreeThatExpands(t *testing.T) {
 			reason:  "too many values",
 		},
 		{name: "a binary array that holds itself", data: binaryPlist([][]byte{{0xD1, 1, 2}, str("x"), {0xA1, 2}}), reason: "nested too deep"},
+		{name: "binary string objects that overlap", data: overlappingStrings(false), wantKey: "x", reason: "too many values"},
+		{name: "binary keys that overlap", data: overlappingStrings(true), wantKey: "x", reason: "too many values"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,6 +492,64 @@ func plistBomb() []byte {
 		objects = append(objects, []byte{0xA4, i, i, i, i})
 	}
 	return binaryPlist(objects)
+}
+
+// overlappingStrings is a binary property list of about 25 kB. Its 4000
+// string objects of 200 UTF-16 letters each start at one offset, so the
+// library decodes 1.6 MB of text. With keys true, each string is the key of
+// a dictionary, else a value of an array. The tree holds fewer values than
+// maxNodes.
+func overlappingStrings(keys bool) []byte {
+	const count, letters = 4000, 200
+	u16 := func(v int) []byte { return []byte{byte(v >> 8), byte(v)} }
+	str := append([]byte{0x6F, 0x10, letters}, bytes.Repeat([]byte{0, 'a'}, letters)...)
+	// Objects: 0 the top dictionary, 1 "version", 2 the integer 1, 3 "x",
+	// 4 the array, then count objects that the array holds, then the
+	// strings when they are keys.
+	top := append([]byte{0xD2}, slices.Concat(u16(1), u16(3), u16(2), u16(4))...)
+	objects := [][]byte{top, plistString("version"), {0x10, 0x01}, plistString("x")}
+	array := append([]byte{0xAF, 0x11}, u16(count)...)
+	for i := range count {
+		array = append(array, u16(5+i)...)
+	}
+	objects = append(objects, array)
+	at := []int{0, 1, 2, 3, 4}
+	for i := range count {
+		if keys {
+			objects = append(objects, append([]byte{0xD1}, slices.Concat(u16(5+count+i), u16(2))...))
+			at = append(at, len(objects)-1)
+		} else {
+			at = append(at, len(objects))
+		}
+	}
+	objects = append(objects, str)
+	if keys {
+		for range count {
+			at = append(at, len(objects)-1)
+		}
+	}
+	return wideBinaryPlist(objects, at)
+}
+
+// wideBinaryPlist writes a binary property list with two-byte offsets and
+// references. Object i starts at the bytes of objects[at[i]], so two objects
+// can share their bytes. Object 0 is the top object.
+func wideBinaryPlist(objects [][]byte, at []int) []byte {
+	out := []byte("bplist00")
+	var starts []int
+	for _, o := range objects {
+		starts = append(starts, len(out))
+		out = append(out, o...)
+	}
+	table := len(out)
+	for _, i := range at {
+		out = binary.BigEndian.AppendUint16(out, uint16(starts[i]))
+	}
+	trailer := make([]byte, 32)
+	trailer[6], trailer[7] = 2, 2
+	binary.BigEndian.PutUint64(trailer[8:], uint64(len(at)))
+	binary.BigEndian.PutUint64(trailer[24:], uint64(table))
+	return append(out, trailer...)
 }
 
 func plistString(s string) []byte { return append([]byte{0x50 | byte(len(s))}, s...) }
@@ -517,7 +643,12 @@ func TestLoadModes(t *testing.T) {
 		{
 			name: "a user cloud file of a higher major is user mode with an issue", userFile: "version: 2\ncloud:\n  tenant: platform-eng.acme.safedep.io\n",
 			wantMode: LoadedUser, wantSource: "user", wantTenant: "platform-eng.acme.safedep.io",
-			wantIssues: []toolcontract.IssueCode{toolcontract.IssueUnsupportedValue},
+			wantIssues: []toolcontract.IssueCode{issueIgnoredKey},
+		},
+		{
+			name: "a user cloud file with an endpoint id that is not valid has one issue", userFile: "cloud:\n  tenant: platform-eng.acme.safedep.io\n  endpoint_id: 'bad id!'\n",
+			wantMode: LoadedUser, wantSource: "user", wantTenant: "platform-eng.acme.safedep.io",
+			wantIssues: []toolcontract.IssueCode{issueIgnoredKey},
 		},
 	}
 	for _, tc := range tests {
@@ -541,6 +672,8 @@ func TestLoadModes(t *testing.T) {
 			assert.Equal(t, tc.wantMode, snap.Mode)
 			assert.Equal(t, paths[tc.wantSource], snap.Source)
 			assert.Equal(t, tc.wantTenant, snap.Document.Cloud.Tenant)
+			linked := tc.wantMode == LoadedManaged || tc.wantMode == LoadedUser
+			assert.Equal(t, linked, snap.Document.ToolCloud("pmg"), "a tool that skips the mode reads the cloud link from the document")
 			var codes []toolcontract.IssueCode
 			for _, is := range snap.Issues {
 				codes = append(codes, is.Code)
@@ -584,7 +717,7 @@ func TestLoadRefusesASourceThatIsNotARegularFileOrIsTooLarge(t *testing.T) {
 	assert.Equal(t, LoadedInvalidConfig, snap.Mode)
 	assert.ErrorIs(t, snap.Err, ErrInvalidConfig)
 
-	big := "version: 1\ncloud:\n  tenant: platform-eng.acme.safedep.io\n#" + strings.Repeat("x", maxFileSize) + "\n"
+	big := "version: 1\ncloud:\n  tenant: platform-eng.acme.safedep.io\n#" + strings.Repeat("x", smallfile.MaxSize) + "\n"
 	snap, _ = loadShared(t, "cloud.yml", big)
 	assert.Equal(t, LoadedInvalidConfig, snap.Mode)
 	assert.ErrorContains(t, snap.Err, "larger than")
@@ -626,6 +759,8 @@ func TestLoadDropsTheKeysOfITFromTheUserCloudFile(t *testing.T) {
 
 			require.NoError(t, snap.Err)
 			require.Len(t, snap.Issues, 1)
+			assert.Equal(t, toolcontract.IssueCode("IGNORED_KEY"), snap.Issues[0].Code,
+				"UNSUPPORTED_VALUE is a valid value that this version does not know, and this key is not valid here")
 			assert.True(t, strings.HasPrefix(snap.Issues[0].Detail, tc.key+" is a key of the shared managed file only"), snap.Issues[0].Detail)
 			doc := snap.Document
 			assert.Empty(t, doc.Labels)

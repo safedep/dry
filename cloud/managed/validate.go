@@ -18,14 +18,6 @@ const (
 	scopeUser
 )
 
-// issueIgnoredKey: the user cloud file sets a key that only the shared
-// managed file may set, or a key with a value that is not valid, such as a
-// wrong type or a malformed tenant. The tools ignore the key, except
-// cloud.tenant, which decides the mode as cloud.ReadUserCloudFile reads it.
-// The code belongs in the registry of toolcontract, so that every sender
-// spells it the same way. Its value must not change.
-const issueIgnoredKey toolcontract.IssueCode = "IGNORED_KEY"
-
 // managedOnly are the keys that only the shared managed file may set. Labels
 // select policy overrides, and only IT may move an endpoint into one.
 var managedOnly = map[string]bool{
@@ -105,7 +97,7 @@ func (c *checker) soften(err error) error {
 	if err == nil || c.scope != scopeUser || c.strict || !errors.As(err, &f) {
 		return err
 	}
-	c.issue(issueIgnoredKey, f.key+" "+f.reason+". The tools ignore the key")
+	c.issue(toolcontract.IssueIgnoredKey, f.key+" "+f.reason+". The tools ignore the key")
 	return nil
 }
 
@@ -229,7 +221,7 @@ func (c *checker) userTenant(v *node, path string) error {
 	s = strings.TrimSpace(s)
 	if s != "" {
 		if r := checkTenant(s); r != "" {
-			c.issue(issueIgnoredKey, path+" "+r)
+			c.issue(toolcontract.IssueIgnoredKey, path+" "+r)
 		}
 	}
 	c.doc.Cloud.Tenant = s

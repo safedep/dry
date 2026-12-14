@@ -214,7 +214,7 @@ func loadUser() Snapshot {
 	case err != nil:
 		detail := "the reader of version 1 cannot read the file, so only the tenant, the key storage and the endpoint id apply: " + err.Error()
 		warnOnce(path, detail)
-		s.Issues = []toolcontract.Issue{{Code: issueIgnoredKey, Detail: detail}}
+		s.Issues = []toolcontract.Issue{{Code: toolcontract.IssueIgnoredKey, Detail: detail}}
 		s.Document.Version = 1
 	default:
 		s.Document, s.Issues, s.UnknownKeys = c.doc, c.issues, c.unknown
@@ -225,7 +225,7 @@ func loadUser() Snapshot {
 		if endpointidentity.ValidateEndpointID(f.EndpointID) == nil {
 			s.Document.Cloud.EndpointID = f.EndpointID
 		} else {
-			s.Issues = append(s.Issues, toolcontract.Issue{Code: issueIgnoredKey,
+			s.Issues = append(s.Issues, toolcontract.Issue{Code: toolcontract.IssueIgnoredKey,
 				Detail: "cloud.endpoint_id is not a valid endpoint id. The tools ignore the key"})
 		}
 	}

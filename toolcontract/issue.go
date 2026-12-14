@@ -31,8 +31,15 @@ const (
 	IssueLockWithoutValue IssueCode = "LOCK_WITHOUT_VALUE"
 
 	// IssueUnsupportedValue: a config value is valid, but this version does
-	// not know it. The entry that holds the value does nothing.
+	// not know it, such as a lock effect on a path that it does not support.
+	// The entry that holds the value does nothing.
 	IssueUnsupportedValue IssueCode = "UNSUPPORTED_VALUE"
+
+	// IssueIgnoredKey: the user cloud file sets a key that only the shared
+	// managed file may set, or a key with a value that is not valid, such as
+	// a wrong type or a malformed tenant. The tools ignore the key, except
+	// cloud.tenant, which decides the mode as cloud.ReadUserCloudFile reads it.
+	IssueIgnoredKey IssueCode = "IGNORED_KEY"
 )
 
 // IssueCodes returns the codes of the registry, in a fixed order.
@@ -44,6 +51,7 @@ func IssueCodes() []IssueCode {
 		IssueUserCredentialIgnored,
 		IssueLockWithoutValue,
 		IssueUnsupportedValue,
+		IssueIgnoredKey,
 	}
 }
 

@@ -643,12 +643,12 @@ func TestLoadModes(t *testing.T) {
 		{
 			name: "a user cloud file of a higher major is user mode with an issue", userFile: "version: 2\ncloud:\n  tenant: platform-eng.acme.safedep.io\n",
 			wantMode: LoadedUser, wantSource: "user", wantTenant: "platform-eng.acme.safedep.io",
-			wantIssues: []toolcontract.IssueCode{issueIgnoredKey},
+			wantIssues: []toolcontract.IssueCode{toolcontract.IssueIgnoredKey},
 		},
 		{
 			name: "a user cloud file with an endpoint id that is not valid has one issue", userFile: "cloud:\n  tenant: platform-eng.acme.safedep.io\n  endpoint_id: 'bad id!'\n",
 			wantMode: LoadedUser, wantSource: "user", wantTenant: "platform-eng.acme.safedep.io",
-			wantIssues: []toolcontract.IssueCode{issueIgnoredKey},
+			wantIssues: []toolcontract.IssueCode{toolcontract.IssueIgnoredKey},
 		},
 	}
 	for _, tc := range tests {

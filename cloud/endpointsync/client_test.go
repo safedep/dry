@@ -114,6 +114,7 @@ func TestEventEmitterClientEmitPersistsToWAL(t *testing.T) {
 
 	event, err := emitter.NewEvent()
 	require.NoError(t, err)
+	event.InvocationId = "inv-1"
 	event.PmgEvent = &controltowerv1.PmgEvent{
 		EventType: controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 		SessionSummary: &controltowerv1.PmgSessionSummary{
@@ -154,6 +155,7 @@ func TestEmitAndSync(t *testing.T) {
 		client := newTestClient(t, &mockTransport{})
 
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType: controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{
@@ -220,6 +222,7 @@ func TestEmitAndSync(t *testing.T) {
 		client := newTestClient(t, transport)
 
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType: controltowerv1.PmgEventType_PMG_EVENT_TYPE_ERROR,
 			Error:     &controltowerv1.PmgError{ErrorType: "test"},
@@ -256,6 +259,7 @@ func TestSyncFailedEvents(t *testing.T) {
 		client := newTestClient(t, transport)
 
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
@@ -296,6 +300,7 @@ func TestSyncFailedEvents(t *testing.T) {
 		client := newTestClient(t, transport)
 
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
@@ -340,6 +345,7 @@ func TestSyncFailedEvents(t *testing.T) {
 		client := newTestClient(t, transport)
 
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
@@ -381,6 +387,7 @@ func TestSyncFailedEvents(t *testing.T) {
 
 		for i := 0; i < 2; i++ {
 			event, _ := client.NewEvent()
+			event.InvocationId = "inv-1"
 			event.PmgEvent = &controltowerv1.PmgEvent{
 				EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 				SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: uint32(i)},
@@ -422,6 +429,7 @@ func TestSyncCorruptedEvents(t *testing.T) {
 
 		// Insert a valid event via Emit.
 		good, _ := client.NewEvent()
+		good.InvocationId = "inv-1"
 		good.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 5},
@@ -517,6 +525,7 @@ func TestEmitWALFull(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		event, _ := client.NewEvent()
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{},
@@ -525,6 +534,7 @@ func TestEmitWALFull(t *testing.T) {
 	}
 
 	event, _ := client.NewEvent()
+	event.InvocationId = "inv-1"
 	event.PmgEvent = &controltowerv1.PmgEvent{
 		EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 		SessionSummary: &controltowerv1.PmgSessionSummary{},
@@ -544,6 +554,7 @@ func TestEventEmitterClientEmitWALFull(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		event, err := client.NewEvent()
 		require.NoError(t, err)
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{},
@@ -553,6 +564,7 @@ func TestEventEmitterClientEmitWALFull(t *testing.T) {
 
 	event, err := client.NewEvent()
 	require.NoError(t, err)
+	event.InvocationId = "inv-1"
 	event.PmgEvent = &controltowerv1.PmgEvent{
 		EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 		SessionSummary: &controltowerv1.PmgSessionSummary{},

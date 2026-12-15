@@ -3,11 +3,13 @@ package endpointsync
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
 	packagev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/package/v1"
 	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
+	"buf.build/go/protovalidate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -128,7 +130,7 @@ func TestIntegration_PMGWorkflow(t *testing.T) {
 					Ecosystem: packagev1.Ecosystem_ECOSYSTEM_NPM,
 					Name:      "evil-package",
 				},
-				Version: "1.0.0",
+				Version: strings.Repeat("1", 101),
 			},
 			Action:     controltowerv1.PmgPackageAction_PMG_PACKAGE_ACTION_BLOCKED,
 			AnalysisId: "analysis-abc-123",
@@ -136,6 +138,11 @@ func TestIntegration_PMGWorkflow(t *testing.T) {
 			IsVerified: true,
 		},
 	}
+	// A bad package version must leave the summary queued and allow the
+	// caller to correct the decision and emit it with the same event ID.
+	var validationErr *protovalidate.ValidationError
+	require.ErrorAs(t, client.Emit(ctx, event2), &validationErr)
+	event2.GetPmgEvent().GetPackageDecision().GetPackageVersion().SetVersion("1.0.0")
 	require.NoError(t, client.Emit(ctx, event2))
 
 	// Sync
@@ -147,7 +154,9 @@ func TestIntegration_PMGWorkflow(t *testing.T) {
 	require.Len(t, batches, 1)
 	batch := batches[0]
 	assert.Equal(t, "dev-machine-1", batch.GetEndpoint().GetIdentifier())
-	assert.Len(t, batch.GetEvents(), 2)
+	require.Len(t, batch.GetEvents(), 2)
+	assert.Equal(t, event1.GetEventId(), batch.GetEvents()[0].GetEventId())
+	assert.Equal(t, "1.0.0", batch.GetEvents()[1].GetPmgEvent().GetPackageDecision().GetPackageVersion().GetVersion())
 
 	// Verify events have correct tool metadata
 	for _, e := range batch.GetEvents() {
@@ -188,14 +197,12 @@ func TestIntegration_EmitFailsWhenWALFull(t *testing.T) {
 
 	// Fill the WAL to capacity
 	for i := 0; i < maxPending; i++ {
-		event, _ := client.NewEvent()
-		event.InvocationId = "inv-wal-full"
+		event := hostObsEvent(t, client, "example.com", "GET")
 		require.NoError(t, client.Emit(ctx, event), "emit %d should succeed", i)
 	}
 
 	// Next emit should fail with ErrWALFull
-	event, _ := client.NewEvent()
-	event.InvocationId = "inv-wal-full"
+	event := hostObsEvent(t, client, "example.com", "GET")
 	err = client.Emit(ctx, event)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrWALFull)
@@ -206,7 +213,6 @@ func TestIntegration_EmitFailsWhenWALFull(t *testing.T) {
 	assert.Equal(t, maxPending, synced)
 
 	// Emit should succeed again after sync
-	event, _ = client.NewEvent()
-	event.InvocationId = "inv-wal-full"
+	event = hostObsEvent(t, client, "example.com", "GET")
 	require.NoError(t, client.Emit(ctx, event))
 }

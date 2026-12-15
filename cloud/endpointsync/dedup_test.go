@@ -44,6 +44,7 @@ func hostObsEvent(t *testing.T, client eventFactory, hostname string, method str
 	t.Helper()
 	event, err := client.NewEvent()
 	require.NoError(t, err)
+	event.InvocationId = "inv-1"
 	event.PmgEvent = &controltowerv1.PmgEvent{
 		EventType: controltowerv1.PmgEventType_PMG_EVENT_TYPE_HOST_OBSERVATION,
 		HostObservation: &controltowerv1.PmgHostObservation{
@@ -135,6 +136,23 @@ func TestDedupRuleValidation(t *testing.T) {
 			WithDedupRules(hostObservationRule(15*time.Minute)))
 		require.NoError(t, client.Close())
 	})
+}
+
+func TestInvalidEventDoesNotOpenDedupWindow(t *testing.T) {
+	client := newDedupEmitter(t, filepath.Join(t.TempDir(), "test.db"),
+		WithDedupRules(hostObservationRule(15*time.Minute)))
+	defer func() { _ = client.Close() }()
+
+	invalid := hostObsEvent(t, client, "example.com", "GET")
+	invalid.SetInvocationId("")
+	require.Error(t, client.Emit(t.Context(), invalid))
+	require.Empty(t, pendingToolEvents(t, client.eventWriter))
+
+	valid := hostObsEvent(t, client, "example.com", "GET")
+	require.NoError(t, client.Emit(t.Context(), valid))
+	pending := pendingToolEvents(t, client.eventWriter)
+	require.Len(t, pending, 1)
+	assert.Equal(t, valid.GetEventId(), pending[0].GetEventId())
 }
 
 func TestDedupFirstEventDelivers(t *testing.T) {
@@ -392,6 +410,7 @@ func TestDedupUnmatchedEventPassesThrough(t *testing.T) {
 	for range 3 {
 		event, err := client.NewEvent()
 		require.NoError(t, err)
+		event.InvocationId = "inv-1"
 		event.PmgEvent = &controltowerv1.PmgEvent{
 			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
 			SessionSummary: &controltowerv1.PmgSessionSummary{},

@@ -3,13 +3,13 @@ package managed
 import (
 	"errors"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/mod/semver"
 
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/duration"
 	"github.com/safedep/dry/toolcontract"
 )
 
@@ -246,35 +246,16 @@ func boolOr(b *bool, def bool) bool {
 // maxStaleAfter is the upper end of the range of cloud.stale_after.
 const maxStaleAfter = 90 * 24 * time.Hour
 
-var errStaleAfterForm = errors.New("must be a count and a unit, h or d, such as 7d")
-
-// parseStaleAfter reads a count and a unit: h for hours, d for days, as in
-// 7d or 36h. The range is 1 hour to 90 days.
+// parseStaleAfter reads cloud.stale_after with duration.Parse, as in 7d, 36h
+// or 1d12h, and checks the range from 1 hour to 90 days. The errors never
+// quote the value, because a person can paste an API key into the file.
 func parseStaleAfter(s string) (time.Duration, error) {
-	if len(s) < 2 {
-		return 0, errStaleAfterForm
-	}
-	unit := time.Hour
-	switch s[len(s)-1] {
-	case 'h':
-	case 'd':
-		unit = 24 * time.Hour
-	default:
-		return 0, errStaleAfterForm
-	}
-	digits := s[:len(s)-1]
-	if digits[0] < '1' || digits[0] > '9' {
-		return 0, errStaleAfterForm
-	}
-	n, err := strconv.ParseUint(digits, 10, 32)
+	d, err := duration.Parse(s)
 	if err != nil {
-		return 0, errStaleAfterForm
+		return 0, errors.New("must be a duration, such as 7d, 36h or 1d12h")
 	}
-	// The count is checked before the multiplication, so a large count
-	// cannot overflow into a duration that passes the range. A count of at
-	// least 1 is at least 1 hour.
-	if n > uint64(maxStaleAfter/unit) {
+	if d < time.Hour || d > maxStaleAfter {
 		return 0, errors.New("must be from 1h to 90d")
 	}
-	return time.Duration(n) * unit, nil
+	return d, nil
 }

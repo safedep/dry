@@ -138,10 +138,11 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "an endpoint URL with http", content: head + "  endpoint_url: http://api.safedep.io\n", wantLine: 4, wantKey: "cloud.endpoint_url", reason: "scheme https"},
 		{name: "an endpoint URL with a password", content: head + "  endpoint_url: https://me:pw@api.safedep.io\n", wantLine: 4, wantKey: "cloud.endpoint_url", reason: "user or a password"},
 		{name: "a relative API key file", content: head + "  api_key_file: cloud/api-key\n", wantLine: 4, wantKey: "cloud.api_key_file", reason: "absolute path"},
-		{name: "a stale time under 1 hour", content: head + "  stale_after: 0h\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "count and a unit"},
+		{name: "a stale time that is not a duration", content: head + "  stale_after: 7 days\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "must be a duration"},
+		{name: "a stale time of 0", content: head + "  stale_after: 0h\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
 		{name: "a stale time over 90 days", content: head + "  stale_after: 91d\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
-		{name: "a stale time whose count overflows a duration", content: head + "  stale_after: 213505d\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
-		{name: "a stale time in minutes", content: head + "  stale_after: 90m\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "count and a unit"},
+		{name: "a stale time whose count overflows a duration", content: head + "  stale_after: 213505d\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "must be a duration"},
+		{name: "a stale time under 1 hour", content: head + "  stale_after: 59m\n", wantLine: 4, wantKey: "cloud.stale_after", reason: "from 1h to 90d"},
 		{name: "a cloud switch that is not a boolean", content: "version: 1\ncloud:\n  enabled: \"yes\"\n", wantLine: 3, wantKey: "cloud.enabled", reason: "true or false"},
 		{name: "a label value over 256 characters", content: head + "labels:\n  ring: " + strings.Repeat("a", 257) + "\n", wantLine: 5, wantKey: "labels.ring", reason: "longer than 256"},
 		{name: "a label name that the API refuses", content: head + "labels:\n  \"" + secret + "\": x\n", wantLine: 5, wantKey: "labels.?", reason: "label name"},
@@ -978,12 +979,13 @@ func TestAPIKeyFilePathDefaultsToTheMachineFolder(t *testing.T) {
 func TestParseStaleAfter(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"1h": time.Hour, "36h": 36 * time.Hour, "7d": 7 * 24 * time.Hour, "90d": 90 * 24 * time.Hour, "2160h": 90 * 24 * time.Hour,
+		"60m": time.Hour, "90m": 90 * time.Minute, "1d12h": 36 * time.Hour, "07d": 7 * 24 * time.Hour, "89d24h": 90 * 24 * time.Hour,
 	} {
 		got, err := parseStaleAfter(in)
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
-	for _, in := range []string{"", "d", "0h", "07d", "91d", "2161h", "1.5d", "-1d", "1w", "1 d", "99999999999d", "1h30m"} {
+	for _, in := range []string{"", "d", "0h", "59m", "-1h", "91d", "90d1s", "2161h", "1.5d", "-1d", "1w", "1 d", "99999999999d", "100000d2562047h"} {
 		_, err := parseStaleAfter(in)
 		assert.Error(t, err, in)
 	}

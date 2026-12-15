@@ -80,9 +80,9 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, allow_loosen: true}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nlock: [{path: core.package_rules, effect: BLOCK}]\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io}\nuse_cases: {Packages: {enabled: true}}\n",
-		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 91d}\n",
-		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 2161h}\n",
-		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 0h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 7 days}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1.5d}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: -1h}\n",
 		"version: 1\nmin_cli_version: 1.8.0-01\ncloud: {tenant: a.b.safedep.io}\n",
 		"version: 1\nmin_cli_version: 1.8.0-rc.01\ncloud: {tenant: a.b.safedep.io}\n",
 	} {
@@ -95,6 +95,8 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 2160h}\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1d}\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 90d}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1d12h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 90m}\n",
 		"version: 1\nmin_cli_version: 1.8.0-0\ncloud: {tenant: a.b.safedep.io}\n",
 		"version: 1\nmin_cli_version: 1.8.0-rc.10.0a\ncloud: {tenant: a.b.safedep.io}\n",
 	} {
@@ -103,6 +105,18 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		assert.NoError(t, err, doc)
 	}
 	assert.NoError(t, validateSchema([]byte("version: 1\ncloud: {enabled: false}\n")), "a file with the cloud link off needs no tenant")
+
+	// A pattern cannot compare a duration with a range, so only the reader
+	// refuses a stale time out of the range.
+	for _, doc := range []string{
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 91d}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 2161h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 59m}\n",
+	} {
+		assert.NoError(t, validateSchema([]byte(doc)), doc)
+		_, err := parse("cloud.yml", []byte(doc), scopeManaged, true)
+		assert.ErrorContains(t, err, "from 1h to 90d", doc)
+	}
 }
 
 // Each key of Document must be in the schema, and each key of the schema in

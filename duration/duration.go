@@ -23,14 +23,13 @@ const (
 var dayPattern = regexp.MustCompile(`^([0-9]+)d(.*)$`)
 
 // Parse reads a duration as time.ParseDuration does, and also accepts a
-// leading day unit: "30d", "1d12h". A day is 24 hours. White space at the
-// start and the end is ignored. The part after the days has no sign, so the
-// result of a duration with days is never less than its days.
+// leading day unit: "30d", "1d12h". A day is 24 hours. The part after the
+// days has a unit and no sign, so a duration with days is never less than its
+// days, and a JSON Schema pattern can match the same text.
 func Parse(s string) (time.Duration, error) {
-	text := strings.TrimSpace(s)
-	match := dayPattern.FindStringSubmatch(text)
+	match := dayPattern.FindStringSubmatch(s)
 	if match == nil {
-		d, err := time.ParseDuration(text)
+		d, err := time.ParseDuration(s)
 		if err != nil {
 			return 0, fmt.Errorf("invalid duration %q: use a number and a unit, e.g. 30d, 12h or 90m", s)
 		}
@@ -48,7 +47,7 @@ func Parse(s string) (time.Duration, error) {
 	rest, err := time.ParseDuration(match[2])
 	// The sum must stay inside time.Duration. A sum that overflows is
 	// negative, and a caller that checks a range can miss it.
-	if err != nil || strings.ContainsAny(match[2][:1], "+-") || rest > math.MaxInt64-total {
+	if err != nil || match[2] == "0" || strings.ContainsAny(match[2][:1], "+-") || rest > math.MaxInt64-total {
 		return 0, fmt.Errorf("invalid duration %q: use a number and a unit, e.g. 30d, 12h or 90m", s)
 	}
 	return total + rest, nil

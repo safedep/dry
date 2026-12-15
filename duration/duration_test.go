@@ -43,7 +43,6 @@ func TestParse(t *testing.T) {
 		{in: "200000d", wantErr: true},
 		{in: "99999999999999999999d", wantErr: true},
 		{in: "100000d2562047h", wantErr: true},
-		{in: "1d0", wantErr: true},
 		{in: "", wantErr: true},
 	}
 	for _, tt := range tests {

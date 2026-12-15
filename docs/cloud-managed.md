@@ -285,6 +285,9 @@ lock:
   no text. A date is not text where the key takes a string, such as `distribution.suite`.
 - An absolute path is a Linux or macOS path, or a Windows path with a drive letter. The deploy kit
   writes a file for another OS, so the check does not depend on the OS that runs it.
+- The use case ids that the tools know are constants of `toolcontract`: `packages`
+  (`UseCasePackages`), `inventory` (`UseCaseInventory`) and `mcp` (`UseCaseMCP`). The version output
+  of a tool and the SafeDep CLI use the same ids.
 - A use case id matches `^[a-z][a-z0-9_]{1,40}$`, and a tool name matches `^[a-z][a-z0-9-]{1,30}$`. A
   new id or tool validates with the shape of the others, so the major stays 1.
 

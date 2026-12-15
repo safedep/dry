@@ -22,9 +22,18 @@ type Version struct {
 	// ParseContract reads it. It is empty for a legacy binary.
 	Contract string `json:"contract,omitempty"`
 	// UseCases are the endpoint use cases that the tool serves, such as
-	// "packages".
+	// UseCasePackages.
 	UseCases []string `json:"use_cases"`
 }
+
+// The use case ids that the SafeDep tools know. One id names one use case in
+// the use_cases map of cloud.yml, in the use_cases of the version output and
+// in the SafeDep CLI, so a tool, the file and the CLI must spell it the same.
+const (
+	UseCasePackages  = "packages"
+	UseCaseInventory = "inventory"
+	UseCaseMCP       = "mcp"
+)
 
 // State is the state of a tool in a status report. It is an open set: a
 // reader takes a state that it does not know.

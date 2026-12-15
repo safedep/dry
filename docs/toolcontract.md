@@ -43,6 +43,10 @@ error. A well-formed contract of a major that the CLI does not support, such as 
 error: `ParseContract` returns it, and the caller checks `Contract.Supported`. `Supported` is true for
 the current major and the one before it.
 
+`use_cases` lists the use case ids that the tool serves. `toolcontract` names the ids that the SafeDep
+tools know: `packages` (`UseCasePackages`), `inventory` (`UseCaseInventory`) and `mcp` (`UseCaseMCP`).
+The same ids are the keys of `use_cases` in `cloud.yml` and the use cases of the SafeDep CLI.
+
 ## Report
 
 The setup commands and the status command print one report with the schema `safedep.tool.report/1`.

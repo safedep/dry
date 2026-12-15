@@ -72,7 +72,7 @@ func print(v any) {
 
 func version() {
 	v := toolcontract.Version{Tool: name, Version: "1.0.0", OS: runtime.GOOS, Arch: runtime.GOARCH,
-		Contract: "safedep.tool/1", UseCases: []string{"packages"}}
+		Contract: "safedep.tool/1", UseCases: []string{toolcontract.UseCasePackages}}
 	switch bug {
 	case "version-name":
 		v.Tool = "othertool"

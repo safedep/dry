@@ -10,6 +10,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/toolcontract"
 )
 
 // Document is version 1 of cloud.yml: the shared managed file that IT
@@ -150,7 +151,7 @@ const defaultStaleAfter = 7 * 24 * time.Hour
 // defaultUseCases are the use cases that run when the file does not name
 // them. A use case that a later version adds stays off until the file turns
 // it on.
-var defaultUseCases = map[string]bool{"packages": true, "inventory": true}
+var defaultUseCases = map[string]bool{toolcontract.UseCasePackages: true, toolcontract.UseCaseInventory: true}
 
 // apiKeyFileName is the API key file in the machine folder of SafeDep.
 var apiKeyFileName = filepath.Join("cloud", "api-key")

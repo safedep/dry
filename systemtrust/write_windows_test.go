@@ -186,32 +186,35 @@ func TestPrepareSystemDirMovesAsideEachFolderThatFailsTheCheck(t *testing.T) {
 }
 
 // The folder of another account can refuse every right to Administrators.
-// The setup cannot open it, so it must stop, change nothing, and name the
-// commands that take the folder back. A setup that went on would write into a
-// folder that another account controls.
-func TestPrepareSystemDirRefusesAFolderThatAdministratorsCannotOpen(t *testing.T) {
+// A standard user can create such a folder in %ProgramData% before the
+// setup. If the setup stopped there, that user would block it until an
+// administrator removed the folder by hand. The backup and restore
+// privileges of the administrator open the folder, so it moves aside.
+func TestPrepareSystemDirMovesAsideAFolderThatAdministratorsCannotOpen(t *testing.T) {
+	origNow, origSuffix := now, asideSuffix
+	t.Cleanup(func() { now, asideSuffix = origNow, origSuffix })
+	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.UTC) }
+	asideSuffix = func([4]byte) string { return "0badcafe" }
 	dir := filepath.Join(fakeProgramData(t), "safedep")
 	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cloud.yml"), []byte("x"), 0o644))
 	// Guests own the folder and only Guests have a right. Setting another
 	// account as the owner needs SeRestorePrivilege for a moment.
 	withPrivilege(t, "SeRestorePrivilege", func() {
 		applySDDL(t, dir, "O:S-1-5-32-546D:P(A;OICI;FA;;;S-1-5-32-546)")
 	})
-
-	// The temp folder of the test must be able to delete the folder.
+	aside := dir + ".untrusted-20261211T145200Z-0badcafe"
+	// The temp folder of the test must be able to delete the moved folder.
 	t.Cleanup(func() {
-		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, dir, "O:BAD:P(A;OICI;FA;;;BA)") })
+		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, aside, "O:BAD:P(A;OICI;FA;;;BA)") })
 	})
 
 	res, err := PrepareSystemDir(dir)
 
-	require.ErrorIs(t, err, ErrNotSystemControlled)
-	assert.Contains(t, err.Error(), "takeown")
-	assert.Equal(t, Prepared{}, res)
-	assert.DirExists(t, dir)
-	matches, globErr := filepath.Glob(dir + ".untrusted-*")
-	require.NoError(t, globErr)
-	assert.Empty(t, matches, "nothing moved")
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
+	require.NoError(t, requireSystemDir(dir))
+	assert.NoFileExists(t, filepath.Join(dir, "cloud.yml"))
 }
 
 // withPrivilege enables a privilege of the process while fn runs, and then

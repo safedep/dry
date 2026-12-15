@@ -70,17 +70,27 @@ func prepareSystemDir(path string) (Prepared, error) {
 	// The folder of another account can refuse READ_CONTROL to
 	// Administrators. DELETE comes from the right of Administrators to
 	// delete an entry of the folder above, so the folder can still move. A
-	// folder that refuses every right to Administrators cannot be opened,
-	// because CreateFile also asks for SYNCHRONIZE, so the setup stops and
-	// names the commands that remove the folder. A program that holds the
-	// folder open without FILE_SHARE_DELETE refuses DELETE. A folder that
-	// passes the check needs no move, so the check reads it without DELETE.
+	// folder that refuses every right to Administrators cannot be opened
+	// that way, because CreateFile also asks for SYNCHRONIZE. The backup and
+	// restore privileges of an administrator then open it, so the folder
+	// still moves aside. Without them, the setup stops and names the
+	// commands that remove the folder. A program that holds the folder open
+	// without FILE_SHARE_DELETE refuses DELETE. A folder that passes the
+	// check needs no move, so the check reads it without DELETE.
 	readable, movable := true, true
 	handle, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.DELETE|windows.FILE_READ_ATTRIBUTES)
 	switch {
 	case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 		readable = false
 		handle, err = openFolderNoFollow(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			readable = true
+			err = withBackupAndRestorePrivileges(func() error {
+				var openErr error
+				handle, openErr = openFolderNoFollow(name, windows.READ_CONTROL|windows.DELETE|windows.FILE_READ_ATTRIBUTES)
+				return openErr
+			})
+		}
 	case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
 		movable = false
 		handle, err = openFolderNoFollow(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES)

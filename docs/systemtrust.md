@@ -144,9 +144,11 @@ changed a folder, and `MovedAside` is the new path of a folder, a file or a link
 - On Windows the move goes through a handle that does not follow a link or a junction, so it moves the
   folder that the check read. The folder of another account can refuse `READ_CONTROL` to
   Administrators. The right to delete an entry of the folder above still gives `DELETE`, so the folder
-  moves aside. A folder that refuses every right to Administrators does not open, because `CreateFile`
-  also asks for `SYNCHRONIZE`. Then the setup stops, changes nothing, and names the commands that take
-  the folder back: `takeown /f <folder> /r /d y`, then `rmdir /s /q <folder>`.
+  moves aside. A folder that refuses every right to Administrators does not open that way, because
+  `CreateFile` also asks for `SYNCHRONIZE`. The setup then opens it with the backup and restore
+  privileges of an administrator, and the folder moves aside. A process without these privileges stops,
+  changes nothing, and names the commands that take the folder back: `takeown /f <folder> /r /d y`, then
+  `rmdir /s /q <folder>`.
 - On Windows a program can hold the folder open and refuse `DELETE` to other handles. A folder that
   passes the check is still read and kept. A folder that fails the check cannot move, so the setup
   stops and changes nothing.

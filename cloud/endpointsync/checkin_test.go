@@ -119,9 +119,7 @@ func TestCheckIn_BreakerIsolatedFromSync(t *testing.T) {
 	}
 
 	// Event sync still works: it uses its own breaker.
-	event, err := client.NewEvent()
-	require.NoError(t, err)
-	event.InvocationId = "inv-1"
+	event := hostObsEvent(t, client, "example.com", "GET")
 	require.NoError(t, client.Emit(ctx, event))
 
 	synced, err := client.Sync(ctx)

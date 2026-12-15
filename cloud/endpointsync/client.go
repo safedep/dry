@@ -11,6 +11,7 @@ import (
 
 	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
 	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
+	"buf.build/go/protovalidate"
 	"github.com/google/uuid"
 	"github.com/safedep/dry/log"
 	gobreaker "github.com/sony/gobreaker/v2"
@@ -179,7 +180,9 @@ func (w *eventWriter) NewEvent() (*servicev1.ToolEvent, error) {
 	}, nil
 }
 
-// Emit persists a ToolEvent to the local WAL.
+// Emit validates a ToolEvent before deduplication and persistence to the
+// local WAL. A validation failure affects only this event. The caller can
+// keep emitting and sync the other events.
 func (w *eventWriter) Emit(ctx context.Context, event *servicev1.ToolEvent) error {
 	if event == nil {
 		return fmt.Errorf("endpointsync: event must not be nil")
@@ -190,6 +193,12 @@ func (w *eventWriter) Emit(ctx context.Context, event *servicev1.ToolEvent) erro
 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("endpointsync: emit cancelled: %w", err)
+	}
+
+	// The server validates the whole request. One invalid event in the WAL
+	// would block the batch on every retry.
+	if err := protovalidate.Validate(event); err != nil {
+		return fmt.Errorf("endpointsync: validate event: %w", err)
 	}
 
 	payload, err := proto.Marshal(event)

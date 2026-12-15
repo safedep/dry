@@ -47,8 +47,9 @@ defer syncClient.Close()
 
 ## Emitting Events
 
-`Emit()` writes an event to the local SQLite WAL and returns immediately. No network I/O. The tool
-is never blocked by sync.
+`Emit()` validates one event against the protobuf rules linked into the tool before it
+updates deduplication state or writes to the local SQLite WAL. It makes no network calls.
+Set the invocation ID and exactly one tool payload after calling `NewEvent()`.
 
 ```go
 import (
@@ -95,7 +96,10 @@ if err := syncClient.Emit(ctx, event); err != nil {
 
 ### Emitting Multiple Events
 
-All events from the same tool invocation share an `InvocationId`:
+All events from the same tool invocation share an `InvocationId`. Handle each `Emit` error
+separately and call `Sync` even if one event failed validation. You can fix that event and
+emit it again with the same ID. Use `errors.As` with `*protovalidate.ValidationError`
+to distinguish protobuf rule violations from WAL errors.
 
 ```go
 invocationID := uuid.New().String()
@@ -107,7 +111,9 @@ summary.PmgEvent = &controltowerv1.PmgEvent{
     EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
     SessionSummary: &controltowerv1.PmgSessionSummary{ /* ... */ },
 }
-syncClient.Emit(ctx, summary)
+if err := syncClient.Emit(ctx, summary); err != nil {
+    log.Warnf("Could not queue the summary: %v", err)
+}
 
 // Blocked package decision
 decision, _ := syncClient.NewEvent()
@@ -128,13 +134,17 @@ decision.PmgEvent = &controltowerv1.PmgEvent{
         IsVerified: true,
     },
 }
-syncClient.Emit(ctx, decision)
+if err := syncClient.Emit(ctx, decision); err != nil {
+    log.Warnf("Could not queue the decision: %v", err)
+}
 ```
 
 ## Syncing Events
 
 `Sync()` delivers pending events from the WAL to SafeDep Cloud. Call it explicitly when the tool is
-ready to sync. Events are sent in batches (default: 100 per batch).
+ready to sync. Events are sent in batches (default: 100 per batch). The returned count
+includes only events the server confirmed. A failure of the entire RPC leaves that batch
+pending for a later call.
 
 ```go
 // Sync with a timeout

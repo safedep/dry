@@ -58,8 +58,12 @@ func Path() (string, error) {
 // Load reads the file at path once and decodes it. It returns the content
 // with the keys, so that a caller that reads more keys decodes the same
 // bytes. A file that does not exist gives KeyStorageKeychain and nil data.
+//
+// When the content does not pass Decode, Load returns the content with the
+// error. The reader of the endpoint id then reads the id with Parse, because
+// a key storage that is not valid must not hide the endpoint id.
 func Load(path string) (Keys, []byte, error) {
-	data, err := ReadFile(path)
+	data, err := readFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Keys{KeyStorage: KeyStorageKeychain}, nil, nil
 	}
@@ -68,7 +72,7 @@ func Load(path string) (Keys, []byte, error) {
 	}
 	k, err := Decode(path, data)
 	if err != nil {
-		return Keys{}, nil, err
+		return Keys{}, data, err
 	}
 	return k, data, nil
 }
@@ -118,10 +122,10 @@ func notValidYAML(name string, err error) error {
 	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalid, name)
 }
 
-// ReadFile reads the file at path with the limits of smallfile.Read. A
+// readFile reads the file at path with the limits of smallfile.Read. A
 // missing file gives an error that wraps fs.ErrNotExist. Every other error
 // wraps ErrInvalid and names the file.
-func ReadFile(path string) ([]byte, error) {
+func readFile(path string) ([]byte, error) {
 	data, err := smallfile.Read(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalid, path, err)

@@ -509,6 +509,7 @@ func TestReadUserEndpointID(t *testing.T) {
 		{name: "a managed endpoint ignores the stored id", userFile: "cloud:\n  endpoint_id: box-1\n", managed: true},
 		{name: "a stored id that is not valid is an error", userFile: "cloud:\n  endpoint_id: \"box 1\"\n", wantErr: endpointidentity.ErrInvalidEndpointID},
 		{name: "a file that does not decode is an error", userFile: "cloud:\n  endpoint_id: [box 1]\n", wantErr: ErrInvalidUserCloudFile},
+		{name: "a file that cannot be read is an error", userFile: "cloud:\n  endpoint_id: box-1\n" + strings.Repeat("#", maxUserCloudFileSize), wantErr: ErrInvalidUserCloudFile},
 		// The key storage is the concern of the credential. A key storage
 		// that is not valid must not also stop the check-in.
 		{name: "a key storage that is not valid does not stop the id", userFile: "cloud:\n  key_storage: vault\n  endpoint_id: box-1\n", want: "box-1"},

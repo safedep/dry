@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	yamlv3 "go.yaml.in/yaml/v3"
 
 	"github.com/safedep/dry/cloud/endpointidentity"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/safefile"
 )
 
@@ -101,18 +101,11 @@ func setUserCloudValues(what string, set func(*UserCloudFile), values ...cloudVa
 		return err
 	}
 
-	want := UserCloudFile{KeyStorage: KeyStorageKeychain}
-	existing, err := readUserCloudFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	k, existing, err := usercloud.Load(path)
+	if err != nil {
 		return err
 	}
-	if err == nil {
-		old, err := decodeUserCloudFile(path, existing)
-		if err != nil {
-			return err
-		}
-		want = old
-	}
+	want := fromKeys(k)
 	set(&want)
 
 	data, err := editUserCloudFile(existing, values...)

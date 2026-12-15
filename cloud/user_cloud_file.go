@@ -1,9 +1,7 @@
 package cloud
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
@@ -128,16 +126,14 @@ func ReadUserEndpointID() (string, error) {
 	if err != nil {
 		return "", nil
 	}
-	data, err := readUserCloudFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
+	k, data, err := usercloud.Load(path)
 	if err != nil {
-		return "", err
-	}
-	k, err := usercloud.Parse(path, data)
-	if err != nil {
-		return "", err
+		if data == nil {
+			return "", err
+		}
+		if k, err = usercloud.Parse(path, data); err != nil {
+			return "", err
+		}
 	}
 
 	id := k.EndpointID
@@ -195,8 +191,4 @@ func decodeUserCloudFile(name string, data []byte) (UserCloudFile, error) {
 
 func fromKeys(k usercloud.Keys) UserCloudFile {
 	return UserCloudFile{Tenant: k.Tenant, KeyStorage: KeyStorage(k.KeyStorage), EndpointID: k.EndpointID}
-}
-
-func readUserCloudFile(path string) ([]byte, error) {
-	return usercloud.ReadFile(path)
 }

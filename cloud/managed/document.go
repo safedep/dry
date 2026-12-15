@@ -250,8 +250,10 @@ const maxStaleAfter = 90 * 24 * time.Hour
 // or 1d12h, and checks the range from 1 hour to 90 days. The errors never
 // quote the value, because a person can paste an API key into the file.
 func parseStaleAfter(s string) (time.Duration, error) {
+	// The schema pattern has no white space at the ends, so the reader
+	// refuses it too. Otherwise Marshal refuses a file that Load took.
 	d, err := duration.Parse(s)
-	if err != nil {
+	if err != nil || strings.TrimSpace(s) != s {
 		return 0, errors.New("must be a duration, such as 7d, 36h or 1d12h")
 	}
 	if d < time.Hour || d > maxStaleAfter {

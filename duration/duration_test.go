@@ -3,6 +3,7 @@ package duration
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ func TestParse(t *testing.T) {
 		{in: "48h", want: 48 * time.Hour},
 		{in: "90m", want: 90 * time.Minute},
 		{in: "1h30m", want: 90 * time.Minute},
+		{in: " 2d ", want: 48 * time.Hour},
 		{in: "0s", want: 0},
 		{in: "-1h", want: -time.Hour},
 		{in: "100000d", want: 100000 * 24 * time.Hour},
@@ -42,8 +44,6 @@ func TestParse(t *testing.T) {
 		{in: "99999999999999999999d", wantErr: true},
 		{in: "100000d2562047h", wantErr: true},
 		{in: "1d0", wantErr: true},
-		{in: " 2d", wantErr: true},
-		{in: "2d\u00a0", wantErr: true},
 		{in: "", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -78,9 +78,10 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		m := leadingDays.FindStringSubmatch(s)
+		text := strings.TrimSpace(s)
+		m := leadingDays.FindStringSubmatch(text)
 		if m == nil {
-			want, perr := time.ParseDuration(s)
+			want, perr := time.ParseDuration(text)
 			require.NoError(t, perr, "Parse accepted %q, which the time package refuses", s)
 			assert.Equal(t, want, got)
 			return

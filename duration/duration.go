@@ -23,13 +23,14 @@ const (
 var dayPattern = regexp.MustCompile(`^([0-9]+)d(.*)$`)
 
 // Parse reads a duration as time.ParseDuration does, and also accepts a
-// leading day unit: "30d", "1d12h". A day is 24 hours. The part after the
-// days has a unit and no sign, so a duration with days is never less than its
-// days, and a JSON Schema pattern can match the same text.
+// leading day unit: "30d", "1d12h". A day is 24 hours. White space at the
+// start and the end is ignored. The part after the days has a unit and no
+// sign, so the result of a duration with days is never less than its days.
 func Parse(s string) (time.Duration, error) {
-	match := dayPattern.FindStringSubmatch(s)
+	text := strings.TrimSpace(s)
+	match := dayPattern.FindStringSubmatch(text)
 	if match == nil {
-		d, err := time.ParseDuration(s)
+		d, err := time.ParseDuration(text)
 		if err != nil {
 			return 0, fmt.Errorf("invalid duration %q: use a number and a unit, e.g. 30d, 12h or 90m", s)
 		}

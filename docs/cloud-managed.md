@@ -249,7 +249,7 @@ lock:
 | `cloud.tenant` | a tenant domain, `<team>.<organization>.<host>` | required in the shared managed file when the cloud link is on | both |
 | `cloud.endpoint_url` | an `https` URL with no user and no password | `https://api.safedep.io` | managed |
 | `cloud.api_key_file` | an absolute path | `cloud/api-key` in the machine folder (`APIKeyFilePath`) | both |
-| `cloud.stale_after` | a duration of `duration.Parse`, such as `36h`, `7d` or `1d12h`, from `1h` to `90d`. The JSON Schema checks the form and the tools check the range | `7d` (`StaleAfter`) | both |
+| `cloud.stale_after` | a duration of `duration.Parse` with no white space at the ends, such as `36h`, `7d` or `1d12h`, from `1h` to `90d`. The JSON Schema checks the form and the tools check the range | `7d` (`StaleAfter`) | both |
 | `cloud.key_storage` | `keychain` or `file` | `keychain` | user |
 | `cloud.endpoint_id` | an endpoint id | none | user |
 | `labels.<name>` | text, at most 256 characters | none | managed |

@@ -3,6 +3,8 @@ package systemtrust
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -37,17 +39,7 @@ const replaceRights = 0x40 | windows.DELETE | windows.WRITE_DAC | windows.WRITE_
 // An administrator or MDM can create a managed file with inherited entries.
 // The check accepts that file when only trusted accounts control it.
 func requireSystemControlled(path string) error {
-	handle, err := openNoFollow(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = windows.CloseHandle(handle) }()
-
-	sd, err := securityOf(handle, path)
-	if err != nil {
-		return err
-	}
-	return validateAdministrativeControl(sd, path, writeRights)
+	return checkObject(path, writeRights, isAdministrativeSid)
 }
 
 // requireNoReplace checks the folder above the folder of a managed file. On a
@@ -55,6 +47,28 @@ func requireSystemControlled(path string) error {
 // it. The folder of the file must stay in place, so no other account may
 // remove or rename an entry, or change the owner or the DACL.
 func requireNoReplace(path string) error {
+	return checkObject(path, replaceRights, isAdministrativeSid)
+}
+
+// requireSystemBinary checks the binary, its folder and the folder above
+// with the rules of RequireManagedFile, and also accepts TrustedInstaller.
+// TrustedInstaller owns Program Files and has full control of each folder
+// below it, and a standard user cannot act as TrustedInstaller.
+func requireSystemBinary(path string) error {
+	dir := filepath.Dir(path)
+	if err := checkObject(filepath.Dir(dir), replaceRights, isInstallerSid); err != nil {
+		return err
+	}
+	if err := checkObject(dir, writeRights, isInstallerSid); err != nil {
+		return err
+	}
+	if err := checkObject(path, writeRights, isInstallerSid); err != nil {
+		return err
+	}
+	return requireRegularFile(path)
+}
+
+func checkObject(path string, rights windows.ACCESS_MASK, trusted func(*windows.SID) bool) error {
 	handle, err := openNoFollow(path)
 	if err != nil {
 		return err
@@ -65,7 +79,7 @@ func requireNoReplace(path string) error {
 	if err != nil {
 		return err
 	}
-	return validateAdministrativeControl(sd, path, replaceRights)
+	return validateControl(sd, path, rights, trusted)
 }
 
 func securityOf(handle windows.Handle, path string) (*windows.SECURITY_DESCRIPTOR, error) {
@@ -121,6 +135,10 @@ func openNoFollow(path string) (windows.Handle, error) {
 // rights away, so the check skips it. An entry of a type that this code does
 // not evaluate fails.
 func validateAdministrativeControl(sd *windows.SECURITY_DESCRIPTOR, path string, rights windows.ACCESS_MASK) error {
+	return validateControl(sd, path, rights, isAdministrativeSid)
+}
+
+func validateControl(sd *windows.SECURITY_DESCRIPTOR, path string, rights windows.ACCESS_MASK, trusted func(*windows.SID) bool) error {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return fmt.Errorf("failed to read the owner of %s: %w", path, err)
@@ -128,8 +146,8 @@ func validateAdministrativeControl(sd *windows.SECURITY_DESCRIPTOR, path string,
 	if owner == nil {
 		return notControlled("%s has no owner", path)
 	}
-	if !isAdministrativeSid(owner) {
-		return notControlled("%s is owned by %s, not by Administrators or SYSTEM", path, accountName(owner))
+	if !trusted(owner) {
+		return notControlled("%s is owned by %s, not by a system account", path, accountName(owner))
 	}
 
 	entries, err := daclEntries(sd, path)
@@ -141,7 +159,7 @@ func validateAdministrativeControl(sd *windows.SECURITY_DESCRIPTOR, path string,
 			continue
 		}
 		sid := aceSid(ace)
-		if isAdministrativeSid(sid) || ace.Mask&rights == 0 {
+		if trusted(sid) || ace.Mask&rights == 0 {
 			continue
 		}
 		return notControlled("%s lets %s change or delete it", path, accountName(sid))
@@ -185,6 +203,25 @@ func aceSid(ace *windows.ACCESS_ALLOWED_ACE) *windows.SID {
 
 func isAdministrativeSid(sid *windows.SID) bool {
 	return sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.IsWellKnown(windows.WinLocalSystemSid)
+}
+
+// trustedInstallerSid is NT SERVICE\TrustedInstaller. It is a service SID,
+// which has no well-known type in x/sys. A SID that does not parse matches
+// nothing, so the check then refuses the folder.
+var trustedInstallerSid = sync.OnceValue(func() *windows.SID {
+	sid, err := windows.StringToSid("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+	if err != nil {
+		return nil
+	}
+	return sid
+})
+
+func isInstallerSid(sid *windows.SID) bool {
+	if isAdministrativeSid(sid) {
+		return true
+	}
+	ti := trustedInstallerSid()
+	return ti != nil && sid.Equals(ti)
 }
 
 func accountName(sid *windows.SID) string {

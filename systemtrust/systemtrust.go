@@ -78,6 +78,21 @@ func RequireManagedFile(path string) error {
 			return err
 		}
 	}
+	return requireRegularFile(path)
+}
+
+// RequireSystemBinary returns nil when only a system account can replace the
+// binary at path. It applies the rules of RequireManagedFile, and on Windows
+// it also accepts TrustedInstaller as the owner and as a writer, because
+// TrustedInstaller owns Program Files and the folders that an MSI installs
+// there. A standard user cannot act as TrustedInstaller. Use it for the
+// binary of a tool, not for a managed file: TrustedInstaller is not the
+// account of IT.
+func RequireSystemBinary(path string) error {
+	return requireSystemBinary(path)
+}
+
+func requireRegularFile(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("failed to inspect %s: %w", path, err)

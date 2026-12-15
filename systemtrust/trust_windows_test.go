@@ -36,8 +36,8 @@ func TestValidateAdministrativeControl(t *testing.T) {
 		{name: "SYSTEM owns, inherited entries as an MDM copy has", sddl: "O:SYD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)"},
 		{name: "a deny entry takes nothing away from the rule", sddl: "O:BAD:(D;;FW;;;BU)(A;;FA;;;BA)"},
 		{name: "an inherit-only entry does not apply to the file", sddl: "O:BAD:(A;;FA;;;BA)(A;OICIIO;FW;;;BU)"},
-		{name: "Users own", sddl: "O:BUD:(A;;FA;;;BA)", wantErr: `owned by BUILTIN\Users, not by Administrators or SYSTEM`, replaceErr: "not by Administrators or SYSTEM"},
-		{name: "a domain account owns", sddl: "O:S-1-5-21-1-2-3-1001D:(A;;FA;;;BA)", wantErr: "not by Administrators or SYSTEM", replaceErr: "not by Administrators or SYSTEM"},
+		{name: "Users own", sddl: "O:BUD:(A;;FA;;;BA)", wantErr: `owned by BUILTIN\Users, not by a system account`, replaceErr: "not by a system account"},
+		{name: "a domain account owns", sddl: "O:S-1-5-21-1-2-3-1001D:(A;;FA;;;BA)", wantErr: "not by a system account", replaceErr: "not by a system account"},
 		{name: "no owner", sddl: "D:(A;;FA;;;BA)", wantErr: "has no owner", replaceErr: "has no owner"},
 		{name: "Users may write", sddl: "O:BAD:(A;;FA;;;BA)(A;;FW;;;BU)", wantErr: `lets BUILTIN\Users change or delete it`},
 		{name: "Users have generic write", sddl: "O:BAD:(A;;FA;;;BA)(A;;GW;;;BU)", wantErr: "change or delete it", replaceErr: "change or delete it"},
@@ -141,7 +141,41 @@ func applySDDL(t *testing.T, path, sddl string) {
 	require.NoError(t, err)
 	dacl, _, err := sd.DACL()
 	require.NoError(t, err)
+	control, _, err := sd.Control()
+	require.NoError(t, err)
+	// A DACL with no P flag takes the inheritable entries of the parent.
+	var inherit windows.SECURITY_INFORMATION = windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		inherit = windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
 	require.NoError(t, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|inherit,
 		owner, nil, dacl, nil))
+}
+
+// An MSI installs a tool under Program Files, where TrustedInstaller owns the
+// folder and has full control of each folder below it. The binary check must
+// accept that layout, or a tool from the MSI shows an update notice that
+// tells the user to replace a file that IT owns. A managed file in the same
+// place still fails, and a folder that Users can write fails both checks.
+func TestRequireSystemBinaryAcceptsAToolUnderProgramFiles(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("the test creates a folder in Program Files, which needs an elevated process")
+	}
+	programFiles := os.Getenv("ProgramFiles")
+	require.NotEmpty(t, programFiles)
+	dir, err := os.MkdirTemp(programFiles, "safedep-systemtrust-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	tool := filepath.Join(dir, "tool.exe")
+	require.NoError(t, os.WriteFile(tool, []byte("tool"), 0o755))
+
+	require.NoError(t, RequireSystemBinary(tool))
+	err = RequireManagedFile(tool)
+	assert.ErrorIs(t, err, ErrNotSystemControlled, "TrustedInstaller is not the account of IT")
+
+	applySDDL(t, dir, "O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)")
+	err = RequireSystemBinary(tool)
+	assert.ErrorIs(t, err, ErrNotSystemControlled)
+	assert.ErrorContains(t, err, `lets BUILTIN\Users change or delete it`)
 }

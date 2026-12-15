@@ -1,18 +1,12 @@
 package cloud
 
 import (
-	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"strings"
-
-	"github.com/goccy/go-yaml"
 
 	"github.com/safedep/dry/cloud/endpointidentity"
 	"github.com/safedep/dry/cloud/internal/managedpath"
+	"github.com/safedep/dry/cloud/internal/smallfile"
+	"github.com/safedep/dry/cloud/internal/usercloud"
 	"github.com/safedep/dry/log"
 )
 
@@ -23,11 +17,11 @@ type KeyStorage string
 const (
 	// KeyStorageKeychain keeps the credential in the OS keychain. It is the
 	// default.
-	KeyStorageKeychain KeyStorage = "keychain"
+	KeyStorageKeychain KeyStorage = usercloud.KeyStorageKeychain
 
 	// KeyStorageFile keeps the credential in the plaintext file of
 	// dry/keychain, for a machine with no OS keychain.
-	KeyStorageFile KeyStorage = "file"
+	KeyStorageFile KeyStorage = usercloud.KeyStorageFile
 )
 
 // ErrInvalidUserCloudFile is returned when the user cloud file exists but
@@ -35,15 +29,9 @@ const (
 // holds an unknown cloud.key_storage. It does not wrap
 // ErrMissingCredentials: the caller must show it, not treat it as a missing
 // sign-in.
-var ErrInvalidUserCloudFile = errors.New("cloud: invalid user cloud file")
+var ErrInvalidUserCloudFile = usercloud.ErrInvalid
 
-const (
-	userCloudDirName  = "safedep"
-	userCloudFileName = "cloud.yml"
-
-	// maxUserCloudFileSize limits the read. The file holds a few keys.
-	maxUserCloudFileSize = 1 << 20
-)
+const maxUserCloudFileSize = smallfile.MaxSize
 
 // UserCloudFile holds the keys of the user cloud file that the SafeDep
 // tools read.
@@ -63,17 +51,6 @@ type UserCloudFile struct {
 	EndpointID string
 }
 
-// userCloudFileYAML is the shape of the user cloud file. The file has more
-// keys. The parse ignores them, so a newer writer does not break an older
-// reader.
-type userCloudFileYAML struct {
-	Cloud struct {
-		Tenant     string `yaml:"tenant"`
-		KeyStorage string `yaml:"key_storage"`
-		EndpointID string `yaml:"endpoint_id"`
-	} `yaml:"cloud"`
-}
-
 // managedProbe is a variable so that tests can replace the sources and the
 // stat.
 var managedProbe = managedpath.DefaultProbe()
@@ -86,11 +63,7 @@ var managedProbe = managedpath.DefaultProbe()
 // The SafeDep CLI writes the file with WriteUserCloudFile. Other tools only
 // read it.
 func UserCloudFilePath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("cloud: failed to find the user config directory: %w", err)
-	}
-	return filepath.Join(dir, userCloudDirName, userCloudFileName), nil
+	return usercloud.Path()
 }
 
 // ReadKeyStorage returns where the shared credential of the SafeDep tools
@@ -153,19 +126,17 @@ func ReadUserEndpointID() (string, error) {
 	if err != nil {
 		return "", nil
 	}
-	data, err := readUserCloudFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
+	k, data, err := usercloud.Load(path)
 	if err != nil {
-		return "", err
-	}
-	var f userCloudFileYAML
-	if err := yaml.Unmarshal(data, &f); err != nil {
-		return "", notValidYAML(path, err)
+		if data == nil {
+			return "", err
+		}
+		if k, err = usercloud.Parse(path, data); err != nil {
+			return "", err
+		}
 	}
 
-	id := f.Cloud.EndpointID
+	id := k.EndpointID
 	if id == "" {
 		return "", nil
 	}
@@ -198,91 +169,26 @@ func ReadUserCloudFile() (UserCloudFile, error) {
 	if err != nil {
 		return UserCloudFile{KeyStorage: KeyStorageKeychain}, nil
 	}
-
-	data, err := readUserCloudFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return UserCloudFile{Path: path, KeyStorage: KeyStorageKeychain}, nil
-	}
+	k, _, err := usercloud.Load(path)
 	if err != nil {
 		return UserCloudFile{}, err
 	}
-
-	f, err := decodeUserCloudFile(path, data)
-	if err != nil {
-		return UserCloudFile{}, err
-	}
+	f := fromKeys(k)
 	f.Path = path
 	return f, nil
 }
 
-// decodeUserCloudFile returns the tenant and the key storage of the content
-// of a user cloud file. ReadUserCloudFile and WriteUserCloudFile both use
-// it, so that the writer checks its edit with the decoder of the tools.
-// name is the subject of the error, such as the path of the file. An error
-// wraps ErrInvalidUserCloudFile.
+// decodeUserCloudFile decodes the content of a user cloud file with the
+// decoder of ReadUserCloudFile, so that WriteUserCloudFile checks its edit
+// as the tools read it. An error wraps ErrInvalidUserCloudFile.
 func decodeUserCloudFile(name string, data []byte) (UserCloudFile, error) {
-	var f userCloudFileYAML
-	if err := yaml.Unmarshal(data, &f); err != nil {
-		return UserCloudFile{}, notValidYAML(name, err)
+	k, err := usercloud.Decode(name, data)
+	if err != nil {
+		return UserCloudFile{}, err
 	}
-
-	var storage KeyStorage
-	switch KeyStorage(f.Cloud.KeyStorage) {
-	case "", KeyStorageKeychain:
-		storage = KeyStorageKeychain
-	case KeyStorageFile:
-		storage = KeyStorageFile
-	default:
-		return UserCloudFile{}, fmt.Errorf("%w: %s: cloud.key_storage is not %q or %q",
-			ErrInvalidUserCloudFile, name, KeyStorageKeychain, KeyStorageFile)
-	}
-	return UserCloudFile{Tenant: strings.TrimSpace(f.Cloud.Tenant), KeyStorage: storage, EndpointID: f.Cloud.EndpointID}, nil
+	return fromKeys(k), nil
 }
 
-// notValidYAML returns the error of content that does not decode. It gives
-// the line and the column of the fault and drops the text of the parser.
-// That text can quote a name or a line of the file, and a person can paste
-// an API key into the file. A tool prints this error to logs and to status.
-func notValidYAML(name string, err error) error {
-	var yerr yaml.Error
-	if errors.As(err, &yerr) {
-		if tok := yerr.GetToken(); tok != nil && tok.Position != nil {
-			return fmt.Errorf("%w: %s is not valid YAML at line %d, column %d",
-				ErrInvalidUserCloudFile, name, tok.Position.Line, tok.Position.Column)
-		}
-	}
-	return fmt.Errorf("%w: %s is not valid YAML", ErrInvalidUserCloudFile, name)
-}
-
-// readUserCloudFile reads a regular file of at most maxUserCloudFileSize
-// bytes. It opens the file once and checks the type on the open handle, so
-// the path cannot change to another file between the check and the read.
-// The open does not wait on a FIFO. The file belongs to the user, so a
-// symlink is followed.
-func readUserCloudFile(path string) ([]byte, error) {
-	f, err := openUserCloudFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrInvalidUserCloudFile, path)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, maxUserCloudFileSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to read %s: %w", ErrInvalidUserCloudFile, path, err)
-	}
-	if len(data) > maxUserCloudFileSize {
-		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidUserCloudFile, path, maxUserCloudFileSize)
-	}
-	return data, nil
+func fromKeys(k usercloud.Keys) UserCloudFile {
+	return UserCloudFile{Tenant: k.Tenant, KeyStorage: KeyStorage(k.KeyStorage), EndpointID: k.EndpointID}
 }

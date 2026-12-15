@@ -88,6 +88,7 @@ require (
 	gorm.io/gorm v1.30.0
 	gorm.io/plugin/opentelemetry v0.1.14
 	gorm.io/plugin/prometheus v0.1.0
+	howett.net/plist v1.0.1
 	modernc.org/sqlite v1.48.1
 	sigs.k8s.io/yaml v1.6.0
 )

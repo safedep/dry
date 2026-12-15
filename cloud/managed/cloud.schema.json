@@ -28,13 +28,6 @@
       },
       "then": { "required": ["tenant"] }
     },
-    "endpoint": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "asset_tag": { "description": "A name of the machine that the console shows, such as an MDM payload variable.", "type": ["string", "number", "boolean"], "maxLength": 256 }
-      }
-    },
     "labels": {
       "description": "Plain label names and values. The daemon adds the prefix managed/ to each name.",
       "type": "object",

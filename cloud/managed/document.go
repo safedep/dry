@@ -23,7 +23,6 @@ type Document struct {
 	Version       int                `yaml:"version"`
 	MinCLIVersion string             `yaml:"min_cli_version,omitempty"`
 	Cloud         Cloud              `yaml:"cloud,omitempty"`
-	Endpoint      Endpoint           `yaml:"endpoint,omitempty"`
 	Labels        map[string]string  `yaml:"labels,omitempty"`
 	UseCases      map[string]UseCase `yaml:"use_cases,omitempty"`
 	Tools         map[string]Tool    `yaml:"tools,omitempty"`
@@ -71,11 +70,6 @@ type Cloud struct {
 	// container with no machine id. Only the user cloud file sets it. On a
 	// managed endpoint the daemon names the endpoint.
 	EndpointID string `yaml:"endpoint_id,omitempty"`
-}
-
-// Endpoint describes the machine to SafeDep Cloud.
-type Endpoint struct {
-	AssetTag string `yaml:"asset_tag,omitempty"`
 }
 
 // UseCase is one entry of use_cases.

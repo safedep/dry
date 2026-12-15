@@ -35,8 +35,6 @@ cloud:
   endpoint_url: https://api.safedep.io
   api_key_file: /etc/safedep/cloud/api-key
   stale_after: 7d
-endpoint:
-  asset_tag: "$SERIALNUMBER"
 labels: { department: payments, deployment-kind: laptop, ring: canary, tier: 1 }
 use_cases:
   packages: { enabled: true }
@@ -75,7 +73,6 @@ var fullDocument = Document{
 		APIKeyFile:  "/etc/safedep/cloud/api-key",
 		StaleAfter:  "7d",
 	},
-	Endpoint: Endpoint{AssetTag: "$SERIALNUMBER"},
 	Labels:   map[string]string{"department": "payments", "deployment-kind": "laptop", "ring": "canary", "tier": "1"},
 	UseCases: map[string]UseCase{"packages": {Enabled: ptr(true)}, "inventory": {Enabled: ptr(false)}},
 	Tools: map[string]Tool{
@@ -160,7 +157,7 @@ func TestLoadRefusesAnInvalidValueWithTheLineAndTheKey(t *testing.T) {
 		{name: "a lock path that is not a contract path", content: head + "lock:\n  - path: " + secret + "\n", wantLine: 5, wantKey: "lock[0].path", reason: "path of the policy contract"},
 		{name: "a lock with no path", content: head + "lock:\n  - effect: TRUST\n", wantLine: 5, wantKey: "lock[0].path", reason: "is missing"},
 		{name: "a key twice", content: head + "  tenant: platform-eng.acme.safedep.io\n", wantLine: 4, wantKey: "cloud.tenant", reason: "appears twice"},
-		{name: "a YAML alias", content: head + "endpoint: &tag {asset_tag: x}\nsupport: *tag\n", wantLine: 5, wantKey: "support", reason: "alias"},
+		{name: "a YAML alias", content: head + "support: &tag {contact: x}\nnetwork: *tag\n", wantLine: 5, wantKey: "network", reason: "alias"},
 		{name: "a map where a list goes", content: head + "lock: {path: core.package_rules}\n", wantLine: 4, wantKey: "lock", reason: "list of locks"},
 		{name: "a deep nest", content: head + "extra:" + strings.Repeat(" {a:", 20) + " 1" + strings.Repeat("}", 20) + "\n", wantLine: 4, reason: "nested too deep"},
 		{name: "a syntax fault", content: head + "network: [" + secret + "\n", wantLine: -1, reason: "is not valid YAML"},
@@ -252,8 +249,8 @@ func TestLoadReadsADateOrABinaryValueAsTextWhereTheSchemaDoes(t *testing.T) {
 			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Labels: map[string]string{"expiry": "2026-1-1"}},
 		},
 		{
-			name: "a time as an asset tag", content: head + "endpoint: {asset_tag: 2001-12-14t21:59:43.10-05:00}\n",
-			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Endpoint: Endpoint{AssetTag: "2001-12-14t21:59:43.10-05:00"}},
+			name: "a time as a contact", content: head + "support: {contact: 2001-12-14t21:59:43.10-05:00}\n",
+			want: Document{Version: 1, Cloud: Cloud{Tenant: tenant}, Support: Support{Contact: "2001-12-14t21:59:43.10-05:00"}},
 		},
 		{
 			name: "a binary value as a contact", content: head + "support: {contact: !!binary aGVscGRlc2s=}\n",
@@ -297,6 +294,19 @@ func manyLabels(n int) string {
 		fmt.Fprintf(&b, "  l%d: v\n", i)
 	}
 	return b.String()
+}
+
+// Version 1 of the file had an endpoint block with endpoint.asset_tag. A file
+// that IT deployed with the block must keep its cloud link: the block is an
+// unknown key now, not a fault that drops the cloud layer.
+func TestLoadReadsTheEndpointBlockAsAnUnknownKey(t *testing.T) {
+	snap, _ := loadShared(t, "cloud.yml", "version: 1\ncloud:\n  tenant: platform-eng.acme.safedep.io\nendpoint:\n  asset_tag: x\n")
+
+	require.NoError(t, snap.Err)
+	assert.Equal(t, LoadedManaged, snap.Mode)
+	assert.Equal(t, "platform-eng.acme.safedep.io", snap.Document.Cloud.Tenant)
+	assert.Equal(t, []string{"endpoint"}, snap.UnknownKeys)
+	assert.Empty(t, snap.Issues)
 }
 
 // A higher major can change what a key means, so every tool drops the cloud
@@ -376,7 +386,6 @@ func TestLoadReadsTheProfileAsTheSameDocumentAsTheFile(t *testing.T) {
 			"enabled": true, "tenant": "platform-eng.acme.safedep.io", "endpoint_url": "https://api.safedep.io",
 			"api_key_file": "/etc/safedep/cloud/api-key", "stale_after": "7d",
 		},
-		"endpoint":  map[string]any{"asset_tag": "$SERIALNUMBER"},
 		"labels":    map[string]any{"department": "payments", "deployment-kind": "laptop", "ring": "canary", "tier": 1},
 		"use_cases": map[string]any{"packages": map[string]any{"enabled": true}, "inventory": map[string]any{"enabled": false}},
 		"tools": map[string]any{
@@ -743,7 +752,6 @@ func TestDetectDoesNotCheckTheContentOfTheSharedManagedFile(t *testing.T) {
 func TestLoadDropsTheKeysOfITFromTheUserCloudFile(t *testing.T) {
 	for _, tc := range []struct{ content, key string }{
 		{"labels: {ring: canary}\n", "labels"},
-		{"endpoint: {asset_tag: x}\n", "endpoint"},
 		{"distribution: {channel: stable}\n", "distribution"},
 		{"network: {proxy: http://proxy:3128}\n", "network"},
 		{"support: {contact: me}\n", "support"},
@@ -765,7 +773,6 @@ func TestLoadDropsTheKeysOfITFromTheUserCloudFile(t *testing.T) {
 			doc := snap.Document
 			assert.Empty(t, doc.Labels)
 			assert.Empty(t, doc.Lock)
-			assert.Equal(t, Endpoint{}, doc.Endpoint)
 			assert.Equal(t, Distribution{}, doc.Distribution)
 			assert.Equal(t, Network{}, doc.Network)
 			assert.Equal(t, Support{}, doc.Support)

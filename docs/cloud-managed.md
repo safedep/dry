@@ -217,8 +217,6 @@ cloud:
   endpoint_url: https://api.safedep.io
   api_key_file: /etc/safedep/cloud/api-key
   stale_after: 7d
-endpoint:
-  asset_tag: "$SERIALNUMBER"
 labels: { department: payments, deployment-kind: laptop, ring: canary }
 use_cases:
   packages: { enabled: true }
@@ -254,7 +252,6 @@ lock:
 | `cloud.stale_after` | a count and `h` or `d`, from `1h` to `90d` | `7d` (`StaleAfter`) | both |
 | `cloud.key_storage` | `keychain` or `file` | `keychain` | user |
 | `cloud.endpoint_id` | an endpoint id | none | user |
-| `endpoint.asset_tag` | text, at most 256 characters | none | managed |
 | `labels.<name>` | text, at most 256 characters | none | managed |
 | `use_cases.<id>.enabled` | `true` or `false` | `true` for `packages` and `inventory`, `false` for every other id (`UseCaseEnabled`) | both |
 | `tools.<tool>.cloud` | `true` or `false` | `true`, and `false` when `cloud.enabled` is `false` (`ToolCloud`) | both |
@@ -308,7 +305,7 @@ IT keeps the file in MDM for years, so a newer file must work with an older tool
 ### Scopes
 
 The user cloud file has the keys of version 1, less the keys that only IT may set: `distribution`,
-`network`, `support`, `labels`, `endpoint`, `lock`, `tools.<tool>.binary` and `cloud.endpoint_url`. A
+`network`, `support`, `labels`, `lock`, `tools.<tool>.binary` and `cloud.endpoint_url`. A
 label of the user could move the endpoint into a policy override that IT made for another group.
 
 `cloud.key_storage` and `cloud.endpoint_id` are keys of the user cloud file only. In the shared managed

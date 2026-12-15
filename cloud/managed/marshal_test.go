@@ -141,7 +141,6 @@ func TestDocumentFieldsAgreeWithTheSchema(t *testing.T) {
 
 	assert.Equal(t, tags(Document{}), props(schema))
 	assert.Equal(t, tags(Cloud{}, "key_storage", "endpoint_id"), props(at("properties", "cloud")), "the user keys are not in the schema of the shared managed file")
-	assert.Equal(t, tags(Endpoint{}), props(at("properties", "endpoint")))
 	assert.Equal(t, tags(Distribution{}), props(at("properties", "distribution")))
 	assert.Equal(t, tags(Network{}), props(at("properties", "network")))
 	assert.Equal(t, tags(Support{}), props(at("properties", "support")))

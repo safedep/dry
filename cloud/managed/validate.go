@@ -22,7 +22,7 @@ const (
 // select policy overrides, and only IT may move an endpoint into one.
 var managedOnly = map[string]bool{
 	"distribution": true, "network": true, "support": true, "labels": true,
-	"endpoint": true, "lock": true, "tools.binary": true, "cloud.endpoint_url": true,
+	"lock": true, "tools.binary": true, "cloud.endpoint_url": true,
 }
 
 // userOnly are the keys that only the user cloud file may set. In the shared
@@ -126,8 +126,6 @@ func (c *checker) root(n *node) error {
 			return err
 		case "cloud":
 			return c.mapOf(v, path, c.cloud)
-		case "endpoint":
-			return c.mapOf(v, path, c.endpoint)
 		case "labels":
 			return c.labels(v, path, line)
 		case "use_cases":
@@ -243,21 +241,6 @@ func (c *checker) cloudScoped(path string, line int) error {
 		return &fault{line: line, key: path, reason: "is a key of the user cloud file only"}
 	}
 	return c.unknownKey(path, line)
-}
-
-func (c *checker) endpoint(k, path string, v *node, line int) error {
-	if k != "asset_tag" {
-		return c.unknownKey(path, line)
-	}
-	s, err := textValue(v, path)
-	if err != nil {
-		return err
-	}
-	if r := checkText(s, 256); r != "" {
-		return &fault{line: v.line, key: path, reason: r}
-	}
-	c.doc.Endpoint.AssetTag = s
-	return nil
 }
 
 func (c *checker) labels(v *node, path string, keyLine int) error {

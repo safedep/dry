@@ -34,16 +34,43 @@ type Document struct {
 	Lock          []Lock             `yaml:"lock,omitempty"`
 }
 
-// Cloud is the cloud link. KeyStorage and EndpointID are keys of the user
-// cloud file only. EndpointURL is a key of the shared managed file only.
+// Cloud is the cloud link. The two files hold two different credentials:
+// the user cloud file points to the credential of a person, and the shared
+// managed file points to the credential of the machine.
 type Cloud struct {
-	Enabled     *bool  `yaml:"enabled,omitempty"`
-	Tenant      string `yaml:"tenant,omitempty"`
+	// Enabled turns the cloud link on or off for every tool. A nil value
+	// keeps the default of CloudEnabled.
+	Enabled *bool `yaml:"enabled,omitempty"`
+
+	// Tenant is the tenant domain, as team.org.safedep.io. The shared
+	// managed file must set it while the cloud link is on.
+	Tenant string `yaml:"tenant,omitempty"`
+
+	// EndpointURL is the SafeDep API. Only the shared managed file sets it,
+	// so a user cannot send the requests of the tools to another server.
 	EndpointURL string `yaml:"endpoint_url,omitempty"`
-	APIKeyFile  string `yaml:"api_key_file,omitempty"`
-	StaleAfter  string `yaml:"stale_after,omitempty"`
-	KeyStorage  string `yaml:"key_storage,omitempty"`
-	EndpointID  string `yaml:"endpoint_id,omitempty"`
+
+	// APIKeyFile is the path of the machine API key file that IT provisions
+	// for a managed endpoint. It is not the credential of a person, which
+	// KeyStorage locates. The default is cloud/api-key in the machine folder
+	// (APIKeyFilePath).
+	APIKeyFile string `yaml:"api_key_file,omitempty"`
+
+	// StaleAfter is the time with no policy fetch after which the endpoint
+	// warns and reports. The accessor of the same name gives the default and
+	// the range.
+	StaleAfter string `yaml:"stale_after,omitempty"`
+
+	// KeyStorage says where the credential of the user from safedep auth
+	// login is: keychain (the OS keychain, the default) or file (the
+	// plaintext file of dry/keychain, for a machine with no keychain). Only
+	// the user cloud file sets it. A managed endpoint uses APIKeyFile.
+	KeyStorage string `yaml:"key_storage,omitempty"`
+
+	// EndpointID names the endpoint where nothing else names it, such as a
+	// container with no machine id. Only the user cloud file sets it. On a
+	// managed endpoint the daemon names the endpoint.
+	EndpointID string `yaml:"endpoint_id,omitempty"`
 }
 
 // Endpoint describes the machine to SafeDep Cloud.
@@ -53,6 +80,9 @@ type Endpoint struct {
 
 // UseCase is one entry of use_cases.
 type UseCase struct {
+	// Enabled turns the use case on or off on the endpoint. A nil value
+	// keeps the default of UseCaseEnabled, so a file that names a use case
+	// with no enabled key changes nothing.
 	Enabled *bool `yaml:"enabled,omitempty"`
 }
 

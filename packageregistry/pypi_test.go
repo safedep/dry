@@ -115,7 +115,9 @@ func TestPypiGetPackage(t *testing.T) {
 			expectedError:       nil,
 		},
 		{
-			pkgName:       "nonexistent",
+			// "nonexistent" became a real PyPI package, so the case needs a name with
+			// no package.
+			pkgName:       "safedep-dry-test-no-such-package-7f3c",
 			expectedError: ErrPackageNotFound,
 		},
 	}

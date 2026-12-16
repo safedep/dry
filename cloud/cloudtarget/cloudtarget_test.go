@@ -127,7 +127,17 @@ func TestResolve(t *testing.T) {
 			snap:  snapshot(managed.LoadedManaged, managedFile, acme, "https://api.eu.safedep.io"),
 			login: other,
 			wantErr: &TenantMismatchError{File: managedFile, FileSource: SourceManagedFile,
-				FileTenant: acme, LoginTenant: other, LoginSource: cloud.CredentialSourceEnvironment},
+				FileTenant: acme, LoginTenant: other, LoginSource: cloud.CredentialSourceEnvironment,
+				DataPlaneAddr: "api.eu.safedep.io:443", DataPlaneAddrSource: SourceManagedFile},
+		},
+		{
+			name:    "managed: a mismatch with no file endpoint holds the default address",
+			snap:    snapshot(managed.LoadedManaged, managedFile, acme, ""),
+			login:   other,
+			envAddr: "collector.example.net:443",
+			wantErr: &TenantMismatchError{File: managedFile, FileSource: SourceManagedFile,
+				FileTenant: acme, LoginTenant: other, LoginSource: cloud.CredentialSourceEnvironment,
+				DataPlaneAddr: apiaddr.DataPlaneDefault, DataPlaneAddrSource: SourceDefault},
 		},
 		{
 			name:  "user: the file tenant matches the login",
@@ -148,7 +158,8 @@ func TestResolve(t *testing.T) {
 			snap:  snapshot(managed.LoadedUser, userFile, acme, ""),
 			login: other,
 			wantErr: &TenantMismatchError{File: userFile, FileSource: SourceUserCloudFile,
-				FileTenant: acme, LoginTenant: other, LoginSource: cloud.CredentialSourceEnvironment},
+				FileTenant: acme, LoginTenant: other, LoginSource: cloud.CredentialSourceEnvironment,
+				DataPlaneAddr: apiaddr.DataPlaneDefault, DataPlaneAddrSource: SourceDefault},
 		},
 	}
 
@@ -192,14 +203,27 @@ func TestResolveNeedsALogin(t *testing.T) {
 }
 
 func TestResolveRefusesAnEndpointThatIsNotHTTPS(t *testing.T) {
-	snap := managed.Snapshot{Mode: managed.LoadedManaged, Source: "/etc/safedep/cloud.yml"}
-	snap.Document.Cloud.Tenant = "a.b.safedep.io"
-	snap.Document.Cloud.EndpointURL = "http://sk-secret@api.example.com"
+	cases := []struct {
+		name  string
+		login string
+	}{
+		{"the tenants match", "a.b.safedep.io"},
+		{"the tenants differ", "c.d.safedep.io"},
+	}
 
-	_, err := Resolve(snap, envLogin(t, "a.b.safedep.io"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "/etc/safedep/cloud.yml: cloud.endpoint_url is not an https URL")
-	assert.NotContains(t, err.Error(), "sk-secret")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := managed.Snapshot{Mode: managed.LoadedManaged, Source: "/etc/safedep/cloud.yml"}
+			snap.Document.Cloud.Tenant = "a.b.safedep.io"
+			snap.Document.Cloud.EndpointURL = "http://sk-secret@api.example.com"
+
+			_, err := Resolve(snap, envLogin(t, tc.login))
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrTenantMismatch)
+			assert.Contains(t, err.Error(), "/etc/safedep/cloud.yml: cloud.endpoint_url is not an https URL")
+			assert.NotContains(t, err.Error(), "sk-secret")
+		})
+	}
 }
 
 func TestTenantMismatchErrorMessage(t *testing.T) {

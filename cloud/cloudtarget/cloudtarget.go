@@ -46,8 +46,9 @@ const (
 var ErrTenantMismatch = errors.New("cloudtarget: the login is for another tenant than the cloud config file")
 
 // TenantMismatchError names the file, the two tenants and the source of the
-// login, so that a tool can tell the user what to change. It wraps
-// ErrTenantMismatch.
+// login, so that a tool can tell the user what to change. It also holds the
+// address that Resolve found, so that a tool that still runs knows the API.
+// It wraps ErrTenantMismatch.
 type TenantMismatchError struct {
 	// File is the path of the cloud config file.
 	File string
@@ -59,6 +60,10 @@ type TenantMismatchError struct {
 	LoginTenant string
 	// LoginSource is where the resolver found the login.
 	LoginSource cloud.CredentialSource
+	// DataPlaneAddr and DataPlaneAddrSource are the address of the SafeDep
+	// API, as Target holds it on success.
+	DataPlaneAddr       string
+	DataPlaneAddrSource Source
 }
 
 func (e *TenantMismatchError) Error() string {
@@ -110,9 +115,12 @@ type Target struct {
 //     Snapshot.Err itself.
 //
 // A file that names a tenant other than the tenant of the login is an error
-// that is a *TenantMismatchError. The tool must not send the credential of
-// one tenant with the name of another, so it shows the error and makes no
-// call with that login.
+// that is a *TenantMismatchError. The tool shows it. It sends no event of the
+// tenant of the file with that login, because the policy and the events of
+// one machine must not split across two tenants. A tool that still runs, as
+// vet endpoint audit does, dials the DataPlaneAddr of the error. A
+// cloud.endpoint_url that is not valid is an error also when the tenants
+// differ.
 func Resolve(snap managed.Snapshot, login *cloud.Credentials) (Target, error) {
 	if login == nil {
 		return Target{}, fmt.Errorf("%w: credentials are required", cloud.ErrMissingCredentials)
@@ -140,25 +148,27 @@ func Resolve(snap managed.Snapshot, login *cloud.Credentials) (Target, error) {
 		return t, nil
 	}
 
-	if fileTenant := snap.Document.Cloud.Tenant; fileTenant != "" {
-		if fileTenant != loginTenant {
-			return Target{}, &TenantMismatchError{
-				File:        snap.Source,
-				FileSource:  fileSource,
-				FileTenant:  fileTenant,
-				LoginTenant: loginTenant,
-				LoginSource: login.Source(),
-			}
-		}
-		t.TenantSource, t.File = fileSource, snap.Source
-	}
-
 	if endpoint := snap.Document.Cloud.EndpointURL; endpoint != "" && fileSource == SourceManagedFile {
 		addr, err := dataPlaneAddr(endpoint)
 		if err != nil {
 			return Target{}, fmt.Errorf("cloudtarget: %s: cloud.endpoint_url %w", snap.Source, err)
 		}
 		t.DataPlaneAddr, t.DataPlaneAddrSource, t.File = addr, SourceManagedFile, snap.Source
+	}
+
+	if fileTenant := snap.Document.Cloud.Tenant; fileTenant != "" {
+		if fileTenant != loginTenant {
+			return Target{}, &TenantMismatchError{
+				File:                snap.Source,
+				FileSource:          fileSource,
+				FileTenant:          fileTenant,
+				LoginTenant:         loginTenant,
+				LoginSource:         login.Source(),
+				DataPlaneAddr:       t.DataPlaneAddr,
+				DataPlaneAddrSource: t.DataPlaneAddrSource,
+			}
+		}
+		t.TenantSource, t.File = fileSource, snap.Source
 	}
 
 	return t, nil

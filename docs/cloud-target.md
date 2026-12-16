@@ -9,11 +9,19 @@ reads, so both see the same files.
 snap := managed.Load()
 target, err := cloudtarget.Resolve(snap, creds)
 var mismatch *cloudtarget.TenantMismatchError
-if errors.As(err, &mismatch) {
-	// Show the error. Make no call with this login.
+switch {
+case errors.As(err, &mismatch):
+	// Show the error. Send no event and no sighting with this login.
+	// A tool that still runs dials mismatch.DataPlaneAddr.
+	return mismatch
+case err != nil:
+	return err
 }
 
 client, err := cloud.NewDataPlaneClientWithOptions("vet", creds, cloud.WithAddr(target.DataPlaneAddr))
+if err != nil {
+	return err
+}
 transport := endpointsync.NewGrpcTransport(client.Connection())
 ```
 
@@ -36,8 +44,13 @@ connection of that client.
   as `cloud.NewDataPlaneClient` dials.
 - The address takes the host and the port of `cloud.endpoint_url`, with 443 as the default port.
 - A file that names a tenant other than the tenant of the login gives a `*TenantMismatchError`. It
-  wraps `ErrTenantMismatch` and names the file, both tenants and the source of the login. The tool
-  never sends the credential of one tenant with the name of another.
+  wraps `ErrTenantMismatch` and names the file, both tenants and the source of the login. It also
+  holds `DataPlaneAddr` and `DataPlaneAddrSource`, as `Target` holds them on success.
+- After a mismatch the tool sends no event and no sighting with that login, so the events of one
+  machine do not split across two tenants. A tool that still runs, as `vet endpoint audit` does,
+  dials the `DataPlaneAddr` of the error.
+- `Resolve` checks `cloud.endpoint_url` before the tenants. A URL that is not valid is an error also
+  when the tenants differ.
 - The tenants must match exactly. The function does not fold the case.
 - `TenantSource`, `DataPlaneAddrSource` and `File` say what decided each value, so a tool can name the
   file in a message.

@@ -190,6 +190,85 @@ func TestClientDialOptions(t *testing.T) {
 	}
 }
 
+// A managed endpoint names its API in cloud.endpoint_url. The tool passes it
+// with WithDataPlaneAddr, and a user variable must not send the credential
+// elsewhere. A control plane client ignores the option, so a shared option
+// slice never sends the control plane token to the data plane host.
+func TestClientWithDataPlaneAddr(t *testing.T) {
+	const deadAddr = "127.0.0.1:1"
+	cases := []struct {
+		name    string
+		envAddr func(fake string) string
+		opts    func(fake string) []ClientOption
+		// wantData and wantControl say whether each plane reaches the fake.
+		wantData, wantControl bool
+	}{
+		{
+			name:     "no option dials the variable",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return nil },
+			wantData: true, wantControl: true,
+		},
+		{
+			name:     "the option wins over the data plane variable",
+			envAddr:  func(string) string { return deadAddr },
+			opts:     func(fake string) []ClientOption { return []ClientOption{WithDataPlaneAddr(fake)} },
+			wantData: true, wantControl: false,
+		},
+		{
+			name:     "an empty option keeps the variable",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return []ClientOption{WithDataPlaneAddr("")} },
+			wantData: true, wantControl: true,
+		},
+		{
+			name:    "the last option wins",
+			envAddr: func(string) string { return deadAddr },
+			opts: func(fake string) []ClientOption {
+				return []ClientOption{WithDataPlaneAddr(deadAddr), WithDataPlaneAddr(fake)}
+			},
+			wantData: true, wantControl: false,
+		},
+		{
+			name:     "the control plane ignores the option",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return []ClientOption{WithKeepalive(), WithDataPlaneAddr(deadAddr)} },
+			wantData: false, wantControl: true,
+		},
+	}
+
+	for _, plane := range testPlanes() {
+		for _, tc := range cases {
+			t.Run(plane.name+"/"+tc.name, func(t *testing.T) {
+				fake := &fakeWorkloadIdentityServer{clock: &fakeClock{now: time.Now()}, life: time.Hour}
+				addr := startFakeWorkloadIdentityServer(t, fake)
+				t.Setenv(plane.addrEnv, tc.envAddr(addr))
+				t.Setenv(insecureTransportEnvVar, "true")
+
+				client, err := plane.connect("test", plane.creds(t, addr), tc.opts(addr)...)
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err = client.Connection().Invoke(ctx, "/test.v1.TestService/Call", &emptypb.Empty{}, &emptypb.Empty{})
+
+				want := tc.wantData
+				if plane.addrEnv == envControlPlaneAddr {
+					want = tc.wantControl
+				}
+				if want {
+					require.Equal(t, codes.Unimplemented, status.Code(err), "the client dialed another address: %v", err)
+					assert.Len(t, fake.calls, 1)
+					return
+				}
+				assert.NotEqual(t, codes.Unimplemented, status.Code(err))
+				assert.Empty(t, fake.calls)
+			})
+		}
+	}
+}
+
 // pipeDialer gives the server end of each connection the client dials to
 // conns, so a test reads the first bytes that the client sends.
 func pipeDialer(conns chan<- net.Conn) grpc.DialOption {

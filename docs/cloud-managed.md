@@ -129,6 +129,40 @@ Windows. A standard user can plant such a file, so it must not make a managed en
 | a source whose stat the OS refuses | the result of the check, as in the rows above | `keychain` | no id |
 | no ProgramData folder, so no path to check | `managed`, with the source `%ProgramData%\safedep\cloud.yml` | `keychain` | no id |
 
+## Test seam
+
+The seam is for test binaries only. A release build ignores the variable.
+
+A user must never move the managed config, so dry has no option, flag or variable for the path of
+the managed sources. The acceptance suite of a tool must still run the real binary against a fake
+shared managed file. For that suite only, dry has a seam that exists only under a build tag.
+
+| Item | Value |
+| --- | --- |
+| Build tag | `safedep_testseam` |
+| Variable | `SAFEDEP_TEST_MANAGED_DIR`, a folder |
+
+```bash
+go build -tags safedep_testseam -o vet-test .
+SAFEDEP_TEST_MANAGED_DIR=/tmp/acc/managed ./vet-test ...
+```
+
+- A binary built without the tag has no code that reads the variable. Set or not, the variable
+  changes no source and no check. `go test ./cloud/...` proves this without the tag.
+- With the tag and the variable set, `managed.Sources()` returns one source on every OS:
+  `cloud.yml` in that folder. The macOS profile and `/etc/safedep/cloud.yml` are not sources then,
+  so a managed install on the test machine does not change the result.
+- With the tag, the file of the seam folder gets no check of the owner. A test cannot pass
+  `systemtrust.RequireManagedFile` without root, because root must own each folder from `/`. The
+  account that sets the variable already controls the test binary, so a check of the owner adds
+  nothing. Every other path gets the full check.
+- `managed.Detect`, `managed.Load` and `cloud.ReadKeyStorage` read the seam file as the shared managed
+  file. A file that is not present in the seam folder gives the result of no managed source.
+- The seam moves the shared managed file only. `endpointsync.ManagedEndpointIDFilePath` and the
+  default of `cloud.api_key_file` stay in the machine folder. A test sets `cloud.api_key_file` in
+  the fake file.
+- Never ship a binary built with the tag.
+
 ## Load the config
 
 ```go
@@ -145,6 +179,29 @@ case managed.LoadedUnconfigured:
 	// No file links the machine to SafeDep Cloud.
 }
 ```
+
+`Snapshot.Gate(tool, useCase)` returns whether a tool and a use case link to SafeDep Cloud, with the
+file and the key that decided. A tool reads its cloud gate with it, not with the raw fields of
+`Document`.
+
+| `GateState` | Condition | `Source` | `Key` | `ByDefault` |
+| --- | --- | --- | --- | --- |
+| `off` | the file sets `cloud.enabled: false`, `tools.<tool>.cloud: false` or `use_cases.<useCase>.enabled: false` | the file | that key | false |
+| `off` | managed or user mode, and the use case is off by default and the file does not name it | the file | empty | true |
+| `off` | `invalid_config` mode | `Snapshot.Source` | empty | false |
+| `on` | managed or user mode, and no key turns the tool off | the file | empty | false |
+| `no_config` | no file, or a user cloud file that names no tenant and no key that turns the tool off | empty | empty | false |
+
+- The shared managed file and the user cloud file give the same answer for the same keys.
+- `Key` always names a key that the file holds.
+- A user cloud file with no tenant and no gate key, such as a file with only `cloud.key_storage`,
+  gives the answer of no file, also for a use case that is off by default.
+- A user cloud file with no tenant does not link the machine, but its keys can turn a tool off. `Load`
+  sets `Document.Cloud.Enabled` to `false` there, so `Gate` reads `cloud.enabled` as the file holds it.
+- An empty `useCase` checks the tool only.
+
+`cloudtarget.Resolve` takes the snapshot and the login, and returns the tenant and the API address
+that the file decides (see [Cloud Target](cloud-target.md)).
 
 `Load` returns one `Snapshot`. It has a mode of its own, `LoadedMode`, with one value more than
 `Mode`: `invalid_config`. `Detect` never returns that value, so code that switches on the three modes of

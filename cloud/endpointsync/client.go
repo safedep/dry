@@ -86,6 +86,11 @@ func NewSyncClient(toolName string, toolVersion string, transport EventTransport
 		ReadyToTrip: func(counts gobreaker.Counts) bool {
 			return counts.ConsecutiveFailures >= 5
 		},
+		// An entitlement denial is an answer of a healthy server, not a
+		// failure. Sync drops the events, so the breaker must not open on it.
+		IsSuccessful: func(err error) bool {
+			return err == nil || isEntitlementDenial(err)
+		},
 		OnStateChange: func(name string, from gobreaker.State, to gobreaker.State) {
 			log.Infof("Circuit breaker %s: %s -> %s", name, from, to)
 		},
@@ -299,6 +304,9 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 		resp, err := c.breaker.Execute(func() (*servicev1.SyncEventsResponse, error) {
 			return c.transport.Send(ctx, req)
 		})
+		if isEntitlementDenial(err) {
+			return totalSynced, c.dropAllPending(err)
+		}
 		if err != nil {
 			return totalSynced, fmt.Errorf("endpointsync: sync failed: %w", err)
 		}
@@ -315,40 +323,56 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 			totalSynced += delivered
 		}
 
-		// Process failed events. Permanent failures (DUPLICATE, INVALID_PAYLOAD)
-		// are marked delivered so they don't loop forever. QUOTA_EXCEEDED events
-		// are left pending for the next Sync() call.
-		var permanentFailureIDs []string
-		failedEvents := resp.GetFailedEvents()
-		for _, fe := range failedEvents {
-			switch fe.GetErrorCode() {
-			case servicev1.EventErrorCode_EVENT_ERROR_CODE_DUPLICATE,
-				servicev1.EventErrorCode_EVENT_ERROR_CODE_INVALID_PAYLOAD:
-				log.Warnf("endpointsync: event %s permanently failed (%s), dropping: %s",
-					fe.GetEventId(), fe.GetErrorCode(), fe.GetMessage())
-				permanentFailureIDs = append(permanentFailureIDs, fe.GetEventId())
-			case servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED:
+		// The server reports a failure per event only when a retry cannot fix
+		// it. It fails the whole RPC for a failure that a retry can fix, and
+		// the batch then stays pending. So the client drops every failed event,
+		// with an unknown code too. The one exception is QUOTA_EXCEEDED: the
+		// event stays pending for the next Sync.
+		//
+		// A tenant with no entitlement fails the whole RPC with
+		// PermissionDenied and the reason ENTITLEMENT_NOT_AVAILABLE. A retry
+		// cannot fix that, so dropAllPending drops every pending event above.
+		var droppedIDs []string
+		for _, fe := range resp.GetFailedEvents() {
+			if fe.GetErrorCode() == servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED {
 				log.Warnf("endpointsync: event %s quota exceeded, will retry on next Sync()", fe.GetEventId())
-			default:
-				log.Warnf("endpointsync: event %s failed with unspecified error: %s", fe.GetEventId(), fe.GetMessage())
+				continue
 			}
+			log.Warnf("endpointsync: event %s failed (%s), dropping: %s",
+				fe.GetEventId(), fe.GetErrorCode(), fe.GetMessage())
+			droppedIDs = append(droppedIDs, fe.GetEventId())
 		}
-		if len(permanentFailureIDs) > 0 {
-			if _, err := c.store.markDelivered(permanentFailureIDs); err != nil {
-				return totalSynced, fmt.Errorf("endpointsync: failed to discard permanently failed events: %w", err)
+		if len(droppedIDs) > 0 {
+			if _, err := c.store.markDelivered(droppedIDs); err != nil {
+				return totalSynced, fmt.Errorf("endpointsync: failed to discard failed events: %w", err)
 			}
 			if err := c.store.purge(); err != nil {
-				log.Errorf("endpointsync: failed to purge permanently failed events: %v", err)
+				log.Errorf("endpointsync: failed to purge failed events: %v", err)
 			}
 		}
 
-		// If no events were resolved this iteration (all quota-exceeded or
-		// unrecognised failures), stop looping to avoid a tight retry spin.
-		// QUOTA_EXCEEDED events remain pending for the next Sync() call.
-		if len(confirmedIDs) == 0 && len(permanentFailureIDs) == 0 {
+		// A batch that resolves no event holds only QUOTA_EXCEEDED events, or
+		// events that the server did not report. Stop here and do not spin.
+		// The pending events wait for the next Sync.
+		if len(confirmedIDs) == 0 && len(droppedIDs) == 0 {
 			return totalSynced, nil
 		}
 	}
+}
+
+// dropAllPending drops every pending event after an entitlement denial. An
+// expired subscription would otherwise fill the log until Emit returns
+// ErrWALFull. It returns an error that wraps ErrNotEntitled and denial.
+func (c *SyncClient) dropAllPending(denial error) error {
+	dropped, err := c.store.dropPending()
+	if err != nil {
+		return fmt.Errorf("endpointsync: failed to drop events after an entitlement denial: %w", err)
+	}
+	if err := c.store.purge(); err != nil {
+		log.Errorf("endpointsync: failed to purge dropped events: %v", err)
+	}
+	log.Warnf("endpointsync: the server refused sync with ENTITLEMENT_NOT_AVAILABLE, %d pending events dropped", dropped)
+	return fmt.Errorf("%w: %d pending events dropped: %w", ErrNotEntitled, dropped, denial)
 }
 
 // CheckIn reports endpoint presence to the server without events. The

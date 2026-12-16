@@ -18,6 +18,28 @@ defer client.Close()
 `NewDataPlaneClient` and `NewControlPlaneClient` keep their signatures and make the same connection
 as before. `cloud.WithDialOptions` passes other gRPC dial options.
 
+`cloud.WithDataPlaneAddr(addr)` sets the host:port that a data plane client dials. It wins over
+`SAFEDEP_CLOUD_DATA_ADDR` and over the default. An empty address changes nothing, and with two
+`WithDataPlaneAddr` options the last one wins. With no `WithDataPlaneAddr`, the client dials the
+variable, else the default, as before.
+
+- A control plane client ignores `WithDataPlaneAddr`. One option slice can serve both constructors,
+  and the control plane token never goes to the data plane host.
+- The workload identity exchange sends the identity token of the job. `cloud.WithWorkloadExchangeAddr(addr)`,
+  an option of `NewDefaultCredentialResolver`, sets the address of the exchange, the refresh and the
+  revocation. It wins over `SAFEDEP_CLOUD_DATA_ADDR` and over the default. An empty address changes
+  nothing. With no option, the exchange dials the variable, else the default, as before.
+- A tool that sets `WithDataPlaneAddr` sets `WithWorkloadExchangeAddr` to the same address. Then the
+  token and the application calls go to one host. [Cloud Target](cloud-target.md) shows the order of
+  the calls.
+
+## The tenant and the API endpoint
+
+`cloudtarget.Resolve` returns the tenant and the API address that a tool must use. A cloud config
+file wins over the login. The tool passes the address to the credential resolver with
+`cloud.WithWorkloadExchangeAddr` and to the client with `cloud.WithDataPlaneAddr`. See
+[Cloud Target](cloud-target.md).
+
 ## Rules
 
 - **Dial options are trusted code.** The client does not check them. `grpc.WithAuthority` together

@@ -130,30 +130,28 @@ func Resolve(snap managed.Snapshot, login *cloud.Credentials) (Target, error) {
 		return Target{}, err
 	}
 
+	addr, addrSource, err := DataPlaneAddr(snap)
+	if err != nil {
+		return Target{}, err
+	}
 	t := Target{
 		Tenant:              loginTenant,
 		TenantSource:        SourceLogin,
-		DataPlaneAddr:       apiaddr.DataPlane(),
-		DataPlaneAddrSource: SourceDefault,
+		DataPlaneAddr:       addr,
+		DataPlaneAddrSource: addrSource,
+	}
+	if addrSource == SourceManagedFile {
+		t.File = snap.Source
 	}
 
 	var fileSource Source
 	switch snap.Mode {
 	case managed.LoadedManaged:
 		fileSource = SourceManagedFile
-		t.DataPlaneAddr = apiaddr.DataPlaneDefault
 	case managed.LoadedUser:
 		fileSource = SourceUserCloudFile
 	default:
 		return t, nil
-	}
-
-	if endpoint := snap.Document.Cloud.EndpointURL; endpoint != "" && fileSource == SourceManagedFile {
-		addr, err := dataPlaneAddr(endpoint)
-		if err != nil {
-			return Target{}, fmt.Errorf("cloudtarget: %s: cloud.endpoint_url %w", snap.Source, err)
-		}
-		t.DataPlaneAddr, t.DataPlaneAddrSource, t.File = addr, SourceManagedFile, snap.Source
 	}
 
 	if fileTenant := snap.Document.Cloud.Tenant; fileTenant != "" {
@@ -174,9 +172,29 @@ func Resolve(snap managed.Snapshot, login *cloud.Credentials) (Target, error) {
 	return t, nil
 }
 
-// dataPlaneAddr returns the host:port of an https URL. The error does not
-// quote the URL, because a person can paste a secret into the file.
-func dataPlaneAddr(endpoint string) (string, error) {
+// DataPlaneAddr returns the address of the SafeDep API that snap decides,
+// with its source, by the rules of Resolve. It needs no login. A tool calls it
+// before it resolves the credentials, and passes the address to
+// cloud.WithWorkloadExchangeAddr, so that the workload identity exchange goes
+// to the same host as the data plane. Resolve returns the same address.
+func DataPlaneAddr(snap managed.Snapshot) (string, Source, error) {
+	if snap.Mode != managed.LoadedManaged {
+		return apiaddr.DataPlane(), SourceDefault, nil
+	}
+	endpoint := snap.Document.Cloud.EndpointURL
+	if endpoint == "" {
+		return apiaddr.DataPlaneDefault, SourceDefault, nil
+	}
+	addr, err := hostPort(endpoint)
+	if err != nil {
+		return "", "", fmt.Errorf("cloudtarget: %s: cloud.endpoint_url %w", snap.Source, err)
+	}
+	return addr, SourceManagedFile, nil
+}
+
+// hostPort returns the host:port of an https URL. The error does not quote
+// the URL, because a person can paste a secret into the file.
+func hostPort(endpoint string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return "", errors.New("is not an https URL with a host")

@@ -5,8 +5,28 @@ login. The cloud config file wins over the login, so that the policy and the eve
 never split across two tenants. The tool passes the `managed.Load` snapshot that its cloud gate
 reads, so both see the same files.
 
+A tool such as vet makes these calls in this order:
+
 ```go
 snap := managed.Load()
+
+// The address needs no login. The exchange of a workload credential must go
+// to the same host as the data plane, so the resolver gets it first.
+addr, _, err := cloudtarget.DataPlaneAddr(snap)
+if err != nil {
+	return err
+}
+resolver, err := cloud.NewDefaultCredentialResolver(cloud.CredentialTypeAPIKey,
+	cloud.WithWorkloadExchangeAddr(addr))
+if err != nil {
+	return err
+}
+defer resolver.Close()
+creds, err := resolver.Resolve()
+if err != nil {
+	return err
+}
+
 target, err := cloudtarget.Resolve(snap, creds)
 var mismatch *cloudtarget.TenantMismatchError
 switch {
@@ -25,8 +45,12 @@ if err != nil {
 transport := endpointsync.NewGrpcTransport(client.Connection())
 ```
 
-The tool dials `Target.DataPlaneAddr` with `cloud.WithDataPlaneAddr`. Without the option the client dials the
-variable or the default, and a `cloud.endpoint_url` of the shared managed file has no effect. A sync
+`cloudtarget.DataPlaneAddr` returns the address by the rules of `Resolve`, with no login.
+`Target.DataPlaneAddr` is the same address. The tool passes it to the workload identity exchange with
+`cloud.WithWorkloadExchangeAddr`, and to the client with `cloud.WithDataPlaneAddr`. The exchange, the
+refresh and the revocation of a workload credential then go to the same host as the data plane.
+Without the options the client and the exchange dial the variable or the default, and a
+`cloud.endpoint_url` of the shared managed file has no effect. A sync
 client, such as `endpointsync` or `configsync`, takes a transport that the tool builds on the
 connection of that client.
 

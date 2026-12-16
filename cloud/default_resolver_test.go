@@ -399,3 +399,84 @@ func TestDefaultCredentialResolver_NoKeychain(t *testing.T) {
 
 	assert.NoError(t, r.Close())
 }
+
+// The exchange sends the workload identity token of the job. A managed host
+// names its API, and a variable that a user sets must not move the token.
+// The exchange and the revocation both use the address.
+func TestDefaultCredentialResolver_WorkloadExchangeAddr(t *testing.T) {
+	const deadAddr = "127.0.0.1:1"
+	cases := []struct {
+		name      string
+		envAddr   func(fake string) string
+		opts      func(fake string) []KeychainOption
+		wantReach bool
+	}{
+		{
+			name:      "no option dials the variable",
+			envAddr:   func(fake string) string { return fake },
+			opts:      func(string) []KeychainOption { return nil },
+			wantReach: true,
+		},
+		{
+			name:      "the option wins over the variable",
+			envAddr:   func(string) string { return deadAddr },
+			opts:      func(fake string) []KeychainOption { return []KeychainOption{WithWorkloadExchangeAddr(fake)} },
+			wantReach: true,
+		},
+		{
+			name:      "an empty option keeps the variable",
+			envAddr:   func(fake string) string { return fake },
+			opts:      func(string) []KeychainOption { return []KeychainOption{WithWorkloadExchangeAddr("")} },
+			wantReach: true,
+		},
+		{
+			name:    "the option keeps the token off the host of the variable",
+			envAddr: func(fake string) string { return fake },
+			opts:    func(string) []KeychainOption { return []KeychainOption{WithWorkloadExchangeAddr(deadAddr)} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newFakeGitHubTokenEndpoint(t).setGitHubActionsEnv(t)
+			fake := &fakeWorkloadIdentityServer{clock: &fakeClock{now: time.Now()}, life: time.Hour}
+			addr := startFakeWorkloadIdentityServer(t, fake)
+			t.Setenv(envDataPlaneAddr, tc.envAddr(addr))
+			t.Setenv(insecureTransportEnvVar, "true")
+			setOrUnsetEnv(t, apiKeyEnvVar, nil)
+			t.Setenv(tenantEnvVar, "acme.safedep.io")
+
+			opts := append([]KeychainOption{WithKeychainHandle(newMemKeychain(nil))}, tc.opts(addr)...)
+			r, err := NewDefaultCredentialResolver(CredentialTypeAPIKey, opts...)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+			creds, err := r.Resolve()
+			require.NoError(t, err)
+			w, ok := creds.Workload()
+			require.True(t, ok)
+			w.now = fake.clock.Now
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = w.GetRequestMetadata(ctx)
+			if !tc.wantReach {
+				require.Error(t, err)
+				assert.Equal(t, 0, fake.exchangeCount())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, fake.exchangeCount())
+
+			fake.clock.Advance(time.Hour)
+			_, err = w.GetRequestMetadata(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 2, fake.exchangeCount(), "the refresh uses the same address")
+
+			require.NoError(t, w.Revoke(ctx))
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			assert.Len(t, fake.revokes, 1)
+		})
+	}
+}

@@ -182,6 +182,54 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// A tool passes DataPlaneAddr to the workload identity exchange before it has
+// a login, and Target.DataPlaneAddr to the client after. Both must name the
+// same host.
+func TestDataPlaneAddr(t *testing.T) {
+	cases := []struct {
+		name       string
+		mode       managed.LoadedMode
+		endpoint   string
+		envAddr    string
+		wantAddr   string
+		wantSource Source
+	}{
+		{name: "unconfigured: the variable", mode: managed.LoadedUnconfigured, envAddr: "localhost:9000",
+			wantAddr: "localhost:9000", wantSource: SourceDefault},
+		{name: "user: the variable", mode: managed.LoadedUser, envAddr: "localhost:9000",
+			wantAddr: "localhost:9000", wantSource: SourceDefault},
+		{name: "managed with no endpoint: the default, not the variable", mode: managed.LoadedManaged,
+			envAddr: "collector.example.net:443", wantAddr: apiaddr.DataPlaneDefault, wantSource: SourceDefault},
+		{name: "managed: the endpoint of the file", mode: managed.LoadedManaged, endpoint: "https://api.eu.safedep.io",
+			envAddr: "collector.example.net:443", wantAddr: "api.eu.safedep.io:443", wantSource: SourceManagedFile},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(apiaddr.DataPlaneEnv, tc.envAddr)
+			snap := managed.Snapshot{Mode: tc.mode, Source: "/etc/safedep/cloud.yml"}
+			snap.Document.Cloud.EndpointURL = tc.endpoint
+
+			addr, source, err := DataPlaneAddr(snap)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantAddr, addr)
+			assert.Equal(t, tc.wantSource, source)
+
+			target, err := Resolve(snap, envLogin(t, "a.b.safedep.io"))
+			require.NoError(t, err)
+			assert.Equal(t, addr, target.DataPlaneAddr)
+			assert.Equal(t, source, target.DataPlaneAddrSource)
+		})
+	}
+
+	t.Run("managed: an endpoint that is not https", func(t *testing.T) {
+		snap := managed.Snapshot{Mode: managed.LoadedManaged, Source: "/etc/safedep/cloud.yml"}
+		snap.Document.Cloud.EndpointURL = "http://api.example.com"
+		_, _, err := DataPlaneAddr(snap)
+		assert.ErrorContains(t, err, "/etc/safedep/cloud.yml: cloud.endpoint_url is not an https URL")
+	})
+}
+
 func TestResolveNeedsALogin(t *testing.T) {
 	noTenant, err := cloud.NewAPIKeyCredential("sk-test", "")
 	require.NoError(t, err)

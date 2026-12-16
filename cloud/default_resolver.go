@@ -35,9 +35,10 @@ func ResolveProfile(explicit string) string {
 }
 
 type defaultCredentialResolver struct {
-	credType    CredentialType
-	keychain    CloseableCredentialResolver
-	keychainErr error
+	credType     CredentialType
+	keychain     CloseableCredentialResolver
+	keychainErr  error
+	exchangeAddr string
 
 	// workload holds the workload identity credentials of the first Resolve
 	// that selected them. A later Resolve for the same tenant returns them, so
@@ -73,6 +74,10 @@ type defaultCredentialResolver struct {
 // depend on the file, so they still win. With no credentials in the
 // environment, Resolve returns an error that matches ErrInvalidUserCloudFile
 // and not ErrMissingCredentials. The caller must show it.
+//
+// A WithWorkloadExchangeAddr option sets the address of the workload identity
+// exchange. With none, the exchange dials SAFEDEP_CLOUD_DATA_ADDR, else
+// api.safedep.io:443.
 func NewDefaultCredentialResolver(credType CredentialType, opts ...KeychainOption) (CloseableCredentialResolver, error) {
 	if credType != CredentialTypeAPIKey && credType != CredentialTypeToken {
 		return nil, fmt.Errorf("%w: unsupported credential type %d", ErrInvalidCredentialType, credType)
@@ -82,9 +87,10 @@ func NewDefaultCredentialResolver(credType CredentialType, opts ...KeychainOptio
 	kc, err := NewKeychainCredentialResolver(credType, opts...)
 
 	return &defaultCredentialResolver{
-		credType:    credType,
-		keychain:    kc,
-		keychainErr: err,
+		credType:     credType,
+		keychain:     kc,
+		keychainErr:  err,
+		exchangeAddr: buildKeychainConfig(opts).workloadExchangeAddr,
 	}, nil
 }
 
@@ -170,7 +176,11 @@ func (r *defaultCredentialResolver) workloadCredential(tenant string, apiKeySet 
 		return r.workload, nil
 	}
 
-	exchange := &WorkloadExchangeClient{dial: dialWorkloadExchange}
+	addr := r.exchangeAddr
+	if addr == "" {
+		addr = apiaddr.DataPlane()
+	}
+	exchange := &WorkloadExchangeClient{dial: func() (*grpc.ClientConn, error) { return dialWorkloadExchange(addr) }}
 	w := NewRefreshingWorkloadCredential(exchange, source, WorkloadExchangeRequest{TenantDomain: tenant})
 
 	creds, err := NewWorkloadIdentityCredential(w)
@@ -182,10 +192,10 @@ func (r *defaultCredentialResolver) workloadCredential(tenant string, apiKeySet 
 	return creds, nil
 }
 
-// dialWorkloadExchange returns a keyless connection to the data plane for
-// the WorkloadIdentityService. The exchange client closes it after one call.
-func dialWorkloadExchange() (*grpc.ClientConn, error) {
-	host, port := parseAddr(apiaddr.DataPlane())
+// dialWorkloadExchange returns a keyless connection to addr for the
+// WorkloadIdentityService. The exchange client closes it after one call.
+func dialWorkloadExchange(addr string) (*grpc.ClientConn, error) {
+	host, port := parseAddr(addr)
 
 	transport := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	if insecureTransport() {

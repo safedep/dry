@@ -25,13 +25,19 @@ variable, else the default, as before.
 
 - A control plane client ignores `WithDataPlaneAddr`. One option slice can serve both constructors,
   and the control plane token never goes to the data plane host.
-- `WithDataPlaneAddr` does not move the workload identity exchange. The default credential resolver
-  still dials `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443`, for the exchange.
+- The workload identity exchange sends the identity token of the job. `cloud.WithWorkloadExchangeAddr(addr)`,
+  an option of `NewDefaultCredentialResolver`, sets the address of the exchange, the refresh and the
+  revocation. It wins over `SAFEDEP_CLOUD_DATA_ADDR` and over the default. An empty address changes
+  nothing. With no option, the exchange dials the variable, else the default, as before.
+- A tool that sets `WithDataPlaneAddr` sets `WithWorkloadExchangeAddr` to the same address. Then the
+  token and the application calls go to one host. [Cloud Target](cloud-target.md) shows the order of
+  the calls.
 
 ## The tenant and the API endpoint
 
 `cloudtarget.Resolve` returns the tenant and the API address that a tool must use. A cloud config
-file wins over the login. The tool passes the address to the client with `cloud.WithDataPlaneAddr`. See
+file wins over the login. The tool passes the address to the credential resolver with
+`cloud.WithWorkloadExchangeAddr` and to the client with `cloud.WithDataPlaneAddr`. See
 [Cloud Target](cloud-target.md).
 
 ## Rules

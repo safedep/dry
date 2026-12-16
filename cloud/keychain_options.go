@@ -23,6 +23,7 @@ type keychainConfig struct {
 	keychain                 keychain.Keychain
 	insecureFileFallback     bool
 	insecureFileFallbackPath string
+	workloadExchangeAddr     string
 }
 
 // WithAppName overrides the default application name for the keychain.
@@ -66,6 +67,22 @@ func WithInsecureFileFallbackPath(path string) KeychainOption {
 	return func(c *keychainConfig) {
 		c.insecureFileFallback = true
 		c.insecureFileFallbackPath = path
+	}
+}
+
+// WithWorkloadExchangeAddr sets the host:port that the workload identity
+// exchange dials, such as the address of cloudtarget.DataPlaneAddr. The
+// exchange, the refresh and the revocation of a workload credential use it.
+// It wins over SAFEDEP_CLOUD_DATA_ADDR and over the default. An empty addr
+// changes nothing. Only NewDefaultCredentialResolver reads it.
+//
+// The exchange sends the workload identity token of the job. So a tool that
+// dials the data plane with WithDataPlaneAddr passes the same address here.
+func WithWorkloadExchangeAddr(addr string) KeychainOption {
+	return func(c *keychainConfig) {
+		if addr != "" {
+			c.workloadExchangeAddr = addr
+		}
 	}
 }
 

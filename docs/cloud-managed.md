@@ -129,6 +129,40 @@ Windows. A standard user can plant such a file, so it must not make a managed en
 | a source whose stat the OS refuses | the result of the check, as in the rows above | `keychain` | no id |
 | no ProgramData folder, so no path to check | `managed`, with the source `%ProgramData%\safedep\cloud.yml` | `keychain` | no id |
 
+## Test seam
+
+The seam is for test binaries only. A release build ignores the variable.
+
+A user must never move the managed config, so dry has no option, flag or variable for the path of
+the managed sources. The acceptance suite of a tool must still run the real binary against a fake
+shared managed file. For that suite only, dry has a seam that exists only under a build tag.
+
+| Item | Value |
+| --- | --- |
+| Build tag | `safedep_testseam` |
+| Variable | `SAFEDEP_TEST_MANAGED_DIR`, a folder |
+
+```bash
+go build -tags safedep_testseam -o vet-test .
+SAFEDEP_TEST_MANAGED_DIR=/tmp/acc/managed ./vet-test ...
+```
+
+- A binary built without the tag has no code that reads the variable. Set or not, the variable
+  changes no source and no check. `go test ./cloud/...` proves this without the tag.
+- With the tag and the variable set, `managed.Sources()` returns one source on every OS:
+  `cloud.yml` in that folder. The macOS profile and `/etc/safedep/cloud.yml` are not sources then,
+  so a managed install on the test machine does not change the result.
+- With the tag, the file of the seam folder gets no check of the owner. A test cannot pass
+  `systemtrust.RequireManagedFile` without root, because root must own each folder from `/`. The
+  account that sets the variable already controls the test binary, so a check of the owner adds
+  nothing. Every other path gets the full check.
+- `managed.Detect`, `managed.Load` and `cloud.ReadKeyStorage` read the seam file as the shared managed
+  file. A file that is not present in the seam folder gives the result of no managed source.
+- The seam moves the shared managed file only. `endpointsync.ManagedEndpointIDFilePath` and the
+  default of `cloud.api_key_file` stay in the machine folder. A test sets `cloud.api_key_file` in
+  the fake file.
+- Never ship a binary built with the tag.
+
 ## Load the config
 
 ```go

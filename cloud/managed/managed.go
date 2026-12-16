@@ -58,6 +58,10 @@ var probe = managedpath.DefaultProbe()
 //
 // It returns an error when the folder of the sources cannot be found. Only
 // Windows can fail, when the shell gives no ProgramData folder.
+//
+// A test binary built with the tag safedep_testseam reads one source only:
+// cloud.yml in the folder of SAFEDEP_TEST_MANAGED_DIR. A release build ignores
+// the variable. See docs/cloud-managed.md.
 func Sources() ([]string, error) {
 	return managedpath.Sources()
 }

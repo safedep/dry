@@ -68,7 +68,14 @@ func Dir() (string, error) {
 // Sources returns the paths of the managed sources, in the order of the
 // check. On macOS the profile comes first, because it wins over the file.
 // It returns the error of Dir.
+//
+// A binary built with the tag safedep_testseam can replace the sources with
+// one file, cloud.yml in the folder of SAFEDEP_TEST_MANAGED_DIR. A release
+// build has no such seam.
 func Sources() ([]string, error) {
+	if dir, ok := testSeamDir(); ok {
+		return []string{filepath.Join(dir, sharedManagedFileName)}, nil
+	}
 	dir, err := Dir()
 	if err != nil {
 		return nil, err
@@ -91,7 +98,19 @@ type Probe struct {
 
 // DefaultProbe returns the probe of this OS.
 func DefaultProbe() Probe {
-	return Probe{Sources: Sources, Lstat: os.Lstat, RequireSystemControlled: systemtrust.RequireManagedFile}
+	return Probe{Sources: Sources, Lstat: os.Lstat, RequireSystemControlled: requireManagedFile}
+}
+
+// requireManagedFile is systemtrust.RequireManagedFile, except for the file
+// of the test seam. The account that sets the variable of the seam controls
+// the test, so a check of the owner adds nothing there. A test cannot pass
+// the check without root, because the check wants root to own each folder
+// from /.
+func requireManagedFile(path string) error {
+	if dir, ok := testSeamDir(); ok && filepath.Dir(path) == filepath.Clean(dir) {
+		return nil
+	}
+	return systemtrust.RequireManagedFile(path)
 }
 
 // warned holds the paths whose check failed in this process. A tool can

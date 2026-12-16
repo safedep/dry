@@ -146,6 +146,9 @@ case managed.LoadedUnconfigured:
 }
 ```
 
+`cloudtarget.Resolve` takes the snapshot and the login, and returns the tenant and the API address
+that the file decides (see [Cloud Target](cloud-target.md)).
+
 `Load` returns one `Snapshot`. It has a mode of its own, `LoadedMode`, with one value more than
 `Mode`: `invalid_config`. `Detect` never returns that value, so code that switches on the three modes of
 `Detect` does not change.

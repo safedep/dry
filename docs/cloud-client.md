@@ -18,6 +18,11 @@ defer client.Close()
 `NewDataPlaneClient` and `NewControlPlaneClient` keep their signatures and make the same connection
 as before. `cloud.WithDialOptions` passes other gRPC dial options.
 
+## The tenant and the API endpoint
+
+`cloudtarget.Resolve` returns the tenant and the API address that a tool must use. A cloud config
+file wins over the login. See [Cloud Target](cloud-target.md).
+
 ## Rules
 
 - **Dial options are trusted code.** The client does not check them. `grpc.WithAuthority` together

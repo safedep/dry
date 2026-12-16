@@ -70,6 +70,10 @@ var now = time.Now
 //     cannot read it, PrepareSystemDir adds the read entry of Users to its
 //     DACL and keeps the other entries. A deny entry that still stops Users
 //     is an error.
+//   - On Linux and macOS a link that root owns to a folder that passes the
+//     check is an error, and PrepareSystemDir changes nothing. A
+//     configuration tool can own that folder, and only root can create the
+//     link.
 //   - A file, a link or a junction at path moves aside as a folder that is
 //     not safe does, and a new folder is created. PrepareSystemDir never
 //     follows a link: the move renames the link and not its target. Another

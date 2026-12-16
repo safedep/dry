@@ -277,6 +277,32 @@ func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	assert.Equal(t, os.ModeDir|0o700, mode)
 }
 
+// A configuration tool can link the folder to a folder of the system that it
+// owns. A move of the link would drop that policy without an error, so a link
+// that root owns to a folder that passes the check is an error, and the link
+// and its target stay as they are.
+func TestPrepareSystemDirRefusesALinkThatRootOwnsToASystemFolder(t *testing.T) {
+	requireRoot(t)
+	root := rootTempDir(t)
+	require.NoError(t, os.Chmod(root, 0o755))
+	target := filepath.Join(root, "store")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "config.yml"), []byte("paranoid: true\n"), 0o644))
+	dir := filepath.Join(root, "safedep")
+	require.NoError(t, os.Symlink(target, dir))
+
+	res, err := PrepareSystemDir(dir)
+
+	require.ErrorContains(t, err, "is a link to a system folder")
+	assert.Equal(t, Prepared{}, res)
+	got, err := os.Readlink(dir)
+	require.NoError(t, err)
+	assert.Equal(t, target, got)
+	data, err := os.ReadFile(filepath.Join(target, "config.yml"))
+	require.NoError(t, err)
+	assert.Equal(t, "paranoid: true\n", string(data))
+}
+
 // Another account can create a file or a link at the path in a sticky
 // parent before the setup runs. A refusal would block each setup until a
 // person deletes the entry, so the entry moves aside. A link at the path can

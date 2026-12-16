@@ -116,6 +116,7 @@ changed a folder, and `MovedAside` is the new path of a folder, a file or a link
 | root owns it, but other accounts can change it | a repair in place: the group stays, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
 | fails the check of a system folder | | moves aside, and a new folder takes its place |
 | passes the check | no change | no change, or a read entry for `Users` when `Users` cannot read it. The other entries stay. A deny entry that still stops `Users` is an error |
+| a link that root owns to a folder that passes the check | an error, and no change: a configuration tool can own the folder | |
 | a link, a junction or a file | moves aside, and a new folder takes its place | moves aside, and a new folder takes its place |
 
 - An entry moves aside to `<name>.untrusted-<UTC time>-<random>`, as

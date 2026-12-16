@@ -40,6 +40,10 @@ func prepareSystemDir(path string) (Prepared, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return createSystemDir(path, Prepared{})
 	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR):
+		if isSystemFolderLink(path) {
+			return Prepared{}, fmt.Errorf("systemtrust: %s is a link to a system folder, and PrepareSystemDir does not move "+
+				"or change a link. Change the folder with the tool that owns it, or delete the link, then run the setup again", path)
+		}
 		// A file or a link at path moves aside as a folder of another
 		// account does. A refusal would let an account that can create an
 		// entry in a sticky parent block each setup.
@@ -59,6 +63,26 @@ func prepareSystemDir(path string) (Prepared, error) {
 	}
 	_ = f.Close()
 	return moveAsideAndCreate(path, "was owned by another account")
+}
+
+// isSystemFolderLink reports whether path is a link that root owns to a
+// folder that passes the check. A configuration tool can link the folder to
+// one that it owns. A move of the link would drop the policy of that tool
+// without an error, and only root can create such a link.
+func isSystemFolderLink(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(resolved)
+	return err == nil && target.IsDir() && requireSystemDir(resolved) == nil
 }
 
 // moveAsideAndCreate renames the entry at path and creates a new folder. A

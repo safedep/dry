@@ -3,6 +3,7 @@ package managed
 import (
 	"errors"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -243,6 +244,8 @@ func boolOr(b *bool, def bool) bool {
 	return *b
 }
 
+var bareZeroAfterDays = regexp.MustCompile(`^[0-9]+d0$`)
+
 // maxStaleAfter is the upper end of the range of cloud.stale_after.
 const maxStaleAfter = 90 * 24 * time.Hour
 
@@ -250,8 +253,11 @@ const maxStaleAfter = 90 * 24 * time.Hour
 // or 1d12h, and checks the range from 1 hour to 90 days. The errors never
 // quote the value, because a person can paste an API key into the file.
 func parseStaleAfter(s string) (time.Duration, error) {
+	// The schema pattern takes no white space at the ends and no bare 0 after
+	// the days, so the reader refuses both too. Otherwise Marshal refuses a
+	// file that Load took.
 	d, err := duration.Parse(s)
-	if err != nil {
+	if err != nil || strings.TrimSpace(s) != s || bareZeroAfterDays.MatchString(s) {
 		return 0, errors.New("must be a duration, such as 7d, 36h or 1d12h")
 	}
 	if d < time.Hour || d > maxStaleAfter {

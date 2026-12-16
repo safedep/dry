@@ -18,7 +18,7 @@
         "tenant": { "description": "The tenant domain, as team.org.safedep.io. Required when the cloud link is on.", "$ref": "#/$defs/tenant" },
         "endpoint_url": { "description": "The SafeDep API. Default https://api.safedep.io.", "type": "string", "pattern": "^https://[^/@?#\\s]+(/[^\\s]*)?$" },
         "api_key_file": { "description": "The API key file. Default: the cloud/api-key file in the machine folder of SafeDep.", "$ref": "#/$defs/absolutePath" },
-        "stale_after": { "description": "With no policy fetch for this time, the endpoint warns and reports. A duration of the Go time package, such as 36h or 90m, with an optional leading count of days, such as 7d or 1d12h. From 1h to 90d: the tools check the range, because a pattern cannot. Default 7d.", "type": "string", "pattern": "^\\s*([0-9]+d(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))*|\\+?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)\\s*$" }
+        "stale_after": { "description": "With no policy fetch for this time, the endpoint warns and reports. A duration of the Go time package, such as 36h or 90m, with an optional leading count of days, such as 7d or 1d12h. From 1h to 90d: the tools check the range, because a pattern cannot. Default 7d.", "type": "string", "pattern": "^([0-9]+d(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))*|\\+?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)$" }
       },
       "if": {
         "anyOf": [

@@ -83,6 +83,9 @@ func TestTheSchemaRefusesTheFaultsOfAPerson(t *testing.T) {
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 7 days}\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1.5d}\n",
 		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: -1h}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: 1d0}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: \" 7d\"}\n",
+		"version: 1\ncloud: {tenant: a.b.safedep.io, stale_after: \"7d\u00a0\"}\n",
 		"version: 1\nmin_cli_version: 1.8.0-01\ncloud: {tenant: a.b.safedep.io}\n",
 		"version: 1\nmin_cli_version: 1.8.0-rc.01\ncloud: {tenant: a.b.safedep.io}\n",
 	} {

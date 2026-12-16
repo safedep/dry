@@ -86,6 +86,11 @@ func NewSyncClient(toolName string, toolVersion string, transport EventTransport
 		ReadyToTrip: func(counts gobreaker.Counts) bool {
 			return counts.ConsecutiveFailures >= 5
 		},
+		// An entitlement denial is an answer of a healthy server, not a
+		// failure. Sync drops the events, so the breaker must not open on it.
+		IsSuccessful: func(err error) bool {
+			return err == nil || isEntitlementDenial(err)
+		},
 		OnStateChange: func(name string, from gobreaker.State, to gobreaker.State) {
 			log.Infof("Circuit breaker %s: %s -> %s", name, from, to)
 		},
@@ -299,6 +304,9 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 		resp, err := c.breaker.Execute(func() (*servicev1.SyncEventsResponse, error) {
 			return c.transport.Send(ctx, req)
 		})
+		if isEntitlementDenial(err) {
+			return totalSynced, c.dropAllPending(err)
+		}
 		if err != nil {
 			return totalSynced, fmt.Errorf("endpointsync: sync failed: %w", err)
 		}
@@ -316,9 +324,14 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 		}
 
 		// The server reports a failure per event only when a retry cannot fix
-		// it. It fails the whole RPC for a failure that a retry can fix. So the
-		// client drops every failed event, with an unknown code too. The one
-		// exception is QUOTA_EXCEEDED: the event stays pending for the next Sync.
+		// it. It fails the whole RPC for a failure that a retry can fix, and
+		// the batch then stays pending. So the client drops every failed event,
+		// with an unknown code too. The one exception is QUOTA_EXCEEDED: the
+		// event stays pending for the next Sync.
+		//
+		// A tenant with no entitlement fails the whole RPC with
+		// PermissionDenied and the reason ENTITLEMENT_NOT_AVAILABLE. A retry
+		// cannot fix that, so dropAllPending drops every pending event above.
 		var droppedIDs []string
 		for _, fe := range resp.GetFailedEvents() {
 			if fe.GetErrorCode() == servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED {
@@ -345,6 +358,21 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 			return totalSynced, nil
 		}
 	}
+}
+
+// dropAllPending drops every pending event after an entitlement denial. An
+// expired subscription would otherwise fill the log until Emit returns
+// ErrWALFull. It returns an error that wraps ErrNotEntitled and denial.
+func (c *SyncClient) dropAllPending(denial error) error {
+	dropped, err := c.store.dropPending()
+	if err != nil {
+		return fmt.Errorf("endpointsync: failed to drop events after an entitlement denial: %w", err)
+	}
+	if err := c.store.purge(); err != nil {
+		log.Errorf("endpointsync: failed to purge dropped events: %v", err)
+	}
+	log.Warnf("endpointsync: the server refused sync with ENTITLEMENT_NOT_AVAILABLE, %d pending events dropped", dropped)
+	return fmt.Errorf("%w: %d pending events dropped: %w", ErrNotEntitled, dropped, denial)
 }
 
 // CheckIn reports endpoint presence to the server without events. The

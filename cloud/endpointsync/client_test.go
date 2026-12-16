@@ -7,9 +7,15 @@ import (
 	"testing"
 
 	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
+	errorv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/error/v1"
 	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
+	gobreaker "github.com/sony/gobreaker/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/safedep/dry/usefulerror"
 )
 
 func newTestClient(t *testing.T, transport EventTransport, opts ...SyncOption) *SyncClient {
@@ -331,6 +337,122 @@ func TestSyncDrainAfterFailedBatch(t *testing.T) {
 			if tc.wantSends > 1 {
 				assert.NotElementsMatch(t, sent[0], sent[1])
 			}
+		})
+	}
+}
+
+// switchTransport fails every Send with fail while fail is set, and
+// confirms every event otherwise.
+type switchTransport struct {
+	mockTransport
+	fail  error
+	sends int
+}
+
+func newSwitchTransport(fail error) *switchTransport {
+	st := &switchTransport{fail: fail}
+	st.sendFunc = func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
+		st.sends++
+		if st.fail != nil {
+			return nil, st.fail
+		}
+		ids := make([]string, len(req.GetEvents()))
+		for i, e := range req.GetEvents() {
+			ids[i] = e.GetEventId()
+		}
+		return &servicev1.SyncEventsResponse{ConfirmedEventIds: ids}, nil
+	}
+	return st
+}
+
+func entitlementDenial() error {
+	return usefulerror.NewStatus(codes.PermissionDenied, "no entitlement").
+		WithReason(errorv1.ErrorReason_ERROR_REASON_ENTITLEMENT_NOT_AVAILABLE).Err()
+}
+
+// An expired subscription fails every SyncEvents RPC. Kept events would fill
+// the log until Emit returns ErrWALFull, so the client drops them. Any other
+// RPC error keeps them for the next Sync.
+func TestSyncAfterAnRPCError(t *testing.T) {
+	cases := []struct {
+		name        string
+		err         error
+		wantDropped bool
+	}{
+		{name: "entitlement denial drops every pending event", err: entitlementDenial(), wantDropped: true},
+		{name: "plain PermissionDenied keeps the events", err: status.Error(codes.PermissionDenied, "no role")},
+		{
+			name: "PermissionDenied with another reason keeps the events",
+			err: usefulerror.NewStatus(codes.PermissionDenied, "quota").
+				WithReason(errorv1.ErrorReason_ERROR_REASON_QUOTA_EXCEEDED).Err(),
+		},
+		{name: "Unavailable keeps the events", err: status.Error(codes.Unavailable, "down")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := newSwitchTransport(tc.err)
+			client := newTestClient(t, transport, WithBatchSize(2))
+			emitSessionSummaries(t, client, 5)
+
+			synced, err := client.Sync(context.Background())
+			require.Error(t, err)
+			assert.Equal(t, 0, synced)
+			assert.Equal(t, 1, transport.sends)
+			if tc.wantDropped {
+				require.ErrorIs(t, err, ErrNotEntitled)
+				assert.Contains(t, err.Error(), "5 pending events dropped")
+			} else {
+				require.NotErrorIs(t, err, ErrNotEntitled)
+			}
+			requirePendingCountInvariant(t, client.eventWriter)
+
+			transport.fail = nil
+			synced, err = client.Sync(context.Background())
+			require.NoError(t, err)
+			if tc.wantDropped {
+				assert.Equal(t, 0, synced)
+				assert.Equal(t, 1, transport.sends)
+			} else {
+				assert.Equal(t, 5, synced)
+			}
+			requirePendingCountInvariant(t, client.eventWriter)
+		})
+	}
+}
+
+// The breaker opens after five failed calls in a row. An entitlement denial
+// is an answer of a healthy server, so it must not open the breaker and hold
+// back the events of a renewed subscription.
+func TestSyncBreakerAfterRPCErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantOpen bool
+	}{
+		{name: "entitlement denials do not open the breaker", err: entitlementDenial()},
+		{name: "Unavailable opens the breaker", err: status.Error(codes.Unavailable, "down"), wantOpen: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := newSwitchTransport(tc.err)
+			client := newTestClient(t, transport)
+			for range 6 {
+				emitSessionSummaries(t, client, 1)
+				_, err := client.Sync(context.Background())
+				require.Error(t, err)
+			}
+
+			transport.fail = nil
+			emitSessionSummaries(t, client, 1)
+			synced, err := client.Sync(context.Background())
+			if tc.wantOpen {
+				require.ErrorIs(t, err, gobreaker.ErrOpenState)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, synced)
 		})
 	}
 }

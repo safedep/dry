@@ -141,6 +141,17 @@ failure that a retry can fix, and the events stay pending. So `Sync()` drops eve
 server reports as failed, except `EVENT_ERROR_CODE_QUOTA_EXCEEDED`. That event stays pending for the
 next `Sync()`, and a batch that holds only such events stops the sync round.
 
+A tenant with no entitlement for endpoint sync fails the whole RPC with `PermissionDenied` and the
+reason `ERROR_REASON_ENTITLEMENT_NOT_AVAILABLE`. A retry cannot fix that, and an expired
+subscription would fill the WAL until `Emit()` returns `ErrWALFull`. So `Sync()` drops every pending
+event of the WAL, writes one warning with the count, and returns an error that wraps
+`ErrNotEntitled`.
+
+- `Sync()` matches on the reason, not on the code alone. A `PermissionDenied` with no reason or with
+  another reason, such as a key with no role, keeps the events pending, as every other RPC error does.
+- The circuit breaker counts an entitlement denial as a success, because a healthy server sent it.
+  So the breaker stays closed, and the first `Sync()` after a renewal sends at once.
+
 ```go
 // Sync with a timeout
 ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -399,6 +410,7 @@ if cfg.Locked {
 | Error | Meaning | Action |
 |-------|---------|--------|
 | `ErrWALFull` | WAL has reached MaxPending limit | Run sync, then continue emitting |
+| `ErrNotEntitled` | The tenant has no entitlement for endpoint sync. `Sync()` dropped every pending event | Tell the user. Do not retry at once |
 | `ErrMissingTransport` | No transport provided to NewSyncClient | Programming error, fix caller |
 | `ErrMissingIdentity` | No identity resolver provided | Programming error, fix caller |
 | `ErrNoMachineID` | No step names the endpoint, and the resolver cannot read the machine id of the host | Set `SAFEDEP_ENDPOINT_ID`, or write the endpoint id file on a managed endpoint |

@@ -105,7 +105,9 @@ func createSystemDir(path string, res Prepared) (Prepared, error) {
 }
 
 // repairDir sets the owner and the mode through the open handle, so a link
-// that appears at path later does not move the change.
+// that appears at path later does not move the change. An existing folder
+// keeps its group, because the members of the group can need to read the
+// files in it. The group loses its write bit, so it cannot change them.
 func repairDir(f *os.File, path string, created bool) (bool, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -121,7 +123,7 @@ func repairDir(f *os.File, path string, created bool) (bool, error) {
 	}
 	mode &^= 0o022
 	changed := false
-	if stat.Uid != 0 || stat.Gid != 0 {
+	if stat.Uid != 0 || (created && stat.Gid != 0) {
 		if err := f.Chown(0, 0); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to make root the owner of %s: %w", path, err)
 		}

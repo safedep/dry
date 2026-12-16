@@ -74,6 +74,31 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{}, res)
 
+	// A folder that only SYSTEM and Administrators can open passes the check,
+	// but a tool that runs as a user cannot read the managed file in it and
+	// uses the config of the user. The setup adds the read entry of Users
+	// and keeps the other entries.
+	applySDDL(t, dir, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;S-1-5-32-551)")
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{Changed: true}, res)
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	assert.True(t, usersCanRead(sd, dir))
+	control, _, err := sd.Control()
+	require.NoError(t, err)
+	assert.NotZero(t, control&windows.SE_DACL_PROTECTED, "the DACL stays protected")
+	assert.Contains(t, sd.String(), "S-1-5-32-551", "the other entries stay")
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res)
+
+	// A deny entry that stops Users is an error, not a silent pass.
+	applySDDL(t, dir, "O:BAD:P(D;;FR;;;BU)"+lockedFolderSDDL[len("O:BAD:P"):])
+	_, err = PrepareSystemDir(dir)
+	require.ErrorIs(t, err, ErrNotSystemControlled)
+	applySDDL(t, dir, lockedFolderSDDL)
+
 	// A program that holds the folder open without FILE_SHARE_DELETE does
 	// not stop the check of a folder that needs no move.
 	held, err := windows.CreateFile(windows.StringToUTF16Ptr(dir), windows.GENERIC_READ,

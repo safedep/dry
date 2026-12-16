@@ -60,13 +60,16 @@ var now = time.Now
 //     folder that fails the check stops the setup until that program closes
 //     the file.
 //   - On Linux and macOS a folder that root owns, but that other accounts
-//     can change, is repaired in place through an open handle. It gets the
-//     group 0, and loses the write bits of its group and of other accounts.
+//     can change, is repaired in place through an open handle. It keeps its
+//     group, and loses the write bits of its group and of other accounts.
 //     It keeps its other bits, such as the setgid bit. On macOS its ACL is
 //     removed. The repair keeps the entries in the folder as they are. Each
 //     file keeps its own owner and mode, and a reader checks each file with
 //     RequireManagedFile.
-//   - On Windows a folder that passes the check is used as it is.
+//   - On Windows a folder that passes the check is used as it is. When Users
+//     cannot read it, PrepareSystemDir adds the read entry of Users to its
+//     DACL and keeps the other entries. A deny entry that still stops Users
+//     is an error.
 //   - A file, a link or a junction at path moves aside as a folder that is
 //     not safe does, and a new folder is created. PrepareSystemDir never
 //     follows a link: the move renames the link and not its target. Another
@@ -107,6 +110,9 @@ func PrepareSystemDir(path string) (Prepared, error) {
 // PrepareSystemDir first. On macOS the existing folder must also have no
 // ACL, because a new file takes the inheritable entries of its folder.
 //
+// A link at path stays: WriteSystemFile returns nil when the link passes
+// RequireManagedFile and its target holds data, and an error otherwise.
+//
 // It writes only when the file differs: other bytes, or an owner, a group or
 // a mode other than root, 0 and 0644 on Linux and macOS, an ACL on macOS, or
 // an ACL that fails the check on Windows. A write of the same bytes changes the time of the
@@ -135,6 +141,9 @@ func WriteSystemFile(path string, data []byte) (bool, error) {
 	if err := requireNoFolderACL(dir); err != nil {
 		return false, fmt.Errorf("systemtrust: failed to write %s: %w", path, err)
 	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return changed, keepLink(path, data)
+	}
 	if !sameSystemFile(path, data) {
 		if err := writeSystemFile(path, data); err != nil {
 			return changed, fmt.Errorf("systemtrust: failed to write %s: %w", path, err)
@@ -142,6 +151,26 @@ func WriteSystemFile(path string, data []byte) (bool, error) {
 		changed = true
 	}
 	return changed, RequireManagedFile(path)
+}
+
+// keepLink accepts a link at path only when it passes the check and its
+// target holds data. A configuration tool, such as the environment.etc option
+// of NixOS, links the file to a target that it owns. A new file in place of
+// the link would stop the changes of that tool, so WriteSystemFile never
+// replaces a link and never writes its target.
+func keepLink(path string, data []byte) error {
+	if err := RequireManagedFile(path); err != nil {
+		return err
+	}
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("systemtrust: failed to read %s: %w", path, err)
+	}
+	if !bytes.Equal(old, data) {
+		return fmt.Errorf("systemtrust: %s is a link, and WriteSystemFile does not replace a link or write its target. "+
+			"Change the target with the tool that owns it, or delete the link, then run the setup again", path)
+	}
+	return nil
 }
 
 // requireSystemDir checks a folder that holds managed files, as

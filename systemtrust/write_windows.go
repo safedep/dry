@@ -115,7 +115,7 @@ func prepareSystemDir(path string) (Prepared, error) {
 			return Prepared{}, err
 		}
 		if requireDirectoryControl(current, path) == nil {
-			return Prepared{}, nil
+			return letUsersRead(handle, name, path, current)
 		}
 	}
 	if !movable {
@@ -219,6 +219,12 @@ func systemFileAccess(path string, _ os.FileInfo) bool {
 	if err != nil || validateAdministrativeControl(sd, path, writeRights) != nil {
 		return false
 	}
+	return usersCanRead(sd, path)
+}
+
+// usersCanRead reports whether Users can read the object of sd. A deny entry
+// counts as a refusal.
+func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 	entries, err := daclEntries(sd, path)
 	if err != nil {
 		return false
@@ -237,6 +243,78 @@ func systemFileAccess(path string, _ os.FileInfo) bool {
 		}
 	}
 	return read
+}
+
+// letUsersRead adds a read entry for Users to a folder that passes the check
+// but that Users cannot read. A tool that runs as a user cannot then read the
+// managed file in it, and it uses the config of the user instead. The new
+// entry inherits to the entries in the folder. The other entries and the
+// protection of the DACL stay as they are, so an administrator keeps the
+// rules that they set.
+func letUsersRead(handle windows.Handle, name *uint16, path string, sd *windows.SECURITY_DESCRIPTOR) (Prepared, error) {
+	if usersCanRead(sd, path) {
+		return Prepared{}, nil
+	}
+	writable, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return Prepared{}, fmt.Errorf("systemtrust: failed to open %s to let Users read it: %w", path, err)
+	}
+	defer func() { _ = windows.CloseHandle(writable) }()
+	if !sameObject(handle, writable) {
+		return Prepared{}, notControlled("another account replaced %s while the setup ran", path)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return Prepared{}, fmt.Errorf("systemtrust: failed to read the DACL of %s: %w", path, err)
+	}
+	control, _, err := sd.Control()
+	if err != nil {
+		return Prepared{}, fmt.Errorf("systemtrust: failed to read the DACL of %s: %w", path, err)
+	}
+	users, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	if err != nil {
+		return Prepared{}, err
+	}
+	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: usersRead,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+		Trustee: windows.TRUSTEE{
+			TrusteeForm:  windows.TRUSTEE_IS_SID,
+			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeValue: windows.TrusteeValueFromSID(users),
+		},
+	}}, dacl)
+	if err != nil {
+		return Prepared{}, fmt.Errorf("systemtrust: failed to add a read entry for Users to %s: %w", path, err)
+	}
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err := windows.SetSecurityInfo(writable, windows.SE_FILE_OBJECT, info, nil, nil, acl, nil); err != nil {
+		return Prepared{}, fmt.Errorf("systemtrust: failed to let Users read %s: %w", path, err)
+	}
+	res := Prepared{Changed: true}
+	current, err := securityOf(writable, path)
+	if err != nil {
+		return res, err
+	}
+	if !usersCanRead(current, path) {
+		return res, fmt.Errorf("%w: Users cannot read %s, so a tool that runs as a user does not read the managed files in it. "+
+			"Remove the deny entries of the folder, or delete it, then run the setup again", ErrNotSystemControlled, path)
+	}
+	log.Warnf("systemtrust: Users could not read %s, so the setup added a read entry for Users", path)
+	return res, nil
+}
+
+// sameObject reports whether two handles open the same file.
+func sameObject(a, b windows.Handle) bool {
+	var ia, ib windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(a, &ia) != nil || windows.GetFileInformationByHandle(b, &ib) != nil {
+		return false
+	}
+	return ia.VolumeSerialNumber == ib.VolumeSerialNumber && ia.FileIndexHigh == ib.FileIndexHigh && ia.FileIndexLow == ib.FileIndexLow
 }
 
 // writeSystemFile creates the temporary file with its descriptor in one call.

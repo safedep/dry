@@ -113,9 +113,9 @@ changed a folder, and `MovedAside` is the new path of a folder, a file or a link
 | --- | --- | --- |
 | none | a new folder: owner root, group 0 (wheel on macOS), mode `0755` | a new folder with the protected DACL `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`, set in the call that creates it |
 | root does not own it | moves aside, and a new folder takes its place | |
-| root owns it, but other accounts can change it | a repair in place: group 0, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
+| root owns it, but other accounts can change it | a repair in place: the group stays, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
 | fails the check of a system folder | | moves aside, and a new folder takes its place |
-| passes the check | no change | no change |
+| passes the check | no change | no change, or a read entry for `Users` when `Users` cannot read it. The other entries stay. A deny entry that still stops `Users` is an error |
 | a link, a junction or a file | moves aside, and a new folder takes its place | moves aside, and a new folder takes its place |
 
 - An entry moves aside to `<name>.untrusted-<UTC time>-<random>`, as
@@ -187,6 +187,9 @@ changes.
   not let `Users` read the file. A write of the same
   bytes changes the time of the file, and on macOS that starts each launchd job that watches the path.
   So a second run with the same bytes writes nothing.
+- It never replaces a link at the path and never writes its target. A configuration tool, such as the
+  `environment.etc` option of NixOS, links the file to a target that it owns. The write returns nil
+  when the link passes `RequireManagedFile` and its target holds the bytes, and an error otherwise.
 - The write goes to a temporary file in the same folder. The temporary file gets the owner and the
   mode, or on Windows the protected DACL `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a
   rename replaces the path. The default owner of a file that an administrator creates can be the

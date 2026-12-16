@@ -18,14 +18,14 @@ case err != nil:
 	return err
 }
 
-client, err := cloud.NewDataPlaneClientWithOptions("vet", creds, cloud.WithAddr(target.DataPlaneAddr))
+client, err := cloud.NewDataPlaneClientWithOptions("vet", creds, cloud.WithDataPlaneAddr(target.DataPlaneAddr))
 if err != nil {
 	return err
 }
 transport := endpointsync.NewGrpcTransport(client.Connection())
 ```
 
-The tool dials `Target.DataPlaneAddr` with `cloud.WithAddr`. Without the option the client dials the
+The tool dials `Target.DataPlaneAddr` with `cloud.WithDataPlaneAddr`. Without the option the client dials the
 variable or the default, and a `cloud.endpoint_url` of the shared managed file has no effect. A sync
 client, such as `endpointsync` or `configsync`, takes a transport that the tool builds on the
 connection of that client.

@@ -191,33 +191,49 @@ func TestClientDialOptions(t *testing.T) {
 }
 
 // A managed endpoint names its API in cloud.endpoint_url. The tool passes it
-// with WithAddr, and a user variable must not send the credential elsewhere.
-func TestClientWithAddr(t *testing.T) {
+// with WithDataPlaneAddr, and a user variable must not send the credential
+// elsewhere. A control plane client ignores the option, so a shared option
+// slice never sends the control plane token to the data plane host.
+func TestClientWithDataPlaneAddr(t *testing.T) {
 	const deadAddr = "127.0.0.1:1"
 	cases := []struct {
 		name    string
 		envAddr func(fake string) string
 		opts    func(fake string) []ClientOption
+		// wantData and wantControl say whether each plane reaches the fake.
+		wantData, wantControl bool
 	}{
 		{
-			name:    "no option dials the variable",
-			envAddr: func(fake string) string { return fake },
-			opts:    func(string) []ClientOption { return nil },
+			name:     "no option dials the variable",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return nil },
+			wantData: true, wantControl: true,
 		},
 		{
-			name:    "the option wins over the variable",
-			envAddr: func(string) string { return deadAddr },
-			opts:    func(fake string) []ClientOption { return []ClientOption{WithAddr(fake)} },
+			name:     "the option wins over the data plane variable",
+			envAddr:  func(string) string { return deadAddr },
+			opts:     func(fake string) []ClientOption { return []ClientOption{WithDataPlaneAddr(fake)} },
+			wantData: true, wantControl: false,
 		},
 		{
-			name:    "an empty option keeps the variable",
-			envAddr: func(fake string) string { return fake },
-			opts:    func(string) []ClientOption { return []ClientOption{WithAddr("")} },
+			name:     "an empty option keeps the variable",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return []ClientOption{WithDataPlaneAddr("")} },
+			wantData: true, wantControl: true,
 		},
 		{
 			name:    "the last option wins",
 			envAddr: func(string) string { return deadAddr },
-			opts:    func(fake string) []ClientOption { return []ClientOption{WithAddr(deadAddr), WithAddr(fake)} },
+			opts: func(fake string) []ClientOption {
+				return []ClientOption{WithDataPlaneAddr(deadAddr), WithDataPlaneAddr(fake)}
+			},
+			wantData: true, wantControl: false,
+		},
+		{
+			name:     "the control plane ignores the option",
+			envAddr:  func(fake string) string { return fake },
+			opts:     func(string) []ClientOption { return []ClientOption{WithKeepalive(), WithDataPlaneAddr(deadAddr)} },
+			wantData: false, wantControl: true,
 		},
 	}
 
@@ -236,8 +252,18 @@ func TestClientWithAddr(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				err = client.Connection().Invoke(ctx, "/test.v1.TestService/Call", &emptypb.Empty{}, &emptypb.Empty{})
-				require.Equal(t, codes.Unimplemented, status.Code(err), "the client dialed another address: %v", err)
-				assert.Len(t, fake.calls, 1)
+
+				want := tc.wantData
+				if plane.addrEnv == envControlPlaneAddr {
+					want = tc.wantControl
+				}
+				if want {
+					require.Equal(t, codes.Unimplemented, status.Code(err), "the client dialed another address: %v", err)
+					assert.Len(t, fake.calls, 1)
+					return
+				}
+				assert.NotEqual(t, codes.Unimplemented, status.Code(err))
+				assert.Empty(t, fake.calls)
 			})
 		}
 	}

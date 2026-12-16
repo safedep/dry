@@ -88,15 +88,28 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 	control, _, err := sd.Control()
 	require.NoError(t, err)
 	assert.NotZero(t, control&windows.SE_DACL_PROTECTED, "the DACL stays protected")
-	assert.Contains(t, sd.String(), "S-1-5-32-551", "the other entries stay")
+	assert.Contains(t, sd.String(), "(A;OICI;FR;;;BO)", "the other entries stay")
 	res, err = PrepareSystemDir(dir)
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{}, res)
 
-	// A deny entry that stops Users is an error, not a silent pass.
-	applySDDL(t, dir, "O:BAD:P(D;;FR;;;BU)"+lockedFolderSDDL[len("O:BAD:P"):])
+	// A deny entry for another account does not stop Users, so the folder
+	// stays as it is.
+	applySDDL(t, dir, "O:BAD:P(D;;FW;;;BG)"+lockedFolderSDDL[len("O:BAD:P"):])
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res)
+
+	// A deny entry that stops Users is an error, and the DACL stays.
+	denied := "O:BAD:P(D;;FR;;;BU)" + lockedFolderSDDL[len("O:BAD:P"):]
+	applySDDL(t, dir, denied)
+	before, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
 	_, err = PrepareSystemDir(dir)
 	require.ErrorIs(t, err, ErrNotSystemControlled)
+	after, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	assert.Equal(t, before.String(), after.String())
 	applySDDL(t, dir, lockedFolderSDDL)
 
 	// A program that holds the folder open without FILE_SHARE_DELETE does

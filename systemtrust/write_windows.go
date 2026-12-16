@@ -222,8 +222,7 @@ func systemFileAccess(path string, _ os.FileInfo) bool {
 	return usersCanRead(sd, path)
 }
 
-// usersCanRead reports whether Users can read the object of sd. A deny entry
-// counts as a refusal.
+// usersCanRead reports whether Users can read the object of sd.
 func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 	entries, err := daclEntries(sd, path)
 	if err != nil {
@@ -234,7 +233,7 @@ func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
 			continue
 		}
-		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+		if deniesUsersRead(ace) {
 			return false
 		}
 		if aceSid(ace).IsWellKnown(windows.WinBuiltinUsersSid) &&
@@ -254,6 +253,9 @@ func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 func letUsersRead(handle windows.Handle, name *uint16, path string, sd *windows.SECURITY_DESCRIPTOR) (Prepared, error) {
 	if usersCanRead(sd, path) {
 		return Prepared{}, nil
+	}
+	if hasDenyEntry(sd, path) {
+		return Prepared{}, usersCannotRead(path)
 	}
 	writable, err := openFolderNoFollow(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
 	if err != nil {
@@ -301,11 +303,43 @@ func letUsersRead(handle windows.Handle, name *uint16, path string, sd *windows.
 		return res, err
 	}
 	if !usersCanRead(current, path) {
-		return res, fmt.Errorf("%w: Users cannot read %s, so a tool that runs as a user does not read the managed files in it. "+
-			"Remove the deny entries of the folder, or delete it, then run the setup again", ErrNotSystemControlled, path)
+		return res, usersCannotRead(path)
 	}
 	log.Warnf("systemtrust: Users could not read %s, so the setup added a read entry for Users", path)
 	return res, nil
+}
+
+// hasDenyEntry reports whether the DACL has a deny entry that stops Users
+// from reading the object. A new allow entry does not lift it, so the setup
+// stops and changes nothing.
+func hasDenyEntry(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
+	entries, err := daclEntries(sd, path)
+	if err != nil {
+		return false
+	}
+	for _, ace := range entries {
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && deniesUsersRead(ace) {
+			return true
+		}
+	}
+	return false
+}
+
+// deniesUsersRead reports whether ace denies a read right to a group that
+// holds every standard user.
+func deniesUsersRead(ace *windows.ACCESS_ALLOWED_ACE) bool {
+	if ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE ||
+		ace.Mask&(usersRead|windows.GENERIC_READ|windows.GENERIC_EXECUTE|windows.GENERIC_ALL) == 0 {
+		return false
+	}
+	sid := aceSid(ace)
+	return sid.IsWellKnown(windows.WinBuiltinUsersSid) || sid.IsWellKnown(windows.WinWorldSid) ||
+		sid.IsWellKnown(windows.WinAuthenticatedUserSid) || sid.IsWellKnown(windows.WinInteractiveSid)
+}
+
+func usersCannotRead(path string) error {
+	return fmt.Errorf("%w: Users cannot read %s, so a tool that runs as a user does not read the managed files in it. "+
+		"Remove the deny entries of the folder, or delete it, then run the setup again", ErrNotSystemControlled, path)
 }
 
 // sameObject reports whether two handles open the same file.

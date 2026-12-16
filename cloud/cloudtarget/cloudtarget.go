@@ -34,8 +34,10 @@ const (
 	// says where the resolver found them.
 	SourceLogin Source = "login"
 
-	// SourceDefault is the address that cloud.NewDataPlaneClient dials:
-	// SAFEDEP_CLOUD_DATA_ADDR, else api.safedep.io:443.
+	// SourceDefault is the default address. In managed mode it is always
+	// api.safedep.io:443. In the other modes it is the address that
+	// cloud.NewDataPlaneClient dials: SAFEDEP_CLOUD_DATA_ADDR, else
+	// api.safedep.io:443.
 	SourceDefault Source = "default"
 )
 
@@ -93,16 +95,19 @@ type Target struct {
 //
 // The cloud config file wins over the login:
 //   - In managed mode, cloud.tenant of the shared managed file is the tenant,
-//     and cloud.endpoint_url is the API. The URL wins also over
-//     SAFEDEP_CLOUD_DATA_ADDR, because a user can set that variable. The
-//     address takes the host and the port of the URL, with 443 as the
-//     default port, and drops the path.
+//     and cloud.endpoint_url is the API. The address takes the host and the
+//     port of the URL, with 443 as the default port, and drops the path.
+//     With no cloud.endpoint_url the address is api.safedep.io:443. Managed
+//     mode never reads SAFEDEP_CLOUD_DATA_ADDR, because a user can set that
+//     variable and send the key and the events of the managed tenant to
+//     another host.
 //   - In user mode, cloud.tenant of the user cloud file is the tenant. The
 //     user cloud file has no cloud.endpoint_url.
-//   - A key that the file does not set, and every value in unconfigured and
-//     invalid_config mode, comes from the login as before: the tenant of the
-//     credentials, and the address that cloud.NewDataPlaneClient dials. In
-//     invalid_config mode the tool reports Snapshot.Err itself.
+//   - A tenant that the file does not set, and every value in user,
+//     unconfigured and invalid_config mode that no file sets, comes from the
+//     login as before: the tenant of the credentials, and the address that
+//     cloud.NewDataPlaneClient dials. In invalid_config mode the tool reports
+//     Snapshot.Err itself.
 //
 // A file that names a tenant other than the tenant of the login is an error
 // that is a *TenantMismatchError. The tool must not send the credential of
@@ -128,6 +133,7 @@ func Resolve(snap managed.Snapshot, login *cloud.Credentials) (Target, error) {
 	switch snap.Mode {
 	case managed.LoadedManaged:
 		fileSource = SourceManagedFile
+		t.DataPlaneAddr = apiaddr.DataPlaneDefault
 	case managed.LoadedUser:
 		fileSource = SourceUserCloudFile
 	default:

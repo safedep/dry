@@ -25,14 +25,16 @@ connection of that client.
 | Value | Managed mode | User mode | Unconfigured or `invalid_config` mode |
 | --- | --- | --- | --- |
 | Tenant | `cloud.tenant` of the shared managed file, else the login | `cloud.tenant` of the user cloud file | the login |
-| API address | `cloud.endpoint_url` of the shared managed file, else the default | the default | the default |
+| API address | `cloud.endpoint_url` of the shared managed file, else `api.safedep.io:443` | `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443` | `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443` |
 
 ## Rules
 
-- The default address is `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443`, as
-  `cloud.NewDataPlaneClient` dials. `cloud.endpoint_url` wins over the variable, because a user can
-  set the variable. The address takes the host and the port of the URL, with 443 as the default
-  port.
+- Managed mode never reads `SAFEDEP_CLOUD_DATA_ADDR`. A user can set the variable, and it must not
+  send the key and the events of the managed tenant to another host. With no `cloud.endpoint_url`
+  the address is `api.safedep.io:443`.
+- In the other modes the default address is `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443`,
+  as `cloud.NewDataPlaneClient` dials.
+- The address takes the host and the port of `cloud.endpoint_url`, with 443 as the default port.
 - A file that names a tenant other than the tenant of the login gives a `*TenantMismatchError`. It
   wraps `ErrTenantMismatch` and names the file, both tenants and the source of the login. The tool
   never sends the credential of one tenant with the name of another.

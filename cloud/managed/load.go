@@ -111,6 +111,13 @@ type Snapshot struct {
 	// *ConfigError. For the user cloud file, Err also wraps the error of
 	// cloud.ReadUserCloudFile and cloud.ErrInvalidUserCloudFile.
 	Err error
+
+	// file is the path of a user cloud file that names no tenant, in
+	// unconfigured mode. Source is empty there.
+	file string
+	// fileEnabled is cloud.enabled as the file holds it, before Load turns
+	// the cloud link off in unconfigured mode. Gate reads it.
+	fileEnabled *bool
 }
 
 // Load reads the config of this machine and decides its mode.
@@ -136,6 +143,7 @@ type Snapshot struct {
 // returns invalid_config for a managed source, Detect returns managed.
 func Load() Snapshot {
 	s := load()
+	s.fileEnabled = s.Document.Cloud.Enabled
 	if s.Mode == LoadedInvalidConfig || s.Mode == LoadedUnconfigured {
 		off := false
 		s.Document.Cloud.Enabled = &off
@@ -230,7 +238,7 @@ func loadUser() Snapshot {
 		}
 	}
 	if f.Tenant == "" {
-		s.Mode, s.Source = LoadedUnconfigured, ""
+		s.Mode, s.Source, s.file = LoadedUnconfigured, "", path
 	}
 	return s
 }

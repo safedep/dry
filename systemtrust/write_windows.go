@@ -240,13 +240,14 @@ func hasAnyDenyEntry(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 	return false
 }
 
-// usersCanRead reports whether Users can read the object of sd.
+// usersCanRead reports whether Users can read the object of sd. Windows reads
+// the entries in order, explicit before inherited, so the first entry that
+// allows or denies the read decides.
 func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 	entries, err := daclEntries(sd, path)
 	if err != nil {
 		return false
 	}
-	read := false
 	for _, ace := range entries {
 		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
 			continue
@@ -254,12 +255,12 @@ func usersCanRead(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 		if deniesUsersRead(ace) {
 			return false
 		}
-		if aceSid(ace).IsWellKnown(windows.WinBuiltinUsersSid) &&
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && aceSid(ace).IsWellKnown(windows.WinBuiltinUsersSid) &&
 			(ace.Mask&usersRead == usersRead || ace.Mask&(windows.GENERIC_READ|windows.GENERIC_ALL) != 0) {
-			read = true
+			return true
 		}
 	}
-	return read
+	return false
 }
 
 // letUsersRead adds a read entry for Users to a folder that passes the check
@@ -327,16 +328,17 @@ func letUsersRead(handle windows.Handle, name *uint16, path string, sd *windows.
 	return res, nil
 }
 
-// hasDenyEntry reports whether the DACL has a deny entry that stops Users
-// from reading the object. A new allow entry does not lift it, so the setup
-// stops and changes nothing.
+// hasDenyEntry reports whether the DACL has an explicit deny entry that stops
+// Users from reading the object. The new allow entry is explicit, so it comes
+// after such an entry and does not lift it, and the setup stops and changes
+// nothing. An inherited deny entry comes after the new allow entry.
 func hasDenyEntry(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
 	entries, err := daclEntries(sd, path)
 	if err != nil {
 		return false
 	}
 	for _, ace := range entries {
-		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && deniesUsersRead(ace) {
+		if ace.Header.AceFlags&(windows.INHERIT_ONLY_ACE|windows.INHERITED_ACE) == 0 && deniesUsersRead(ace) {
 			return true
 		}
 	}

@@ -310,3 +310,30 @@ func inheritsUsersWrite(t *testing.T, path string) bool {
 	}
 	return false
 }
+
+// Windows reads the entries of a DACL in order, explicit before inherited. An
+// explicit read entry of Users wins over an inherited deny entry, so such a
+// folder needs no change and no error. An explicit deny entry wins over the
+// read entry that the setup adds, so the setup stops before it changes the
+// DACL.
+func TestUsersCanReadFollowsTheOrderOfTheEntries(t *testing.T) {
+	tests := []struct {
+		name     string
+		sddl     string
+		canRead  bool
+		denyStop bool
+	}{
+		{name: "explicit read before an inherited deny", sddl: "O:BAD:(A;;0x1200a9;;;BU)(D;ID;FR;;;BU)", canRead: true},
+		{name: "explicit deny before a read", sddl: "O:BAD:(D;;FR;;;BU)(A;;0x1200a9;;;BU)", denyStop: true},
+		{name: "inherited deny and no read", sddl: "O:BAD:(A;;FA;;;BA)(D;ID;FR;;;BU)"},
+		{name: "deny for Guests", sddl: "O:BAD:(D;;FW;;;BG)(A;;0x1200a9;;;BU)", canRead: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+			require.NoError(t, err)
+			assert.Equal(t, tc.canRead, usersCanRead(sd, "folder"))
+			assert.Equal(t, tc.denyStop, hasDenyEntry(sd, "folder"))
+		})
+	}
+}

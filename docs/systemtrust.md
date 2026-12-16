@@ -189,7 +189,8 @@ changes.
   So a second run with the same bytes writes nothing.
 - It never replaces a link at the path and never writes its target. A configuration tool, such as the
   `environment.etc` option of NixOS, links the file to a target that it owns. The write returns nil
-  when the link passes `RequireManagedFile` and its target holds the bytes, and an error otherwise.
+  when the link passes `RequireManagedFile`, every account can read its target, and its target holds
+  the bytes. It returns an error otherwise.
 - The write goes to a temporary file in the same folder. The temporary file gets the owner and the
   mode, or on Windows the protected DACL `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a
   rename replaces the path. The default owner of a file that an administrator creates can be the

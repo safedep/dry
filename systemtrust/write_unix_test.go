@@ -134,6 +134,12 @@ func TestWriteSystemFileKeepsALinkAtThePath(t *testing.T) {
 	data, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, "version: 1\n", string(data))
+
+	// A tool that runs as a user cannot read a target that only root reads,
+	// so the link is an error even when the target holds the bytes.
+	require.NoError(t, os.Chmod(target, 0o600))
+	_, err = WriteSystemFile(path, []byte("version: 1\n"))
+	require.ErrorContains(t, err, "cannot read")
 }
 
 // A user can create the folder before the installer does, and keep it open.

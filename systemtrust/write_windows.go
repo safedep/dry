@@ -390,3 +390,10 @@ func writeSystemFile(path string, data []byte) error {
 // A new file takes the protected DACL of the writer, so it inherits no entry
 // of its folder.
 func requireNoFolderACL(string) error { return nil }
+
+// everyoneCanRead reports whether Users can read the file that path names,
+// after its links.
+func everyoneCanRead(path string) bool {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	return err == nil && usersCanRead(sd, path)
+}

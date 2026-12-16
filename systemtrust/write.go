@@ -153,14 +153,18 @@ func WriteSystemFile(path string, data []byte) (bool, error) {
 	return changed, RequireManagedFile(path)
 }
 
-// keepLink accepts a link at path only when it passes the check and its
-// target holds data. A configuration tool, such as the environment.etc option
+// keepLink accepts a link at path only when it passes the check, every
+// account can read its target, and its target holds data. A configuration tool, such as the environment.etc option
 // of NixOS, links the file to a target that it owns. A new file in place of
 // the link would stop the changes of that tool, so WriteSystemFile never
 // replaces a link and never writes its target.
 func keepLink(path string, data []byte) error {
 	if err := RequireManagedFile(path); err != nil {
 		return err
+	}
+	if !everyoneCanRead(path) {
+		return fmt.Errorf("systemtrust: %s is a link to a file that other accounts cannot read, so a tool that runs as a user "+
+			"does not read it. Let every account read the target with the tool that owns it, then run the setup again", path)
 	}
 	old, err := os.ReadFile(path)
 	if err != nil {

@@ -226,3 +226,10 @@ func fillSystemFile(f *os.File, data []byte) error {
 	}
 	return errors.Join(err, f.Close())
 }
+
+// everyoneCanRead reports whether other accounts can read the file that path
+// names, after its links.
+func everyoneCanRead(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().Perm()&0o004 != 0
+}

@@ -74,6 +74,44 @@ func TestPrepareSystemDirKeepsAFolderThatPassesTheCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{}, res)
 
+	// A folder that only SYSTEM and Administrators can open passes the check,
+	// but a tool that runs as a user cannot read the managed file in it and
+	// uses the config of the user. The setup adds the read entry of Users
+	// and keeps the other entries.
+	applySDDL(t, dir, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;S-1-5-32-551)")
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{Changed: true}, res)
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	assert.True(t, usersCanRead(sd, dir))
+	control, _, err := sd.Control()
+	require.NoError(t, err)
+	assert.NotZero(t, control&windows.SE_DACL_PROTECTED, "the DACL stays protected")
+	assert.Contains(t, sd.String(), "(A;OICI;FR;;;BO)", "the other entries stay")
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res)
+
+	// A deny entry for another account does not stop Users, so the folder
+	// stays as it is.
+	applySDDL(t, dir, "O:BAD:P(D;;FW;;;BG)"+lockedFolderSDDL[len("O:BAD:P"):])
+	res, err = PrepareSystemDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{}, res)
+
+	// A deny entry that stops Users is an error, and the DACL stays.
+	denied := "O:BAD:P(D;;FR;;;BU)" + lockedFolderSDDL[len("O:BAD:P"):]
+	applySDDL(t, dir, denied)
+	before, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	_, err = PrepareSystemDir(dir)
+	require.ErrorIs(t, err, ErrNotSystemControlled)
+	after, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	assert.Equal(t, before.String(), after.String())
+	applySDDL(t, dir, lockedFolderSDDL)
+
 	// A program that holds the folder open without FILE_SHARE_DELETE does
 	// not stop the check of a folder that needs no move.
 	held, err := windows.CreateFile(windows.StringToUTF16Ptr(dir), windows.GENERIC_READ,
@@ -186,32 +224,35 @@ func TestPrepareSystemDirMovesAsideEachFolderThatFailsTheCheck(t *testing.T) {
 }
 
 // The folder of another account can refuse every right to Administrators.
-// The setup cannot open it, so it must stop, change nothing, and name the
-// commands that take the folder back. A setup that went on would write into a
-// folder that another account controls.
-func TestPrepareSystemDirRefusesAFolderThatAdministratorsCannotOpen(t *testing.T) {
+// A standard user can create such a folder in %ProgramData% before the
+// setup. If the setup stopped there, that user would block it until an
+// administrator removed the folder by hand. The backup and restore
+// privileges of the administrator open the folder, so it moves aside.
+func TestPrepareSystemDirMovesAsideAFolderThatAdministratorsCannotOpen(t *testing.T) {
+	origNow, origSuffix := now, asideSuffix
+	t.Cleanup(func() { now, asideSuffix = origNow, origSuffix })
+	now = func() time.Time { return time.Date(2026, 12, 11, 14, 52, 0, 0, time.UTC) }
+	asideSuffix = func([4]byte) string { return "0badcafe" }
 	dir := filepath.Join(fakeProgramData(t), "safedep")
 	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cloud.yml"), []byte("x"), 0o644))
 	// Guests own the folder and only Guests have a right. Setting another
 	// account as the owner needs SeRestorePrivilege for a moment.
 	withPrivilege(t, "SeRestorePrivilege", func() {
 		applySDDL(t, dir, "O:S-1-5-32-546D:P(A;OICI;FA;;;S-1-5-32-546)")
 	})
-
-	// The temp folder of the test must be able to delete the folder.
+	aside := dir + ".untrusted-20261211T145200Z-0badcafe"
+	// The temp folder of the test must be able to delete the moved folder.
 	t.Cleanup(func() {
-		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, dir, "O:BAD:P(A;OICI;FA;;;BA)") })
+		withPrivilege(t, "SeRestorePrivilege", func() { applySDDL(t, aside, "O:BAD:P(A;OICI;FA;;;BA)") })
 	})
 
 	res, err := PrepareSystemDir(dir)
 
-	require.ErrorIs(t, err, ErrNotSystemControlled)
-	assert.Contains(t, err.Error(), "takeown")
-	assert.Equal(t, Prepared{}, res)
-	assert.DirExists(t, dir)
-	matches, globErr := filepath.Glob(dir + ".untrusted-*")
-	require.NoError(t, globErr)
-	assert.Empty(t, matches, "nothing moved")
+	require.NoError(t, err)
+	assert.Equal(t, Prepared{Changed: true, MovedAside: aside}, res)
+	require.NoError(t, requireSystemDir(dir))
+	assert.NoFileExists(t, filepath.Join(dir, "cloud.yml"))
 }
 
 // withPrivilege enables a privilege of the process while fn runs, and then
@@ -268,4 +309,31 @@ func inheritsUsersWrite(t *testing.T, path string) bool {
 		}
 	}
 	return false
+}
+
+// Windows reads the entries of a DACL in order, explicit before inherited. An
+// explicit read entry of Users wins over an inherited deny entry, so such a
+// folder needs no change and no error. An explicit deny entry wins over the
+// read entry that the setup adds, so the setup stops before it changes the
+// DACL.
+func TestUsersCanReadFollowsTheOrderOfTheEntries(t *testing.T) {
+	tests := []struct {
+		name     string
+		sddl     string
+		canRead  bool
+		denyStop bool
+	}{
+		{name: "explicit read before an inherited deny", sddl: "O:BAD:(A;;0x1200a9;;;BU)(D;ID;FR;;;BU)", canRead: true},
+		{name: "explicit deny before a read", sddl: "O:BAD:(D;;FR;;;BU)(A;;0x1200a9;;;BU)", denyStop: true},
+		{name: "inherited deny and no read", sddl: "O:BAD:(A;;FA;;;BA)(D;ID;FR;;;BU)"},
+		{name: "deny for Guests", sddl: "O:BAD:(D;;FW;;;BG)(A;;0x1200a9;;;BU)", canRead: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+			require.NoError(t, err)
+			assert.Equal(t, tc.canRead, usersCanRead(sd, "folder"))
+			assert.Equal(t, tc.denyStop, hasDenyEntry(sd, "folder"))
+		})
+	}
 }

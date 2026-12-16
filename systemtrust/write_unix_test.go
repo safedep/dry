@@ -90,13 +90,9 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, spoil := range map[string]func(*testing.T){
-		"a user owns it":        func(t *testing.T) { require.NoError(t, os.Lchown(path, 501, 20)) },
-		"every user can write":  func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o666)) },
-		"only root can read it": func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o600)) },
-		"a link replaces it": func(t *testing.T) {
-			require.NoError(t, os.Remove(path))
-			require.NoError(t, os.Symlink("/etc/hosts", path))
-		},
+		"a user owns it":         func(t *testing.T) { require.NoError(t, os.Lchown(path, 501, 20)) },
+		"every user can write":   func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o666)) },
+		"only root can read it":  func(t *testing.T) { require.NoError(t, os.Chmod(path, 0o600)) },
 		"its group is not wheel": func(t *testing.T) { require.NoError(t, os.Lchown(path, 0, 20)) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +103,34 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 			uid, gid, mode := ownerOf(t, path)
 			assert.Equal(t, []any{uint32(0), uint32(0), os.FileMode(0o644)}, []any{uid, gid, mode})
 		})
+	}
+}
+
+// A configuration tool, such as the environment.etc option of NixOS, links
+// the managed file to a target that it owns. A file in place of the link
+// would stop every later change of that tool, so a link is an error that
+// leaves the link and its target alone, also when the target holds the bytes.
+func TestWriteSystemFileRefusesALinkAtThePath(t *testing.T) {
+	requireRoot(t)
+	root := rootTempDir(t)
+	store := filepath.Join(root, "store")
+	require.NoError(t, os.Mkdir(store, 0o755))
+	target := filepath.Join(store, "cloud.yml")
+	require.NoError(t, os.WriteFile(target, []byte("version: 1\n"), 0o644))
+	dir := filepath.Join(root, "safedep")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	path := filepath.Join(dir, "cloud.yml")
+	require.NoError(t, os.Symlink(target, path))
+
+	for _, data := range []string{"version: 1\n", "version: 1\ncloud: {enabled: false}\n"} {
+		_, err := WriteSystemFile(path, []byte(data))
+		require.ErrorContains(t, err, "is a link")
+		got, err := os.Readlink(path)
+		require.NoError(t, err)
+		assert.Equal(t, target, got)
+		old, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, "version: 1\n", string(old))
 	}
 }
 
@@ -221,8 +245,9 @@ func TestPrepareSystemDirDoesNotReplaceAnEntryAtTheNewName(t *testing.T) {
 }
 
 // A folder that root owns but that other accounts can write is repaired in
-// place. The repair removes only write access, so a folder keeps its other
-// bits, such as the setgid bit or a private mode.
+// place. The repair removes only write access, so a folder keeps its group
+// and its other bits, such as the setgid bit or a private mode. A member of
+// the group that loses the right to read stops reading the managed config.
 func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	requireRoot(t)
 	root := rootTempDir(t)
@@ -237,7 +262,8 @@ func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Prepared{Changed: true}, res)
 	uid, gid, mode := ownerOf(t, dir)
-	assert.Equal(t, []any{uint32(0), uint32(0), os.ModeDir | os.ModeSetgid | 0o755}, []any{uid, gid, mode})
+	assert.Equal(t, []any{uint32(0), uint32(20), os.ModeDir | os.ModeSetgid | 0o755}, []any{uid, gid, mode},
+		"the members of the group keep their right to read")
 
 	res, err = PrepareSystemDir(dir)
 	require.NoError(t, err)
@@ -249,6 +275,32 @@ func TestPrepareSystemDirRepairsAFolderThatRootOwns(t *testing.T) {
 	require.NoError(t, err)
 	_, _, mode = ownerOf(t, private)
 	assert.Equal(t, os.ModeDir|0o700, mode)
+}
+
+// A configuration tool can link the folder to a folder of the system that it
+// owns. A move of the link would drop that policy without an error, so a link
+// that root owns to a folder that passes the check is an error, and the link
+// and its target stay as they are.
+func TestPrepareSystemDirRefusesALinkThatRootOwnsToASystemFolder(t *testing.T) {
+	requireRoot(t)
+	root := rootTempDir(t)
+	require.NoError(t, os.Chmod(root, 0o755))
+	target := filepath.Join(root, "store")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "config.yml"), []byte("paranoid: true\n"), 0o644))
+	dir := filepath.Join(root, "safedep")
+	require.NoError(t, os.Symlink(target, dir))
+
+	res, err := PrepareSystemDir(dir)
+
+	require.ErrorContains(t, err, "is a link to a system folder")
+	assert.Equal(t, Prepared{}, res)
+	got, err := os.Readlink(dir)
+	require.NoError(t, err)
+	assert.Equal(t, target, got)
+	data, err := os.ReadFile(filepath.Join(target, "config.yml"))
+	require.NoError(t, err)
+	assert.Equal(t, "paranoid: true\n", string(data))
 }
 
 // Another account can create a file or a link at the path in a sticky

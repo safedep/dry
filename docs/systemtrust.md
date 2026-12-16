@@ -113,9 +113,10 @@ changed a folder, and `MovedAside` is the new path of a folder, a file or a link
 | --- | --- | --- |
 | none | a new folder: owner root, group 0 (wheel on macOS), mode `0755` | a new folder with the protected DACL `O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`, set in the call that creates it |
 | root does not own it | moves aside, and a new folder takes its place | |
-| root owns it, but other accounts can change it | a repair in place: group 0, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
+| root owns it, but other accounts can change it | a repair in place: the group stays, no write bit for the group and other accounts, other bits kept, such as the setgid bit. On macOS the ACL is removed | |
 | fails the check of a system folder | | moves aside, and a new folder takes its place |
-| passes the check | no change | no change |
+| passes the check | no change | no change, or a read entry for `Users` when `Users` cannot read it. The other entries stay. A deny entry that still stops `Users` is an error |
+| a link that root owns to a folder that passes the check | an error, and no change: a configuration tool can own the folder | |
 | a link, a junction or a file | moves aside, and a new folder takes its place | moves aside, and a new folder takes its place |
 
 - An entry moves aside to `<name>.untrusted-<UTC time>-<random>`, as
@@ -144,9 +145,11 @@ changed a folder, and `MovedAside` is the new path of a folder, a file or a link
 - On Windows the move goes through a handle that does not follow a link or a junction, so it moves the
   folder that the check read. The folder of another account can refuse `READ_CONTROL` to
   Administrators. The right to delete an entry of the folder above still gives `DELETE`, so the folder
-  moves aside. A folder that refuses every right to Administrators does not open, because `CreateFile`
-  also asks for `SYNCHRONIZE`. Then the setup stops, changes nothing, and names the commands that take
-  the folder back: `takeown /f <folder> /r /d y`, then `rmdir /s /q <folder>`.
+  moves aside. A folder that refuses every right to Administrators does not open that way, because
+  `CreateFile` also asks for `SYNCHRONIZE`. The setup then opens it with the backup and restore
+  privileges of an administrator, and the folder moves aside. A process without these privileges stops,
+  changes nothing, and names the commands that take the folder back: `takeown /f <folder> /r /d y`, then
+  `rmdir /s /q <folder>`.
 - On Windows a program can hold the folder open and refuse `DELETE` to other handles. A folder that
   passes the check is still read and kept. A folder that fails the check cannot move, so the setup
   stops and changes nothing.
@@ -185,6 +188,9 @@ changes.
   not let `Users` read the file. A write of the same
   bytes changes the time of the file, and on macOS that starts each launchd job that watches the path.
   So a second run with the same bytes writes nothing.
+- It never replaces a link at the path and never writes its target. A configuration tool, such as the
+  `environment.etc` option of NixOS, links the file to a target that it owns. A link at the path is an
+  error that tells the person to change the target with that tool, or to delete the link.
 - The write goes to a temporary file in the same folder. The temporary file gets the owner and the
   mode, or on Windows the protected DACL `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)`, before a
   rename replaces the path. The default owner of a file that an administrator creates can be the

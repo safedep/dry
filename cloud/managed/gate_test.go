@@ -24,10 +24,11 @@ func TestGateGivesTheSameAnswerInEveryFile(t *testing.T) {
 		{name: "user cloud file with no tenant", on: GateNoConfig},
 	}
 	keys := []struct {
-		name    string
-		content string
-		useCase string
-		wantOff string
+		name          string
+		content       string
+		useCase       string
+		wantOff       string
+		wantByDefault bool
 	}{
 		{name: "no key", useCase: "inventory"},
 		{name: "cloud on", content: "  enabled: true\n", useCase: "inventory"},
@@ -36,7 +37,9 @@ func TestGateGivesTheSameAnswerInEveryFile(t *testing.T) {
 		{name: "other tool off", content: "tools:\n  pmg:\n    cloud: false\n", useCase: "inventory"},
 		{name: "use case off", content: "use_cases:\n  inventory:\n    enabled: false\n", useCase: "inventory", wantOff: "use_cases.inventory.enabled"},
 		{name: "use case off, tool only", content: "use_cases:\n  inventory:\n    enabled: false\n"},
-		{name: "use case off by default", useCase: "agents", wantOff: "use_cases.agents.enabled"},
+		{name: "use case off by default", useCase: "agents", wantByDefault: true},
+		{name: "use case off by default, named off", content: "use_cases:\n  agents:\n    enabled: false\n", useCase: "agents", wantOff: "use_cases.agents.enabled"},
+		{name: "use case off by default, named on", content: "use_cases:\n  agents:\n    enabled: true\n", useCase: "agents"},
 	}
 
 	for _, f := range files {
@@ -64,9 +67,28 @@ func TestGateGivesTheSameAnswerInEveryFile(t *testing.T) {
 				if k.wantOff != "" {
 					want = Gate{State: GateOff, Source: path, Key: k.wantOff}
 				}
+				if k.wantByDefault && f.on == GateOn {
+					want = Gate{State: GateOff, Source: path, ByDefault: true}
+				}
 				assert.Equal(t, want, Load().Gate("vet", k.useCase))
 			})
 		}
+	}
+}
+
+// A key that does not touch the gate must not change its answer. A user cloud
+// file with only cloud.key_storage gives the answer of no file.
+func TestGateOfAUserCloudFileWithOnlyTheKeyStorage(t *testing.T) {
+	for _, useCase := range []string{"", "inventory", "scan"} {
+		t.Run("use case "+useCase, func(t *testing.T) {
+			userPath := useUserConfigDir(t)
+			useSources(t, filepath.Join(t.TempDir(), "cloud.yml"))
+			noFile := Load().Gate("vet", useCase)
+
+			writeFile(t, userPath, "cloud:\n  key_storage: file\n")
+			assert.Equal(t, noFile, Load().Gate("vet", useCase))
+			assert.Equal(t, Gate{State: GateNoConfig}, noFile)
+		})
 	}
 }
 

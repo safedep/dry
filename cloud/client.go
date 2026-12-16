@@ -7,15 +7,15 @@ import (
 	"os"
 
 	drygrpc "github.com/safedep/dry/adapters/grpc"
+	"github.com/safedep/dry/cloud/internal/apiaddr"
 	"google.golang.org/grpc"
 )
 
 const (
-	defaultDataPlaneAddr    = "api.safedep.io:443"
 	defaultControlPlaneAddr = "cloud.safedep.io:443"
-	defaultPort             = "443"
+	defaultPort             = apiaddr.DefaultPort
 
-	envDataPlaneAddr    = "SAFEDEP_CLOUD_DATA_ADDR"
+	envDataPlaneAddr    = apiaddr.DataPlaneEnv
 	envControlPlaneAddr = "SAFEDEP_CLOUD_CONTROL_ADDR"
 
 	tenantIDHeader = "x-tenant-id"
@@ -83,7 +83,7 @@ func NewDataPlaneClientWithOptions(name string, creds *Credentials, opts ...Clie
 		return nil, err
 	}
 
-	host, port := parseAddr(envOrDefault(envDataPlaneAddr, defaultDataPlaneAddr))
+	host, port := parseAddr(apiaddr.DataPlane())
 
 	headers := http.Header{}
 	headers.Set(tenantIDHeader, tenantDomain)
@@ -100,7 +100,7 @@ func NewDataPlaneClientWithOptions(name string, creds *Credentials, opts ...Clie
 // refreshes, instead of a fixed API key, so the connection outlives one
 // workload credential. The credential sends the tenant header itself.
 func newWorkloadDataPlaneClient(name string, w *RefreshingWorkloadCredential, opts []ClientOption) (*Client, error) {
-	host, port := parseAddr(envOrDefault(envDataPlaneAddr, defaultDataPlaneAddr))
+	host, port := parseAddr(apiaddr.DataPlane())
 
 	perRPC := grpc.WithPerRPCCredentials(&workloadPerRPCCredentials{
 		RefreshingWorkloadCredential: w,

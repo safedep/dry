@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/safedep/dry/cloud/internal/apiaddr"
 )
 
 // ProfileEnvVar names the environment variable that selects the credential
@@ -183,7 +185,7 @@ func (r *defaultCredentialResolver) workloadCredential(tenant string, apiKeySet 
 // dialWorkloadExchange returns a keyless connection to the data plane for
 // the WorkloadIdentityService. The exchange client closes it after one call.
 func dialWorkloadExchange() (*grpc.ClientConn, error) {
-	host, port := parseAddr(envOrDefault(envDataPlaneAddr, defaultDataPlaneAddr))
+	host, port := parseAddr(apiaddr.DataPlane())
 
 	transport := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	if insecureTransport() {

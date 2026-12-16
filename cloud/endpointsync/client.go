@@ -315,37 +315,33 @@ func (c *SyncClient) Sync(ctx context.Context) (int, error) {
 			totalSynced += delivered
 		}
 
-		// Process failed events. Permanent failures (DUPLICATE, INVALID_PAYLOAD)
-		// are marked delivered so they don't loop forever. QUOTA_EXCEEDED events
-		// are left pending for the next Sync() call.
-		var permanentFailureIDs []string
-		failedEvents := resp.GetFailedEvents()
-		for _, fe := range failedEvents {
-			switch fe.GetErrorCode() {
-			case servicev1.EventErrorCode_EVENT_ERROR_CODE_DUPLICATE,
-				servicev1.EventErrorCode_EVENT_ERROR_CODE_INVALID_PAYLOAD:
-				log.Warnf("endpointsync: event %s permanently failed (%s), dropping: %s",
-					fe.GetEventId(), fe.GetErrorCode(), fe.GetMessage())
-				permanentFailureIDs = append(permanentFailureIDs, fe.GetEventId())
-			case servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED:
+		// The server reports a failure per event only when a retry cannot fix
+		// it. It fails the whole RPC for a failure that a retry can fix. So the
+		// client drops every failed event, with an unknown code too. The one
+		// exception is QUOTA_EXCEEDED: the event stays pending for the next Sync.
+		var droppedIDs []string
+		for _, fe := range resp.GetFailedEvents() {
+			if fe.GetErrorCode() == servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED {
 				log.Warnf("endpointsync: event %s quota exceeded, will retry on next Sync()", fe.GetEventId())
-			default:
-				log.Warnf("endpointsync: event %s failed with unspecified error: %s", fe.GetEventId(), fe.GetMessage())
+				continue
 			}
+			log.Warnf("endpointsync: event %s failed (%s), dropping: %s",
+				fe.GetEventId(), fe.GetErrorCode(), fe.GetMessage())
+			droppedIDs = append(droppedIDs, fe.GetEventId())
 		}
-		if len(permanentFailureIDs) > 0 {
-			if _, err := c.store.markDelivered(permanentFailureIDs); err != nil {
-				return totalSynced, fmt.Errorf("endpointsync: failed to discard permanently failed events: %w", err)
+		if len(droppedIDs) > 0 {
+			if _, err := c.store.markDelivered(droppedIDs); err != nil {
+				return totalSynced, fmt.Errorf("endpointsync: failed to discard failed events: %w", err)
 			}
 			if err := c.store.purge(); err != nil {
-				log.Errorf("endpointsync: failed to purge permanently failed events: %v", err)
+				log.Errorf("endpointsync: failed to purge failed events: %v", err)
 			}
 		}
 
-		// If no events were resolved this iteration (all quota-exceeded or
-		// unrecognised failures), stop looping to avoid a tight retry spin.
-		// QUOTA_EXCEEDED events remain pending for the next Sync() call.
-		if len(confirmedIDs) == 0 && len(permanentFailureIDs) == 0 {
+		// A batch that resolves no event holds only QUOTA_EXCEEDED events, or
+		// events that the server did not report. Stop here and do not spin.
+		// The pending events wait for the next Sync.
+		if len(confirmedIDs) == 0 && len(droppedIDs) == 0 {
 			return totalSynced, nil
 		}
 	}

@@ -136,6 +136,11 @@ syncClient.Emit(ctx, decision)
 `Sync()` delivers pending events from the WAL to SafeDep Cloud. Call it explicitly when the tool is
 ready to sync. Events are sent in batches (default: 100 per batch).
 
+The server reports a failure per event only when a retry cannot fix it. It fails the whole RPC for a
+failure that a retry can fix, and the events stay pending. So `Sync()` drops every event that the
+server reports as failed, except `EVENT_ERROR_CODE_QUOTA_EXCEEDED`. That event stays pending for the
+next `Sync()`, and a batch that holds only such events stops the sync round.
+
 ```go
 // Sync with a timeout
 ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

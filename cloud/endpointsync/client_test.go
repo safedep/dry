@@ -12,11 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestClient(t *testing.T, transport EventTransport) *SyncClient {
+func newTestClient(t *testing.T, transport EventTransport, opts ...SyncOption) *SyncClient {
 	t.Helper()
+	opts = append([]SyncOption{WithWALPath(filepath.Join(t.TempDir(), "test-sync.db"))}, opts...)
 	client, err := NewSyncClient("test-tool", "1.0.0", transport,
 		NewEndpointIdentityResolver(WithEndpointID("test-endpoint")),
-		WithWALPath(filepath.Join(t.TempDir(), "test-sync.db")),
+		opts...,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
@@ -234,132 +235,108 @@ func TestEmitAndSync(t *testing.T) {
 	})
 }
 
+func emitSessionSummaries(t *testing.T, client *SyncClient, n int) {
+	t.Helper()
+	for i := range n {
+		event, err := client.NewEvent()
+		require.NoError(t, err)
+		event.PmgEvent = &controltowerv1.PmgEvent{
+			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
+			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: uint32(i)},
+		}
+		require.NoError(t, client.Emit(context.Background(), event))
+	}
+}
+
+// failFirstSend fails every event of the first request with code, and
+// confirms every event of a later request.
+func failFirstSend(code servicev1.EventErrorCode, sent *[][]string) *mockTransport {
+	return &mockTransport{
+		sendFunc: func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
+			ids := make([]string, len(req.GetEvents()))
+			for i, e := range req.GetEvents() {
+				ids[i] = e.GetEventId()
+			}
+			*sent = append(*sent, ids)
+			if len(*sent) > 1 {
+				return &servicev1.SyncEventsResponse{ConfirmedEventIds: ids}, nil
+			}
+			failed := make([]*servicev1.EventError, len(ids))
+			for i, id := range ids {
+				failed[i] = &servicev1.EventError{EventId: id, ErrorCode: code, Message: "rejected"}
+			}
+			return &servicev1.SyncEventsResponse{FailedEvents: failed}, nil
+		},
+	}
+}
+
 func TestSyncFailedEvents(t *testing.T) {
-	t.Run("duplicate error permanently removes event", func(t *testing.T) {
-		var callCount int
-		transport := &mockTransport{
-			sendFunc: func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
-				callCount++
-				eventID := req.GetEvents()[0].GetEventId()
-				return &servicev1.SyncEventsResponse{
-					FailedEvents: []*servicev1.EventError{
-						{
-							EventId:   eventID,
-							ErrorCode: servicev1.EventErrorCode_EVENT_ERROR_CODE_DUPLICATE,
-							Message:   "already processed",
-						},
-					},
-				}, nil
-			},
-		}
+	cases := []struct {
+		name        string
+		code        servicev1.EventErrorCode
+		wantPending bool
+	}{
+		{"unspecified is dropped", servicev1.EventErrorCode_EVENT_ERROR_CODE_UNSPECIFIED, false},
+		{"duplicate is dropped", servicev1.EventErrorCode_EVENT_ERROR_CODE_DUPLICATE, false},
+		{"invalid payload is dropped", servicev1.EventErrorCode_EVENT_ERROR_CODE_INVALID_PAYLOAD, false},
+		{"unknown code is dropped", servicev1.EventErrorCode(999), false},
+		{"quota exceeded stays pending", servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED, true},
+	}
 
-		client := newTestClient(t, transport)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent [][]string
+			client := newTestClient(t, failFirstSend(tc.code, &sent))
+			emitSessionSummaries(t, client, 1)
 
-		event, _ := client.NewEvent()
-		event.PmgEvent = &controltowerv1.PmgEvent{
-			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
-			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
-		}
-		require.NoError(t, client.Emit(context.Background(), event))
+			synced, err := client.Sync(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, 0, synced)
+			require.Len(t, sent, 1)
 
-		// First sync: event is a duplicate, gets dropped.
-		synced, err := client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 0, synced)
-		assert.Equal(t, 1, callCount)
+			synced, err = client.Sync(context.Background())
+			require.NoError(t, err)
+			if tc.wantPending {
+				assert.Equal(t, 1, synced)
+				assert.Len(t, sent, 2)
+			} else {
+				assert.Equal(t, 0, synced)
+				assert.Len(t, sent, 1)
+			}
+		})
+	}
+}
 
-		// Second sync: WAL is empty, no calls made.
-		synced, err = client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 0, synced)
-		assert.Equal(t, 1, callCount) // still 1
-	})
+func TestSyncDrainAfterFailedBatch(t *testing.T) {
+	cases := []struct {
+		name       string
+		code       servicev1.EventErrorCode
+		wantSynced int
+		wantSends  int
+	}{
+		{"unspecified batch does not block later events", servicev1.EventErrorCode_EVENT_ERROR_CODE_UNSPECIFIED, 2, 2},
+		{"quota exceeded batch stops the drain", servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED, 0, 1},
+	}
 
-	t.Run("invalid payload error permanently removes event", func(t *testing.T) {
-		var callCount int
-		transport := &mockTransport{
-			sendFunc: func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
-				callCount++
-				eventID := req.GetEvents()[0].GetEventId()
-				return &servicev1.SyncEventsResponse{
-					FailedEvents: []*servicev1.EventError{
-						{
-							EventId:   eventID,
-							ErrorCode: servicev1.EventErrorCode_EVENT_ERROR_CODE_INVALID_PAYLOAD,
-							Message:   "payload rejected",
-						},
-					},
-				}, nil
-			},
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent [][]string
+			client := newTestClient(t, failFirstSend(tc.code, &sent), WithBatchSize(2))
+			emitSessionSummaries(t, client, 4)
 
-		client := newTestClient(t, transport)
+			synced, err := client.Sync(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSynced, synced)
+			require.Len(t, sent, tc.wantSends)
+			if tc.wantSends > 1 {
+				assert.NotElementsMatch(t, sent[0], sent[1])
+			}
+		})
+	}
+}
 
-		event, _ := client.NewEvent()
-		event.PmgEvent = &controltowerv1.PmgEvent{
-			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
-			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
-		}
-		require.NoError(t, client.Emit(context.Background(), event))
-
-		synced, err := client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 0, synced)
-
-		// Second sync must find an empty WAL.
-		synced, err = client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 0, synced)
-		assert.Equal(t, 1, callCount)
-	})
-
-	t.Run("quota exceeded leaves event for retry", func(t *testing.T) {
-		callCount := 0
-		transport := &mockTransport{
-			sendFunc: func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
-				callCount++
-				eventID := req.GetEvents()[0].GetEventId()
-				if callCount == 1 {
-					return &servicev1.SyncEventsResponse{
-						FailedEvents: []*servicev1.EventError{
-							{
-								EventId:   eventID,
-								ErrorCode: servicev1.EventErrorCode_EVENT_ERROR_CODE_QUOTA_EXCEEDED,
-								Message:   "quota exceeded",
-							},
-						},
-					}, nil
-				}
-				// Second call: confirm the event.
-				return &servicev1.SyncEventsResponse{
-					ConfirmedEventIds: []string{eventID},
-				}, nil
-			},
-		}
-
-		client := newTestClient(t, transport)
-
-		event, _ := client.NewEvent()
-		event.PmgEvent = &controltowerv1.PmgEvent{
-			EventType:      controltowerv1.PmgEventType_PMG_EVENT_TYPE_SESSION_SUMMARY,
-			SessionSummary: &controltowerv1.PmgSessionSummary{TotalAnalyzed: 1},
-		}
-		require.NoError(t, client.Emit(context.Background(), event))
-
-		// First sync: quota exceeded, event stays in WAL.
-		synced, err := client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 0, synced)
-		assert.Equal(t, 1, callCount)
-
-		// Second sync: event is confirmed.
-		synced, err = client.Sync(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, 1, synced)
-		assert.Equal(t, 2, callCount)
-	})
-
-	t.Run("mix of confirmed and permanently failed events", func(t *testing.T) {
+func TestSyncMixedResults(t *testing.T) {
+	t.Run("mix of confirmed and dropped events", func(t *testing.T) {
 		transport := &mockTransport{
 			sendFunc: func(ctx context.Context, req *servicev1.SyncEventsRequest) (*servicev1.SyncEventsResponse, error) {
 				events := req.GetEvents()

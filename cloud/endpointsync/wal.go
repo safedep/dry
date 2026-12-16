@@ -620,6 +620,42 @@ func (w *wal) markDelivered(eventIDs []string) (int, error) {
 	return int(actualCount), tx.Commit()
 }
 
+// dropPending marks every pending event delivered in one transaction and
+// returns the count. The caller purges them.
+func (w *wal) dropPending() (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	tx, err := w.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			log.Warnf("endpointsync: tx rollback: %v", err)
+		}
+	}()
+
+	result, err := tx.Exec("UPDATE events SET status = ? WHERE status = ?", statusDelivered, statusPending)
+	if err != nil {
+		return 0, fmt.Errorf("failed to drop pending events: %w", err)
+	}
+	dropped, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if dropped > 0 {
+		if _, err := tx.Exec(
+			"UPDATE wal_meta SET pending_count = pending_count - ? WHERE id = 1",
+			dropped,
+		); err != nil {
+			return 0, fmt.Errorf("failed to update pending count: %w", err)
+		}
+	}
+
+	return int(dropped), tx.Commit()
+}
+
 func (w *wal) purge() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

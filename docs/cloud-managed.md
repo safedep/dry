@@ -146,6 +146,29 @@ case managed.LoadedUnconfigured:
 }
 ```
 
+`Snapshot.Gate(tool, useCase)` returns whether a tool and a use case link to SafeDep Cloud, with the
+file and the key that decided. A tool reads its cloud gate with it, not with the raw fields of
+`Document`.
+
+| `GateState` | Condition | `Source` | `Key` | `ByDefault` |
+| --- | --- | --- | --- | --- |
+| `off` | the file sets `cloud.enabled: false`, `tools.<tool>.cloud: false` or `use_cases.<useCase>.enabled: false` | the file | that key | false |
+| `off` | managed or user mode, and the use case is off by default and the file does not name it | the file | empty | true |
+| `off` | `invalid_config` mode | `Snapshot.Source` | empty | false |
+| `on` | managed or user mode, and no key turns the tool off | the file | empty | false |
+| `no_config` | no file, or a user cloud file that names no tenant and no key that turns the tool off | empty | empty | false |
+
+- The shared managed file and the user cloud file give the same answer for the same keys.
+- `Key` always names a key that the file holds.
+- A user cloud file with no tenant and no gate key, such as a file with only `cloud.key_storage`,
+  gives the answer of no file, also for a use case that is off by default.
+- A user cloud file with no tenant does not link the machine, but its keys can turn a tool off. `Load`
+  sets `Document.Cloud.Enabled` to `false` there, so `Gate` reads `cloud.enabled` as the file holds it.
+- An empty `useCase` checks the tool only.
+
+`cloudtarget.Resolve` takes the snapshot and the login, and returns the tenant and the API address
+that the file decides (see [Cloud Target](cloud-target.md)).
+
 `Load` returns one `Snapshot`. It has a mode of its own, `LoadedMode`, with one value more than
 `Mode`: `invalid_config`. `Detect` never returns that value, so code that switches on the three modes of
 `Detect` does not change.

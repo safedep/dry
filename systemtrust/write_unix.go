@@ -226,25 +226,3 @@ func fillSystemFile(f *os.File, data []byte) error {
 	}
 	return errors.Join(err, f.Close())
 }
-
-// everyoneCanRead reports whether other accounts can read the file that path
-// names, after its links, and search each folder above it.
-func everyoneCanRead(path string) bool {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || info.Mode().Perm()&0o004 == 0 {
-		return false
-	}
-	for dir := filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err != nil || info.Mode().Perm()&0o001 == 0 {
-			return false
-		}
-		if dir == filepath.Dir(dir) {
-			return true
-		}
-	}
-}

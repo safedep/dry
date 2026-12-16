@@ -219,7 +219,25 @@ func systemFileAccess(path string, _ os.FileInfo) bool {
 	if err != nil || validateAdministrativeControl(sd, path, writeRights) != nil {
 		return false
 	}
+	// A deny entry for any account can stop a reader, and the write gives the
+	// file a DACL with none.
+	if hasAnyDenyEntry(sd, path) {
+		return false
+	}
 	return usersCanRead(sd, path)
+}
+
+func hasAnyDenyEntry(sd *windows.SECURITY_DESCRIPTOR, path string) bool {
+	entries, err := daclEntries(sd, path)
+	if err != nil {
+		return true
+	}
+	for _, ace := range entries {
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // usersCanRead reports whether Users can read the object of sd.
@@ -390,10 +408,3 @@ func writeSystemFile(path string, data []byte) error {
 // A new file takes the protected DACL of the writer, so it inherits no entry
 // of its folder.
 func requireNoFolderACL(string) error { return nil }
-
-// everyoneCanRead reports whether Users can read the file that path names,
-// after its links.
-func everyoneCanRead(path string) bool {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	return err == nil && usersCanRead(sd, path)
-}

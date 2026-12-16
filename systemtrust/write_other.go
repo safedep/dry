@@ -19,5 +19,3 @@ func writeSystemFile(path string, _ []byte) error {
 }
 
 func requireNoFolderACL(string) error { return nil }
-
-func everyoneCanRead(string) bool { return false }

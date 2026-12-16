@@ -108,12 +108,11 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 
 // A configuration tool, such as the environment.etc option of NixOS, links
 // the managed file to a target that it owns. A file in place of the link
-// would stop every later change of that tool, so the link stays, and a write
-// of other bytes is an error that leaves the link and its target alone.
-func TestWriteSystemFileKeepsALinkAtThePath(t *testing.T) {
+// would stop every later change of that tool, so a link is an error that
+// leaves the link and its target alone, also when the target holds the bytes.
+func TestWriteSystemFileRefusesALinkAtThePath(t *testing.T) {
 	requireRoot(t)
 	root := rootTempDir(t)
-	require.NoError(t, os.Chmod(root, 0o755))
 	store := filepath.Join(root, "store")
 	require.NoError(t, os.Mkdir(store, 0o755))
 	target := filepath.Join(store, "cloud.yml")
@@ -123,31 +122,16 @@ func TestWriteSystemFileKeepsALinkAtThePath(t *testing.T) {
 	path := filepath.Join(dir, "cloud.yml")
 	require.NoError(t, os.Symlink(target, path))
 
-	changed, err := WriteSystemFile(path, []byte("version: 1\n"))
-	require.NoError(t, err)
-	assert.False(t, changed)
-
-	_, err = WriteSystemFile(path, []byte("version: 1\ncloud: {enabled: false}\n"))
-	require.ErrorContains(t, err, "is a link")
-	got, err := os.Readlink(path)
-	require.NoError(t, err)
-	assert.Equal(t, target, got)
-	data, err := os.ReadFile(target)
-	require.NoError(t, err)
-	assert.Equal(t, "version: 1\n", string(data))
-
-	// A tool that runs as a user cannot read a target that only root reads,
-	// so the link is an error even when the target holds the bytes.
-	require.NoError(t, os.Chmod(target, 0o600))
-	_, err = WriteSystemFile(path, []byte("version: 1\n"))
-	require.ErrorContains(t, err, "cannot read")
-
-	// The same holds for a target in a folder that other accounts cannot
-	// search.
-	require.NoError(t, os.Chmod(target, 0o644))
-	require.NoError(t, os.Chmod(store, 0o700))
-	_, err = WriteSystemFile(path, []byte("version: 1\n"))
-	require.ErrorContains(t, err, "cannot read")
+	for _, data := range []string{"version: 1\n", "version: 1\ncloud: {enabled: false}\n"} {
+		_, err := WriteSystemFile(path, []byte(data))
+		require.ErrorContains(t, err, "is a link")
+		got, err := os.Readlink(path)
+		require.NoError(t, err)
+		assert.Equal(t, target, got)
+		old, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, "version: 1\n", string(old))
+	}
 }
 
 // A user can create the folder before the installer does, and keep it open.

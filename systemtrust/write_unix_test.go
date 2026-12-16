@@ -113,6 +113,7 @@ func TestWriteSystemFileRepairsTheOwnerAndTheMode(t *testing.T) {
 func TestWriteSystemFileKeepsALinkAtThePath(t *testing.T) {
 	requireRoot(t)
 	root := rootTempDir(t)
+	require.NoError(t, os.Chmod(root, 0o755))
 	store := filepath.Join(root, "store")
 	require.NoError(t, os.Mkdir(store, 0o755))
 	target := filepath.Join(store, "cloud.yml")
@@ -138,6 +139,13 @@ func TestWriteSystemFileKeepsALinkAtThePath(t *testing.T) {
 	// A tool that runs as a user cannot read a target that only root reads,
 	// so the link is an error even when the target holds the bytes.
 	require.NoError(t, os.Chmod(target, 0o600))
+	_, err = WriteSystemFile(path, []byte("version: 1\n"))
+	require.ErrorContains(t, err, "cannot read")
+
+	// The same holds for a target in a folder that other accounts cannot
+	// search.
+	require.NoError(t, os.Chmod(target, 0o644))
+	require.NoError(t, os.Chmod(store, 0o700))
 	_, err = WriteSystemFile(path, []byte("version: 1\n"))
 	require.ErrorContains(t, err, "cannot read")
 }

@@ -76,7 +76,8 @@ type Target struct {
 	Tenant       string
 	TenantSource Source
 
-	// DataPlaneAddr is the host:port of the SafeDep API.
+	// DataPlaneAddr is the host:port of the SafeDep API. The tool passes it
+	// to cloud.NewDataPlaneClientWithOptions with cloud.WithAddr.
 	DataPlaneAddr       string
 	DataPlaneAddrSource Source
 

@@ -18,10 +18,19 @@ defer client.Close()
 `NewDataPlaneClient` and `NewControlPlaneClient` keep their signatures and make the same connection
 as before. `cloud.WithDialOptions` passes other gRPC dial options.
 
+`cloud.WithAddr(addr)` sets the host:port that the client dials. It wins over
+`SAFEDEP_CLOUD_DATA_ADDR` or `SAFEDEP_CLOUD_CONTROL_ADDR` and over the default. An empty address
+changes nothing, and with two `WithAddr` options the last one wins. With no `WithAddr`, the client
+dials the variable, else the default, as before.
+
+- `WithAddr` does not move the workload identity exchange. The default credential resolver still
+  dials `SAFEDEP_CLOUD_DATA_ADDR`, else `api.safedep.io:443`, for the exchange.
+
 ## The tenant and the API endpoint
 
 `cloudtarget.Resolve` returns the tenant and the API address that a tool must use. A cloud config
-file wins over the login. See [Cloud Target](cloud-target.md).
+file wins over the login. The tool passes the address to the client with `cloud.WithAddr`. See
+[Cloud Target](cloud-target.md).
 
 ## Rules
 

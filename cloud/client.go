@@ -35,6 +35,15 @@ type ClientOption func(*clientConfig)
 
 type clientConfig struct {
 	dialOptions []grpc.DialOption
+	addr        string
+}
+
+// addrOr returns the address of WithAddr, else fallback.
+func (c clientConfig) addrOr(fallback string) string {
+	if c.addr != "" {
+		return c.addr
+	}
+	return fallback
 }
 
 // WithDialOptions adds gRPC dial options. They are trusted code: an option such
@@ -42,6 +51,18 @@ type clientConfig struct {
 func WithDialOptions(opts ...grpc.DialOption) ClientOption {
 	return func(c *clientConfig) {
 		c.dialOptions = append(c.dialOptions, opts...)
+	}
+}
+
+// WithAddr sets the host:port that the client dials, such as the
+// DataPlaneAddr of a cloudtarget.Target. It wins over the address variable
+// of the plane and over the default. An empty addr changes nothing, and with
+// two WithAddr options the last one wins.
+func WithAddr(addr string) ClientOption {
+	return func(c *clientConfig) {
+		if addr != "" {
+			c.addr = addr
+		}
 	}
 }
 
@@ -69,8 +90,9 @@ func NewDataPlaneClientWithOptions(name string, creds *Credentials, opts ...Clie
 		return nil, fmt.Errorf("%w: credentials are required", ErrMissingCredentials)
 	}
 
+	cfg := buildClientConfig(opts)
 	if w, ok := creds.Workload(); ok {
-		return newWorkloadDataPlaneClient(name, w, opts)
+		return newWorkloadDataPlaneClient(name, w, cfg)
 	}
 
 	apiKey, err := creds.GetAPIKey()
@@ -83,12 +105,12 @@ func NewDataPlaneClientWithOptions(name string, creds *Credentials, opts ...Clie
 		return nil, err
 	}
 
-	host, port := parseAddr(apiaddr.DataPlane())
+	host, port := parseAddr(cfg.addrOr(apiaddr.DataPlane()))
 
 	headers := http.Header{}
 	headers.Set(tenantIDHeader, tenantDomain)
 
-	conn, err := drygrpc.GrpcClient(name, host, port, apiKey, headers, buildClientConfig(opts).dialOptions)
+	conn, err := drygrpc.GrpcClient(name, host, port, apiKey, headers, cfg.dialOptions)
 	if err != nil {
 		return nil, fmt.Errorf("cloud: failed to create data plane connection: %w", err)
 	}
@@ -99,15 +121,15 @@ func NewDataPlaneClientWithOptions(name string, creds *Credentials, opts ...Clie
 // newWorkloadDataPlaneClient connects with a per-RPC credential that
 // refreshes, instead of a fixed API key, so the connection outlives one
 // workload credential. The credential sends the tenant header itself.
-func newWorkloadDataPlaneClient(name string, w *RefreshingWorkloadCredential, opts []ClientOption) (*Client, error) {
-	host, port := parseAddr(apiaddr.DataPlane())
+func newWorkloadDataPlaneClient(name string, w *RefreshingWorkloadCredential, cfg clientConfig) (*Client, error) {
+	host, port := parseAddr(cfg.addrOr(apiaddr.DataPlane()))
 
 	perRPC := grpc.WithPerRPCCredentials(&workloadPerRPCCredentials{
 		RefreshingWorkloadCredential: w,
 		requireTransportSecurity:     !insecureTransport(),
 	})
 
-	dopts := append(buildClientConfig(opts).dialOptions, perRPC)
+	dopts := append(cfg.dialOptions, perRPC)
 	conn, err := drygrpc.GrpcClient(name, host, port, "", http.Header{}, dopts)
 	if err != nil {
 		return nil, fmt.Errorf("cloud: failed to create data plane connection: %w", err)
@@ -149,12 +171,13 @@ func NewControlPlaneClientWithOptions(name string, creds *Credentials, opts ...C
 		return nil, err
 	}
 
-	host, port := parseAddr(envOrDefault(envControlPlaneAddr, defaultControlPlaneAddr))
+	cfg := buildClientConfig(opts)
+	host, port := parseAddr(cfg.addrOr(envOrDefault(envControlPlaneAddr, defaultControlPlaneAddr)))
 
 	headers := http.Header{}
 	headers.Set(tenantIDHeader, tenantDomain)
 
-	conn, err := drygrpc.GrpcClient(name, host, port, token, headers, buildClientConfig(opts).dialOptions)
+	conn, err := drygrpc.GrpcClient(name, host, port, token, headers, cfg.dialOptions)
 	if err != nil {
 		return nil, fmt.Errorf("cloud: failed to create control plane connection: %w", err)
 	}

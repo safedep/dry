@@ -190,6 +190,59 @@ func TestClientDialOptions(t *testing.T) {
 	}
 }
 
+// A managed endpoint names its API in cloud.endpoint_url. The tool passes it
+// with WithAddr, and a user variable must not send the credential elsewhere.
+func TestClientWithAddr(t *testing.T) {
+	const deadAddr = "127.0.0.1:1"
+	cases := []struct {
+		name    string
+		envAddr func(fake string) string
+		opts    func(fake string) []ClientOption
+	}{
+		{
+			name:    "no option dials the variable",
+			envAddr: func(fake string) string { return fake },
+			opts:    func(string) []ClientOption { return nil },
+		},
+		{
+			name:    "the option wins over the variable",
+			envAddr: func(string) string { return deadAddr },
+			opts:    func(fake string) []ClientOption { return []ClientOption{WithAddr(fake)} },
+		},
+		{
+			name:    "an empty option keeps the variable",
+			envAddr: func(fake string) string { return fake },
+			opts:    func(string) []ClientOption { return []ClientOption{WithAddr("")} },
+		},
+		{
+			name:    "the last option wins",
+			envAddr: func(string) string { return deadAddr },
+			opts:    func(fake string) []ClientOption { return []ClientOption{WithAddr(deadAddr), WithAddr(fake)} },
+		},
+	}
+
+	for _, plane := range testPlanes() {
+		for _, tc := range cases {
+			t.Run(plane.name+"/"+tc.name, func(t *testing.T) {
+				fake := &fakeWorkloadIdentityServer{clock: &fakeClock{now: time.Now()}, life: time.Hour}
+				addr := startFakeWorkloadIdentityServer(t, fake)
+				t.Setenv(plane.addrEnv, tc.envAddr(addr))
+				t.Setenv(insecureTransportEnvVar, "true")
+
+				client, err := plane.connect("test", plane.creds(t, addr), tc.opts(addr)...)
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err = client.Connection().Invoke(ctx, "/test.v1.TestService/Call", &emptypb.Empty{}, &emptypb.Empty{})
+				require.Equal(t, codes.Unimplemented, status.Code(err), "the client dialed another address: %v", err)
+				assert.Len(t, fake.calls, 1)
+			})
+		}
+	}
+}
+
 // pipeDialer gives the server end of each connection the client dials to
 // conns, so a test reads the first bytes that the client sends.
 func pipeDialer(conns chan<- net.Conn) grpc.DialOption {

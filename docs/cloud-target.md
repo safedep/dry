@@ -12,7 +12,15 @@ var mismatch *cloudtarget.TenantMismatchError
 if errors.As(err, &mismatch) {
 	// Show the error. Make no call with this login.
 }
+
+client, err := cloud.NewDataPlaneClientWithOptions("vet", creds, cloud.WithAddr(target.DataPlaneAddr))
+transport := endpointsync.NewGrpcTransport(client.Connection())
 ```
+
+The tool dials `Target.DataPlaneAddr` with `cloud.WithAddr`. Without the option the client dials the
+variable or the default, and a `cloud.endpoint_url` of the shared managed file has no effect. A sync
+client, such as `endpointsync` or `configsync`, takes a transport that the tool builds on the
+connection of that client.
 
 | Value | Managed mode | User mode | Unconfigured or `invalid_config` mode |
 | --- | --- | --- | --- |

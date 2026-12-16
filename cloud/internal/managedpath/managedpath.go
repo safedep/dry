@@ -105,9 +105,17 @@ func DefaultProbe() Probe {
 // of the test seam. The account that sets the variable of the seam controls
 // the test, so a check of the owner adds nothing there. A test cannot pass
 // the check without root, because the check wants root to own each folder
-// from /.
+// from /. The seam file must still be a regular file, so a link cannot point
+// the test at a file outside the seam folder.
 func requireManagedFile(path string) error {
 	if dir, ok := testSeamDir(); ok && filepath.Dir(path) == filepath.Clean(dir) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: the file of the test seam is not a regular file", systemtrust.ErrNotSystemControlled)
+		}
 		return nil
 	}
 	return systemtrust.RequireManagedFile(path)

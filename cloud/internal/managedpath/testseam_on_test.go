@@ -47,3 +47,27 @@ func TestTheTestSeamChecksAFileOutsideItsFolder(t *testing.T) {
 
 	assert.ErrorIs(t, requireManagedFile(other), systemtrust.ErrNotSystemControlled)
 }
+
+// The seam trusts a regular file only. A link or a folder at the name of the
+// seam file gets the error of an untrusted source.
+func TestTheTestSeamRefusesASeamFileThatIsNotARegularFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "cloud.yml")
+	require.NoError(t, os.WriteFile(outside, nil, 0o600))
+	cases := map[string]func(shared string) error{
+		"link":   func(shared string) error { return os.Symlink(outside, shared) },
+		"folder": func(shared string) error { return os.Mkdir(shared, 0o700) },
+	}
+	for name, make := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv(testSeamDirEnv, dir)
+			shared := filepath.Join(dir, "cloud.yml")
+			require.NoError(t, make(shared))
+
+			path, err := DefaultProbe().Find()
+			assert.Equal(t, shared, path)
+			assert.ErrorIs(t, err, ErrUntrustedSource)
+			assert.ErrorIs(t, err, systemtrust.ErrNotSystemControlled)
+		})
+	}
+}

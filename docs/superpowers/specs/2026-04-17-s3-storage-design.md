@@ -161,7 +161,13 @@ Add to `go.mod` direct requires:
 
 ## Signed upload, Stat and GetContext
 
-Control Tower lets vet upload a cloud report of a known size and SHA-256. It then checks the object and reads it in a job with a deadline. Three optional interfaces in `storage.go` serve this flow. They are separate from `Storage` and `StorageWriter`, so callers and other implementations of those interfaces still compile. Only the S3 driver, and the R2 driver that uses it, implements them. Code that needs one on GCS or fs fails at the type assertion, as with `PresignedStorage`.
+Three optional interfaces in `storage.go` serve these use cases:
+
+- A server lets a client upload an object of a known size and SHA-256 directly to the bucket, with a signed URL.
+- The server then checks the size and the SHA-256 of the object that the client uploaded.
+- A job with a deadline reads the object, and the read stops when the deadline ends.
+
+The interfaces are separate from `Storage` and `StorageWriter`, so callers and other implementations of those interfaces still compile. Only the S3 driver, and the R2 driver that uses it, implements them. Code that needs one on GCS or fs fails at the type assertion, as with `PresignedStorage`.
 
 ```go
 type PresignedPutStorage interface {

@@ -21,6 +21,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -471,6 +472,25 @@ func TestS3StorageDriverGetContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestS3StorageDriverGetKeepsItsErrorOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		_, err := fmt.Fprint(w, "<Error><Code>NoSuchKey</Code><Message>refused</Message></Error>")
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).Get("reports/1.pb.gz")
+	require.Error(t, err)
+
+	var noSuchKey *types.NoSuchKey
+	assert.ErrorAs(t, err, &noSuchKey)
+	assert.NotErrorIs(t, err, ErrNotFound)
+	assert.NotContains(t, err.Error(), ErrNotFound.Error())
+	assert.True(t, strings.HasPrefix(err.Error(), "s3 storage adapter: failed to get object: "))
 }
 
 // TestS3StorageDriver_Integration exercises Put/Get/Writer against a real

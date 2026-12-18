@@ -140,12 +140,18 @@ func (d *s3StorageDriver) Put(key string, reader io.Reader) error {
 }
 
 func (d *s3StorageDriver) Get(key string) (io.ReadCloser, error) {
-	return d.GetContext(d.ctx, key)
+	return d.getObject(d.ctx, key, func(err error) error { return err })
 }
 
 // GetContext returns the object body as a stream. The SDK binds the HTTP
 // request to ctx, so a read of the body fails when ctx ends.
 func (d *s3StorageDriver) GetContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	return d.getObject(ctx, key, withNotFound)
+}
+
+// getObject is the read of Get and GetContext. Get keeps its error output
+// from before ErrNotFound, so only GetContext maps the error.
+func (d *s3StorageDriver) getObject(ctx context.Context, key string, mapErr func(error) error) (io.ReadCloser, error) {
 	keyName, err := d.prefix(key)
 	if err != nil {
 		return nil, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
@@ -156,7 +162,7 @@ func (d *s3StorageDriver) GetContext(ctx context.Context, key string) (io.ReadCl
 		Key:    aws.String(keyName),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("s3 storage adapter: failed to get object: %w", withNotFound(err))
+		return nil, fmt.Errorf("s3 storage adapter: failed to get object: %w", mapErr(err))
 	}
 
 	return out.Body, nil

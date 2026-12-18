@@ -11,9 +11,10 @@ import (
 )
 
 // ErrNotFound is in the error chain when the object at a key does not exist.
-// Only the S3 driver returns it today. S3 returns 404 for a missing key only
-// when the caller has s3:ListBucket on the bucket. Without that permission S3
-// returns 403, and the error does not wrap ErrNotFound.
+// Only Stat and GetContext of the S3 driver return it today. Get does not.
+// S3 returns 404 for a missing key only when the caller has s3:ListBucket on
+// the bucket. Without that permission S3 returns 403, and the error does not
+// wrap ErrNotFound.
 var ErrNotFound = errors.New("storage: object not found")
 
 // ObjectInfo is the metadata of a stored object.

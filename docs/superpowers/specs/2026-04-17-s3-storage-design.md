@@ -159,6 +159,33 @@ Add to `go.mod` direct requires:
 - `github.com/aws/aws-sdk-go-v2/service/s3` (new)
 - `github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager` (new)
 
+## Signed upload, Stat and GetContext
+
+Control Tower lets vet upload a cloud report of a known size and SHA-256. It then checks the object and reads it in a job with a deadline. Three optional interfaces in `storage.go` serve this flow. They are separate from `Storage` and `StorageWriter`, so callers and other implementations of those interfaces still compile. Only the S3 driver, and the R2 driver that uses it, implements them. Code that needs one on GCS or fs fails at the type assertion, as with `PresignedStorage`.
+
+```go
+type PresignedPutStorage interface {
+    Storage
+    PresignedPutURL(ctx context.Context, key string, size int64, sha256 []byte, ttl time.Duration) (url string, headers http.Header, expiresAt time.Time, err error)
+}
+
+type StatStorage interface {
+    Storage
+    Stat(ctx context.Context, key string) (ObjectInfo, error)
+}
+
+type ContextStorage interface {
+    Storage
+    GetContext(ctx context.Context, key string) (io.ReadCloser, error)
+}
+```
+
+- **PresignedPutURL** signs `content-length`, `host` and `x-amz-checksum-sha256` as headers. S3 refuses a body with other content. The call returns the headers that the client must send. The client sends a sized body, not a chunked one. The size must be greater than 0. The signature does not cover `Content-Type`, `Content-Encoding`, `Cache-Control` or `Content-Disposition`. The content check is verified on AWS S3 only, not on R2.
+- **Stat** calls `HeadObject` with `ChecksumMode: ENABLED`. It returns the size and the SHA-256 as 32 raw bytes. The SHA-256 is nil when S3 has no checksum of the full object, for example the composite checksum of a multipart upload. A caller that checks the content treats nil as a mismatch.
+- **GetContext** reads under the context of the caller, so a job deadline stops a slow read. `Get` and `GetContext` share one read. `Get` keeps its error output.
+- **ErrNotFound.** `Stat` and `GetContext` put `storage.ErrNotFound` in the error chain when S3 returns `NotFound` or `NoSuchKey`. S3 returns 404 for a missing key only when the caller has `s3:ListBucket`. Without it, S3 returns 403, and that error does not wrap `ErrNotFound`. `Get` does not wrap `ErrNotFound`, so its output stays as before.
+- **Expiry.** The presign calls read the clock before the SDK signs. When temporary credentials expire before the TTL ends, `expiresAt` is the credential expiry, because S3 refuses a URL whose signing credentials expired. The URL does not expire before `expiresAt`.
+
 ## Follow-up (not this PR)
 
 - Malysis wiring: add env-driven driver selection between GCS and S3, switch deployment to S3.

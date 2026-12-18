@@ -2,7 +2,9 @@ package http
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"time"
 
 	echo "github.com/labstack/echo/v4"
 	drylog "github.com/safedep/dry/log"
@@ -58,15 +60,21 @@ func EventLoggingMiddlewareWithConfig(cfg EventLoggingMiddlewareConfig) echo.Mid
 				requestID = c.Response().Header().Get(echo.HeaderXRequestID)
 			}
 
+			attrs := map[string]any{
+				"request_id":      requestID,
+				"http.method":     req.Method,
+				"http.path":       req.URL.Path,
+				"http.user_agent": truncateUTF8(req.UserAgent(), maxUserAgentBytes),
+				"peer.ip":         c.RealIP(),
+			}
+			if ms, ok := rpcTimeoutMs(req.Header); ok {
+				attrs["rpc.timeout_ms"] = ms
+			}
 			ctx, end := drylog.BeginEvent(req.Context(), "http.request",
-				drylog.WithEventAttrs(map[string]any{
-					"request_id":  requestID,
-					"http.method": req.Method,
-					"http.path":   req.URL.Path,
-					"peer.ip":     c.RealIP(),
-				}),
-			)
+				drylog.WithEventAttrs(attrs))
 			defer end()
+
+			var body *requestBody
 			defer func() {
 				resp := c.Response()
 				// Echo's default error handler runs AFTER middleware, so
@@ -81,18 +89,32 @@ func EventLoggingMiddlewareWithConfig(cfg EventLoggingMiddlewareConfig) echo.Mid
 				case err != nil:
 					status = httpStatusFromError(err)
 				}
-				drylog.SetAttrs(ctx, map[string]any{
+				endAttrs := map[string]any{
 					"http.status":    status,
 					"http.bytes_out": resp.Size,
 					"http.bytes_in":  req.ContentLength,
 					"http.route":     c.Path(),
-				})
+					// A request with no body reads no bytes.
+					"http.body_bytes_read": int64(0),
+				}
+				if body != nil {
+					maps.Copy(endAttrs, body.attrs())
+				}
+				drylog.SetAttrs(ctx, endAttrs)
 				if r != nil {
 					panic(r)
 				}
 			}()
 
-			c.SetRequest(req.WithContext(ctx))
+			eventReq := req.WithContext(ctx)
+			// The body clock starts after BeginEvent, so a body time is never
+			// larger than duration_ms. net/http gives a request with no body
+			// http.NoBody, and callers compare against it, so that body stays.
+			if req.Body != nil && req.Body != http.NoBody {
+				body = newRequestBody(req.Body, time.Now())
+				eventReq.Body = body
+			}
+			c.SetRequest(eventReq)
 
 			// Backwards-compat shim: callers that still do
 			// c.Get("dry_logger").(drylog.Logger).Infof(...) keep working

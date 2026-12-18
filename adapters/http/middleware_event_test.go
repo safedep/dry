@@ -26,6 +26,7 @@ func TestEventLoggingMiddleware_EmitsOneCanonicalLine(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
 	req.Header.Set(echo.HeaderXRequestID, "req-123")
+	req.Header.Set("User-Agent", "vet/2.0")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -42,6 +43,12 @@ func TestEventLoggingMiddleware_EmitsOneCanonicalLine(t *testing.T) {
 	assert.Equal(t, float64(http.StatusOK), got["http.status"])
 	assert.Equal(t, "u1", got["user.id"])
 	assert.Equal(t, "req-123", got["request_id"])
+	assert.Equal(t, "vet/2.0", got["http.user_agent"])
+	assert.Equal(t, float64(0), got["http.bytes_in"])
+	assert.Equal(t, float64(0), got["http.body_bytes_read"], "a request with no body reads no bytes")
+	assert.NotContains(t, got, "http.body_first_byte_ms")
+	assert.NotContains(t, got, "http.body_complete_ms")
+	assert.NotContains(t, got, "rpc.timeout_ms", "a request with no timeout header logs none")
 }
 
 func TestEventLoggingMiddleware_CapturesHandlerPanic(t *testing.T) {

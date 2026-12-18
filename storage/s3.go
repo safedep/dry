@@ -278,14 +278,15 @@ func (w *s3Writer) Close() error {
 }
 
 // PresignedGetURL returns a pre-signed S3 GET URL for the object at key, valid
-// for ttl, and the time at which the URL expires (ttl from now). ctx bounds the
+// for ttl, and the time at which the URL expires. That time is ttl from now,
+// or the expiry of the signing credentials when it comes first. ctx bounds the
 // signing call so a caller can cancel or deadline it. Pre-signing is normally a
 // local operation — no network round-trip — but the SDK may consult the
 // credential-provider chain / KMS; it does NOT verify that the object exists: an
 // absent key yields a URL that 404s on use, so callers that need existence
 // guarantees must check separately.
 func (d *s3StorageDriver) PresignedGetURL(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
-	keyName, expiresAt, err := d.presignTarget(key, ttl)
+	keyName, expiresAt, err := d.presignTarget(ctx, key, ttl)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -317,7 +318,7 @@ func (d *s3StorageDriver) PresignedPutURL(ctx context.Context, key string, size 
 		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: presign sha256 has %d bytes, want %d", len(sum), sha256.Size)
 	}
 
-	keyName, expiresAt, err := d.presignTarget(key, ttl)
+	keyName, expiresAt, err := d.presignTarget(ctx, key, ttl)
 	if err != nil {
 		return "", nil, time.Time{}, err
 	}
@@ -340,9 +341,10 @@ func (d *s3StorageDriver) PresignedPutURL(ctx context.Context, key string, size 
 
 // presignTarget checks the key and the ttl of a presign call, and returns the
 // expiry time. It reads the clock before the SDK signs, and truncates to
-// whole seconds as X-Amz-Date does, so the URL does not expire before
-// expiresAt.
-func (d *s3StorageDriver) presignTarget(key string, ttl time.Duration) (string, time.Time, error) {
+// whole seconds as X-Amz-Date does. S3 refuses a presigned URL after the
+// signing credentials expire, so temporary credentials that expire first set
+// the expiry time. The URL does not expire before expiresAt.
+func (d *s3StorageDriver) presignTarget(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
 	if ttl <= 0 {
 		return "", time.Time{}, fmt.Errorf("s3 storage adapter: presign ttl must be positive")
 	}
@@ -352,7 +354,23 @@ func (d *s3StorageDriver) presignTarget(key string, ttl time.Duration) (string, 
 		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
 	}
 
-	return keyName, time.Now().UTC().Truncate(time.Second).Add(ttl), nil
+	expiresAt := time.Now().UTC().Truncate(time.Second).Add(ttl)
+
+	provider := d.client.Options().Credentials
+	if provider == nil {
+		return keyName, expiresAt, nil
+	}
+
+	creds, err := provider.Retrieve(ctx)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to retrieve credentials: %w", err)
+	}
+
+	if creds.CanExpire && creds.Expires.Before(expiresAt) {
+		expiresAt = creds.Expires.UTC()
+	}
+
+	return keyName, expiresAt, nil
 }
 
 func (d *s3StorageDriver) prefix(key string) (string, error) {

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,23 @@ func cancelledContext() context.Context {
 	return ctx
 }
 
+// assertNotAfterURLExpiry checks expiresAt against the expiry that S3
+// computes from X-Amz-Date and X-Amz-Expires.
+func assertNotAfterURLExpiry(t *testing.T, rawURL string, expiresAt time.Time) {
+	t.Helper()
+
+	u, err := url.Parse(rawURL)
+	require.NoError(t, err)
+
+	signedAt, err := time.Parse("20060102T150405Z", u.Query().Get("X-Amz-Date"))
+	require.NoError(t, err)
+
+	seconds, err := strconv.Atoi(u.Query().Get("X-Amz-Expires"))
+	require.NoError(t, err)
+
+	assert.False(t, expiresAt.After(signedAt.Add(time.Duration(seconds)*time.Second)))
+}
+
 // TestS3StorageDriverPresignedGetURL exercises pre-signing offline: SigV4
 // query-signing is a local computation, so static credentials + a region are
 // enough — no S3 endpoint needed.
@@ -134,6 +152,7 @@ func TestS3StorageDriverPresignedGetURL(t *testing.T) {
 		assert.Contains(t, url, "X-Amz-Signature=")
 		assert.Contains(t, url, "X-Amz-Expires=300")
 		assert.WithinDuration(t, notBefore.Add(5*time.Minute), expiresAt, 2*time.Second)
+		assertNotAfterURLExpiry(t, url, expiresAt)
 	})
 
 	t.Run("rejects a non-positive ttl", func(t *testing.T) {
@@ -181,7 +200,7 @@ func TestS3StorageDriverPresignedPutURL(t *testing.T) {
 			"X-Amz-Checksum-Sha256": {base64.StdEncoding.EncodeToString(sum[:])},
 		}, headers)
 		assert.WithinDuration(t, notBefore.Add(15*time.Minute), expiresAt, 2*time.Second)
-		assert.False(t, expiresAt.After(notBefore.Add(15*time.Minute)))
+		assertNotAfterURLExpiry(t, rawURL, expiresAt)
 	})
 
 	invalid := []struct {
@@ -214,17 +233,78 @@ func TestS3StorageDriverPresignedPutURL(t *testing.T) {
 	})
 }
 
+func TestS3StorageDriverPresignExpiryFollowsCredentials(t *testing.T) {
+	sum := sha256.Sum256([]byte("report"))
+	ttl := 15 * time.Minute
+	now := time.Now().UTC().Truncate(time.Second)
+
+	presigners := []struct {
+		name    string
+		presign func(d *s3StorageDriver) (string, time.Time, error)
+	}{
+		{
+			name: "get",
+			presign: func(d *s3StorageDriver) (string, time.Time, error) {
+				return d.PresignedGetURL(context.Background(), "reports/1.pb.gz", ttl)
+			},
+		},
+		{
+			name: "put",
+			presign: func(d *s3StorageDriver) (string, time.Time, error) {
+				u, _, expiresAt, err := d.PresignedPutURL(context.Background(), "reports/1.pb.gz", 1234, sum[:], ttl)
+				return u, expiresAt, err
+			},
+		},
+	}
+
+	credentialCases := []struct {
+		name         string
+		credsExpire  time.Time
+		wantCredsExp bool
+	}{
+		{name: "credentials that expire before the ttl", credsExpire: now.Add(2 * time.Minute), wantCredsExp: true},
+		{name: "credentials that expire after the ttl", credsExpire: now.Add(time.Hour)},
+	}
+
+	for _, p := range presigners {
+		for _, tc := range credentialCases {
+			t.Run(p.name+" with "+tc.name, func(t *testing.T) {
+				driver := newTestS3Driver(t, func(o *s3.Options) {
+					o.Credentials = credentials.StaticCredentialsProvider{Value: aws.Credentials{
+						AccessKeyID:     "AKIAEXAMPLE",
+						SecretAccessKey: "secretEXAMPLE",
+						SessionToken:    "tokenEXAMPLE",
+						CanExpire:       true,
+						Expires:         tc.credsExpire,
+					}}
+				})
+
+				notBefore := time.Now()
+				rawURL, expiresAt, err := p.presign(driver)
+				require.NoError(t, err)
+
+				if tc.wantCredsExp {
+					assert.Equal(t, tc.credsExpire, expiresAt)
+				} else {
+					assert.WithinDuration(t, notBefore.Add(ttl), expiresAt, 2*time.Second)
+				}
+				assertNotAfterURLExpiry(t, rawURL, expiresAt)
+			})
+		}
+	}
+}
+
 func TestS3StorageDriverStat(t *testing.T) {
 	sum := sha256.Sum256([]byte("report"))
 	sumBase64 := base64.StdEncoding.EncodeToString(sum[:])
 
 	cases := []struct {
-		name    string
-		status  int
-		headers map[string]string
-		want    ObjectInfo
-		fails   bool
-		wantErr error
+		name     string
+		status   int
+		headers  map[string]string
+		want     ObjectInfo
+		fails    bool
+		notFound bool
 	}{
 		{
 			name:    "returns the raw bytes of a full object checksum",
@@ -250,10 +330,26 @@ func TestS3StorageDriverStat(t *testing.T) {
 			fails:   true,
 		},
 		{
-			name:    "wraps ErrNotFound for a missing object",
-			status:  http.StatusNotFound,
+			name:    "fails on a checksum that is not base64",
+			status:  http.StatusOK,
+			headers: map[string]string{"x-amz-checksum-sha256": "abc-3"},
 			fails:   true,
-			wantErr: ErrNotFound,
+		},
+		{
+			name:     "wraps ErrNotFound for a missing object",
+			status:   http.StatusNotFound,
+			fails:    true,
+			notFound: true,
+		},
+		{
+			name:   "does not wrap ErrNotFound for a 403",
+			status: http.StatusForbidden,
+			fails:  true,
+		},
+		{
+			name:   "does not wrap ErrNotFound for a 500",
+			status: http.StatusInternalServerError,
+			fails:  true,
 		},
 	}
 
@@ -275,9 +371,11 @@ func TestS3StorageDriverStat(t *testing.T) {
 			info, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).Stat(context.Background(), "/reports/1.pb.gz")
 
 			if tc.fails {
-				assert.Error(t, err)
-				if tc.wantErr != nil {
-					assert.ErrorIs(t, err, tc.wantErr)
+				require.Error(t, err)
+				if tc.notFound {
+					assert.ErrorIs(t, err, ErrNotFound)
+				} else {
+					assert.NotErrorIs(t, err, ErrNotFound)
 				}
 				return
 			}
@@ -343,18 +441,36 @@ func TestS3StorageDriverGetContext(t *testing.T) {
 		assert.ErrorIs(t, err, context.Canceled)
 	})
 
-	t.Run("wraps ErrNotFound for a missing object", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/xml")
-			w.WriteHeader(http.StatusNotFound)
-			_, err := w.Write([]byte(`<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`))
-			assert.NoError(t, err)
-		}))
-		t.Cleanup(srv.Close)
+	errorCases := []struct {
+		name     string
+		status   int
+		code     string
+		notFound bool
+	}{
+		{name: "wraps ErrNotFound for a missing object", status: http.StatusNotFound, code: "NoSuchKey", notFound: true},
+		{name: "does not wrap ErrNotFound for a 403", status: http.StatusForbidden, code: "AccessDenied"},
+		{name: "does not wrap ErrNotFound for a 500", status: http.StatusInternalServerError, code: "InternalError"},
+	}
 
-		_, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).GetContext(context.Background(), "reports/1.pb.gz")
-		assert.ErrorIs(t, err, ErrNotFound)
-	})
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				_, err := fmt.Fprintf(w, "<Error><Code>%s</Code><Message>refused</Message></Error>", tc.code)
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(srv.Close)
+
+			_, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).GetContext(context.Background(), "reports/1.pb.gz")
+			require.Error(t, err)
+			if tc.notFound {
+				assert.ErrorIs(t, err, ErrNotFound)
+			} else {
+				assert.NotErrorIs(t, err, ErrNotFound)
+			}
+		})
+	}
 }
 
 // TestS3StorageDriver_Integration exercises Put/Get/Writer against a real
@@ -508,7 +624,9 @@ func TestS3StorageDriver_Integration(t *testing.T) {
 		rawURL, headers, _, err := driver.PresignedPutURL(context.Background(), key, int64(len(body)), sum[:], time.Minute)
 		require.NoError(t, err)
 
-		assert.NotEqual(t, http.StatusOK, putPresigned(t, rawURL, headers, []byte("other body!")))
+		refused := []int{http.StatusBadRequest, http.StatusForbidden}
+		assert.Contains(t, refused, putPresigned(t, rawURL, headers, []byte("other body!")))
+		assert.Contains(t, refused, putPresigned(t, rawURL, headers, []byte("signed body, longer")))
 		assert.Equal(t, http.StatusOK, putPresigned(t, rawURL, headers, body))
 
 		info, err := driver.Stat(context.Background(), key)

@@ -295,6 +295,75 @@ func TestS3StorageDriverPresignExpiryFollowsCredentials(t *testing.T) {
 	}
 }
 
+type rotatingCredentials struct {
+	values []aws.Credentials
+	calls  int
+}
+
+func (r *rotatingCredentials) Retrieve(context.Context) (aws.Credentials, error) {
+	v := r.values[min(r.calls, len(r.values)-1)]
+	r.calls++
+	return v, nil
+}
+
+func TestS3StorageDriverPresignSignsWithTheCappedCredentials(t *testing.T) {
+	sum := sha256.Sum256([]byte("report"))
+	ttl := 15 * time.Minute
+	now := time.Now().UTC()
+
+	presigners := map[string]func(d *s3StorageDriver) (string, time.Time, error){
+		"get": func(d *s3StorageDriver) (string, time.Time, error) {
+			return d.PresignedGetURL(context.Background(), "reports/1.pb.gz", ttl)
+		},
+		"put": func(d *s3StorageDriver) (string, time.Time, error) {
+			u, _, expiresAt, err := d.PresignedPutURL(context.Background(), "reports/1.pb.gz", 1234, sum[:], ttl)
+			return u, expiresAt, err
+		},
+	}
+
+	for name, presign := range presigners {
+		t.Run(name, func(t *testing.T) {
+			provider := &rotatingCredentials{values: []aws.Credentials{
+				{AccessKeyID: "AKIAFIRST", SecretAccessKey: "secret", SessionToken: "token", CanExpire: true, Expires: now.Add(time.Hour)},
+				{AccessKeyID: "AKIASECOND", SecretAccessKey: "secret", SessionToken: "token", CanExpire: true, Expires: now.Add(time.Minute)},
+			}}
+			driver := newTestS3Driver(t, func(o *s3.Options) { o.Credentials = provider })
+
+			rawURL, expiresAt, err := presign(driver)
+			require.NoError(t, err)
+
+			u, err := url.Parse(rawURL)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(u.Query().Get("X-Amz-Credential"), "AKIAFIRST/"),
+				"the signer must use the credentials that set the expiry")
+			assert.Equal(t, 1, provider.calls)
+			assertNotAfterURLExpiry(t, rawURL, expiresAt)
+		})
+	}
+}
+
+func TestS3StorageDriverPresignTTLInWholeSeconds(t *testing.T) {
+	driver := newTestS3Driver(t)
+
+	rawURL, expiresAt, err := driver.PresignedGetURL(context.Background(), "reports/1.pb.gz", 1500*time.Millisecond)
+	require.NoError(t, err)
+
+	u, err := url.Parse(rawURL)
+	require.NoError(t, err)
+	assert.Equal(t, "1", u.Query().Get("X-Amz-Expires"))
+
+	date, err := time.Parse("20060102T150405Z", u.Query().Get("X-Amz-Date"))
+	require.NoError(t, err)
+	assert.Equal(t, date.Add(time.Second), expiresAt)
+
+	_, _, err = driver.PresignedGetURL(context.Background(), "reports/1.pb.gz", 500*time.Millisecond)
+	assert.ErrorContains(t, err, "presign ttl must be at least one second")
+
+	sum := sha256.Sum256([]byte("report"))
+	_, _, _, err = driver.PresignedPutURL(context.Background(), "reports/1.pb.gz", 1234, sum[:], 999*time.Millisecond)
+	assert.ErrorContains(t, err, "presign ttl must be at least one second")
+}
+
 func TestS3StorageDriverStat(t *testing.T) {
 	sum := sha256.Sum256([]byte("report"))
 	sumBase64 := base64.StdEncoding.EncodeToString(sum[:])

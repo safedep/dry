@@ -292,20 +292,20 @@ func (w *s3Writer) Close() error {
 // absent key yields a URL that 404s on use, so callers that need existence
 // guarantees must check separately.
 func (d *s3StorageDriver) PresignedGetURL(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
-	keyName, expiresAt, err := d.presignTarget(ctx, key, ttl)
+	target, err := d.presignTarget(ctx, key, ttl)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 
 	req, err := s3.NewPresignClient(d.client).PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(d.config.BucketName),
-		Key:    aws.String(keyName),
-	}, s3.WithPresignExpires(ttl))
+		Key:    aws.String(target.key),
+	}, target.options...)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to presign get object: %w", err)
 	}
 
-	return req.URL, expiresAt, nil
+	return req.URL, target.expiresAt, nil
 }
 
 // PresignedPutURL signs Content-Length and x-amz-checksum-sha256 as headers.
@@ -324,17 +324,17 @@ func (d *s3StorageDriver) PresignedPutURL(ctx context.Context, key string, size 
 		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: presign sha256 has %d bytes, want %d", len(sum), sha256.Size)
 	}
 
-	keyName, expiresAt, err := d.presignTarget(ctx, key, ttl)
+	target, err := d.presignTarget(ctx, key, ttl)
 	if err != nil {
 		return "", nil, time.Time{}, err
 	}
 
 	req, err := s3.NewPresignClient(d.client).PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:         aws.String(d.config.BucketName),
-		Key:            aws.String(keyName),
+		Key:            aws.String(target.key),
 		ContentLength:  aws.Int64(size),
 		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum)),
-	}, s3.WithPresignExpires(ttl))
+	}, target.options...)
 	if err != nil {
 		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: failed to presign put object: %w", err)
 	}
@@ -342,41 +342,68 @@ func (d *s3StorageDriver) PresignedPutURL(ctx context.Context, key string, size 
 	headers := req.SignedHeader.Clone()
 	headers.Del("Host")
 
-	return req.URL, headers, expiresAt, nil
+	return req.URL, headers, target.expiresAt, nil
+}
+
+// presignPlan is the key, the expiry time and the presign options of one
+// presign call.
+type presignPlan struct {
+	key       string
+	expiresAt time.Time
+	options   []func(*s3.PresignOptions)
 }
 
 // presignTarget checks the key and the ttl of a presign call, and returns the
-// expiry time. It reads the clock before the SDK signs, and truncates to
-// whole seconds as X-Amz-Date does. S3 refuses a presigned URL after the
-// signing credentials expire, so temporary credentials that expire first set
-// the expiry time. The URL does not expire before expiresAt.
-func (d *s3StorageDriver) presignTarget(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
-	if ttl <= 0 {
-		return "", time.Time{}, fmt.Errorf("s3 storage adapter: presign ttl must be positive")
+// expiry time and the presign options.
+//
+// The SDK signs X-Amz-Expires in whole seconds, and it signs 900 seconds for a
+// ttl that rounds to zero. So the ttl is truncated to whole seconds, and a ttl
+// of less than one second is refused.
+//
+// The clock is read before the SDK signs, and truncated to whole seconds as
+// X-Amz-Date is. S3 refuses a presigned URL after the signing credentials
+// expire, so temporary credentials that expire first set the expiry time. The
+// call retrieves the credentials once and gives the same credentials to the
+// signer, so the cap and the signature use one set. The URL does not expire
+// before expiresAt.
+func (d *s3StorageDriver) presignTarget(ctx context.Context, key string, ttl time.Duration) (presignPlan, error) {
+	ttl = ttl.Truncate(time.Second)
+	if ttl < time.Second {
+		return presignPlan{}, fmt.Errorf("s3 storage adapter: presign ttl must be at least one second")
 	}
 
 	keyName, err := d.prefix(key)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
+		return presignPlan{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
 	}
 
-	expiresAt := time.Now().UTC().Truncate(time.Second).Add(ttl)
+	target := presignPlan{
+		key:       keyName,
+		expiresAt: time.Now().UTC().Truncate(time.Second).Add(ttl),
+		options:   []func(*s3.PresignOptions){s3.WithPresignExpires(ttl)},
+	}
 
 	provider := d.client.Options().Credentials
 	if provider == nil {
-		return keyName, expiresAt, nil
+		return target, nil
 	}
 
 	creds, err := provider.Retrieve(ctx)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to retrieve credentials: %w", err)
+		return presignPlan{}, fmt.Errorf("s3 storage adapter: failed to retrieve credentials: %w", err)
 	}
 
-	if creds.CanExpire && creds.Expires.Before(expiresAt) {
-		expiresAt = creds.Expires.UTC()
+	if creds.CanExpire && creds.Expires.Before(target.expiresAt) {
+		target.expiresAt = creds.Expires.UTC()
 	}
 
-	return keyName, expiresAt, nil
+	target.options = append(target.options, s3.WithPresignClientFromClientOptions(func(o *s3.Options) {
+		o.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return creds, nil
+		})
+	}))
+
+	return target, nil
 }
 
 func (d *s3StorageDriver) prefix(key string) (string, error) {

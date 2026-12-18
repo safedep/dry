@@ -55,7 +55,10 @@ type PresignedStorage interface {
 	// object at key for ttl, together with the (UTC) time the URL expires. When
 	// the signing credentials expire before ttl ends, the URL stops working at
 	// that earlier time, and expiresAt is that time. The URL does not expire
-	// before expiresAt. key must be non-empty and ttl must be positive. ctx
+	// before expiresAt. Credentials that carry no expiry, such as a session
+	// token from environment variables, do not cap expiresAt. key must be
+	// non-empty. ttl is truncated to whole seconds and must be at least one
+	// second. ctx
 	// bounds the signing call (credential-provider / KMS round-trips can
 	// block), so callers can cancel or apply a deadline. Pre-signing does NOT
 	// verify that the object exists —
@@ -77,7 +80,9 @@ type PresignedPutStorage interface {
 	// the uploader chooses them. The client must send each header in headers
 	// with its value. size must be positive and sha256 must hold 32 raw bytes.
 	// The URL does not expire before expiresAt. When the signing credentials
-	// expire before ttl ends, expiresAt is their expiry time.
+	// expire before ttl ends, expiresAt is their expiry time. Credentials that
+	// carry no expiry do not cap expiresAt. ttl is truncated to whole seconds
+	// and must be at least one second.
 	PresignedPutURL(ctx context.Context, key string, size int64, sha256 []byte, ttl time.Duration) (url string, headers http.Header, expiresAt time.Time, err error)
 }
 

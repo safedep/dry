@@ -2,8 +2,12 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // S3StorageDriverConfig is the config for the S3 storage driver.
@@ -45,8 +50,11 @@ func WithS3Client(client *s3.Client) s3StorageDriverOpts {
 }
 
 var (
-	_ StorageWriter    = (*s3StorageDriver)(nil)
-	_ PresignedStorage = (*s3StorageDriver)(nil)
+	_ StorageWriter       = (*s3StorageDriver)(nil)
+	_ PresignedStorage    = (*s3StorageDriver)(nil)
+	_ PresignedPutStorage = (*s3StorageDriver)(nil)
+	_ StatStorage         = (*s3StorageDriver)(nil)
+	_ ContextStorage      = (*s3StorageDriver)(nil)
 )
 
 // NewS3StorageDriver constructs an S3-backed StorageWriter.
@@ -132,20 +140,81 @@ func (d *s3StorageDriver) Put(key string, reader io.Reader) error {
 }
 
 func (d *s3StorageDriver) Get(key string) (io.ReadCloser, error) {
+	return d.GetContext(d.ctx, key)
+}
+
+// GetContext returns the object body as a stream. The SDK binds the HTTP
+// request to ctx, so a read of the body fails when ctx ends.
+func (d *s3StorageDriver) GetContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	keyName, err := d.prefix(key)
 	if err != nil {
 		return nil, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
 	}
 
-	out, err := d.client.GetObject(d.ctx, &s3.GetObjectInput{
+	out, err := d.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(d.config.BucketName),
 		Key:    aws.String(keyName),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("s3 storage adapter: failed to get object: %w", err)
+		return nil, fmt.Errorf("s3 storage adapter: failed to get object: %w", withNotFound(err))
 	}
 
 	return out.Body, nil
+}
+
+// Stat calls HeadObject with the checksum mode on, so S3 returns the
+// checksum that the writer stored.
+func (d *s3StorageDriver) Stat(ctx context.Context, key string) (ObjectInfo, error) {
+	keyName, err := d.prefix(key)
+	if err != nil {
+		return ObjectInfo{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
+	}
+
+	out, err := d.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket:       aws.String(d.config.BucketName),
+		Key:          aws.String(keyName),
+		ChecksumMode: types.ChecksumModeEnabled,
+	})
+	if err != nil {
+		return ObjectInfo{}, fmt.Errorf("s3 storage adapter: failed to head object: %w", withNotFound(err))
+	}
+
+	sum, err := fullObjectSHA256(out)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+
+	return ObjectInfo{Size: aws.ToInt64(out.ContentLength), SHA256: sum}, nil
+}
+
+// fullObjectSHA256 decodes the base64 SHA-256 that S3 returns. A composite
+// checksum of a multipart upload is a hash of the part hashes, not of the
+// content, so it gives nil.
+func fullObjectSHA256(out *s3.HeadObjectOutput) ([]byte, error) {
+	if out.ChecksumSHA256 == nil || out.ChecksumType == types.ChecksumTypeComposite {
+		return nil, nil
+	}
+
+	sum, err := base64.StdEncoding.DecodeString(*out.ChecksumSHA256)
+	if err != nil {
+		return nil, fmt.Errorf("s3 storage adapter: failed to decode sha256 checksum: %w", err)
+	}
+
+	if len(sum) != sha256.Size {
+		return nil, fmt.Errorf("s3 storage adapter: sha256 checksum has %d bytes, want %d", len(sum), sha256.Size)
+	}
+
+	return sum, nil
+}
+
+func withNotFound(err error) error {
+	var noSuchKey *types.NoSuchKey
+	var notFound *types.NotFound
+	if errors.As(err, &noSuchKey) || errors.As(err, &notFound) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+
+	return err
 }
 
 // Writer bridges io.WriteCloser semantics onto S3. Neither s3.PutObject
@@ -216,13 +285,9 @@ func (w *s3Writer) Close() error {
 // absent key yields a URL that 404s on use, so callers that need existence
 // guarantees must check separately.
 func (d *s3StorageDriver) PresignedGetURL(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
-	if ttl <= 0 {
-		return "", time.Time{}, fmt.Errorf("s3 storage adapter: presign ttl must be positive")
-	}
-
-	keyName, err := d.prefix(key)
+	keyName, expiresAt, err := d.presignTarget(key, ttl)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
+		return "", time.Time{}, err
 	}
 
 	req, err := s3.NewPresignClient(d.client).PresignGetObject(ctx, &s3.GetObjectInput{
@@ -233,7 +298,61 @@ func (d *s3StorageDriver) PresignedGetURL(ctx context.Context, key string, ttl t
 		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to presign get object: %w", err)
 	}
 
-	return req.URL, time.Now().UTC().Add(ttl), nil
+	return req.URL, expiresAt, nil
+}
+
+// PresignedPutURL signs Content-Length and x-amz-checksum-sha256 as headers.
+// S3 refuses a PUT whose headers do not match the signature, and it refuses a
+// body whose SHA-256 does not match the header. The client must send a fixed
+// Content-Length, not a chunked body. The SDK does not sign a Content-Length
+// of zero, so size must be positive. headers omits Host, because the HTTP
+// client sets it from the URL.
+func (d *s3StorageDriver) PresignedPutURL(ctx context.Context, key string, size int64, sum []byte,
+	ttl time.Duration) (string, http.Header, time.Time, error) {
+	if size <= 0 {
+		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: presign size must be positive")
+	}
+
+	if len(sum) != sha256.Size {
+		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: presign sha256 has %d bytes, want %d", len(sum), sha256.Size)
+	}
+
+	keyName, expiresAt, err := d.presignTarget(key, ttl)
+	if err != nil {
+		return "", nil, time.Time{}, err
+	}
+
+	req, err := s3.NewPresignClient(d.client).PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:         aws.String(d.config.BucketName),
+		Key:            aws.String(keyName),
+		ContentLength:  aws.Int64(size),
+		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(sum)),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", nil, time.Time{}, fmt.Errorf("s3 storage adapter: failed to presign put object: %w", err)
+	}
+
+	headers := req.SignedHeader.Clone()
+	headers.Del("Host")
+
+	return req.URL, headers, expiresAt, nil
+}
+
+// presignTarget checks the key and the ttl of a presign call, and returns the
+// expiry time. It reads the clock before the SDK signs, and truncates to
+// whole seconds as X-Amz-Date does, so the URL does not expire before
+// expiresAt.
+func (d *s3StorageDriver) presignTarget(key string, ttl time.Duration) (string, time.Time, error) {
+	if ttl <= 0 {
+		return "", time.Time{}, fmt.Errorf("s3 storage adapter: presign ttl must be positive")
+	}
+
+	keyName, err := d.prefix(key)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("s3 storage adapter: failed to prefix key: %w", err)
+	}
+
+	return keyName, time.Now().UTC().Truncate(time.Second).Add(ttl), nil
 }
 
 func (d *s3StorageDriver) prefix(key string) (string, error) {

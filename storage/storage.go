@@ -4,9 +4,24 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/http"
 	"time"
 )
+
+// ErrNotFound is in the error chain when the object at a key does not exist.
+var ErrNotFound = errors.New("storage: object not found")
+
+// ObjectInfo is the metadata of a stored object.
+type ObjectInfo struct {
+	Size int64
+
+	// SHA256 holds the 32 raw bytes of the SHA-256 of the object content. It
+	// is nil when the store has no SHA-256 of the full object, for example
+	// for an object that a writer stored with no checksum.
+	SHA256 []byte
+}
 
 // Storage is a simple storage interface with read and write operations.
 // This interface should be extended to support more capable contracts
@@ -38,4 +53,36 @@ type PresignedStorage interface {
 	// a missing key still yields a URL, which then 404s on use — so callers that
 	// need an existence guarantee must check separately.
 	PresignedGetURL(ctx context.Context, key string, ttl time.Duration) (url string, expiresAt time.Time, err error)
+}
+
+// PresignedPutStorage is a Storage that can sign an upload URL for one object
+// of a known size and SHA-256. Only the S3 driver supports it.
+type PresignedPutStorage interface {
+	Storage
+
+	// PresignedPutURL returns a URL that lets a client PUT one body to key
+	// for ttl. The signature covers the size and the SHA-256, so the store
+	// refuses a body of a different length or content. The client must send
+	// each header in headers with its value. size must be positive and
+	// sha256 must hold 32 raw bytes.
+	PresignedPutURL(ctx context.Context, key string, size int64, sha256 []byte, ttl time.Duration) (url string, headers http.Header, expiresAt time.Time, err error)
+}
+
+// StatStorage is a Storage that reads the metadata of an object.
+type StatStorage interface {
+	Storage
+
+	// Stat returns the size and the SHA-256 of the object at key. The error
+	// wraps ErrNotFound when the object does not exist.
+	Stat(ctx context.Context, key string) (ObjectInfo, error)
+}
+
+// ContextStorage is a Storage that reads an object under the context of the
+// caller.
+type ContextStorage interface {
+	Storage
+
+	// GetContext returns the object at key. A read of the body fails when
+	// ctx ends. The error wraps ErrNotFound when the object does not exist.
+	GetContext(ctx context.Context, key string) (io.ReadCloser, error)
 }

@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -71,19 +76,53 @@ func TestNewS3StorageDriverRequiresBucket(t *testing.T) {
 	assert.ErrorContains(t, err, "bucket name is required")
 }
 
-// TestS3StorageDriverPresignedGetURL exercises pre-signing offline: SigV4
-// query-signing is a local computation, so static credentials + a region are
-// enough — no S3 endpoint needed.
-func TestS3StorageDriverPresignedGetURL(t *testing.T) {
+func newTestS3Driver(t *testing.T, optFns ...func(*s3.Options)) *s3StorageDriver {
+	t.Helper()
+
 	client := s3.New(s3.Options{
 		Region:      "us-east-1",
 		Credentials: credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secretEXAMPLE", ""),
-	})
+	}, optFns...)
 	driver, err := NewS3StorageDriver(
 		S3StorageDriverConfig{BucketName: "snap-bucket"},
 		WithS3Client(client),
 	)
 	require.NoError(t, err)
+
+	return driver
+}
+
+func withTestEndpoint(endpoint string) func(*s3.Options) {
+	return func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(endpoint)
+		o.UsePathStyle = true
+		o.RetryMaxAttempts = 1
+	}
+}
+
+// withContextAwareCredentials makes the credential provider fail on an ended
+// context. Signing with static credentials never reads the context, so this
+// is the only place where a presign call shows that it uses the caller's ctx.
+func withContextAwareCredentials(o *s3.Options) {
+	o.Credentials = aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		if err := ctx.Err(); err != nil {
+			return aws.Credentials{}, err
+		}
+		return aws.Credentials{AccessKeyID: "AKIAEXAMPLE", SecretAccessKey: "secretEXAMPLE"}, nil
+	})
+}
+
+func cancelledContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+// TestS3StorageDriverPresignedGetURL exercises pre-signing offline: SigV4
+// query-signing is a local computation, so static credentials + a region are
+// enough — no S3 endpoint needed.
+func TestS3StorageDriverPresignedGetURL(t *testing.T) {
+	driver := newTestS3Driver(t)
 
 	t.Run("mints a signed URL carrying the key and ttl", func(t *testing.T) {
 		notBefore := time.Now()
@@ -107,35 +146,214 @@ func TestS3StorageDriverPresignedGetURL(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	// Regression guard for the ctx parameter: signing with static credentials
-	// is a purely local computation that never consults the context, so
-	// cancellation only bites where the SDK does I/O — the credential provider.
-	// A context-aware provider proves the caller's context is actually threaded
-	// into the presign call; if a future change swapped it back for a background
-	// context, the provider would never observe the cancellation and this would
-	// fail.
 	t.Run("propagates a cancelled context to the credential provider", func(t *testing.T) {
-		ctxClient := s3.New(s3.Options{
-			Region: "us-east-1",
-			Credentials: aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
-				if err := ctx.Err(); err != nil {
-					return aws.Credentials{}, err
-				}
-				return aws.Credentials{AccessKeyID: "AKIAEXAMPLE", SecretAccessKey: "secretEXAMPLE"}, nil
-			}),
-		})
-		ctxDriver, err := NewS3StorageDriver(
-			S3StorageDriverConfig{BucketName: "snap-bucket"},
-			WithS3Client(ctxClient),
-		)
-		require.NoError(t, err)
+		ctxDriver := newTestS3Driver(t, withContextAwareCredentials)
 
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		_, _, err = ctxDriver.PresignedGetURL(ctx, "snapshots/reports.jsonl.gz", time.Minute)
+		_, _, err := ctxDriver.PresignedGetURL(cancelledContext(), "snapshots/reports.jsonl.gz", time.Minute)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestS3StorageDriverPresignedPutURL(t *testing.T) {
+	driver := newTestS3Driver(t)
+	sum := sha256.Sum256([]byte("report"))
+
+	t.Run("signs the length and the checksum", func(t *testing.T) {
+		notBefore := time.Now()
+		rawURL, headers, expiresAt, err := driver.PresignedPutURL(context.Background(),
+			"/cloud-reports/org/team/upload/1.pb.gz", 1234, sum[:], 15*time.Minute)
+		require.NoError(t, err)
+
+		u, err := url.Parse(rawURL)
+		require.NoError(t, err)
+		query := u.Query()
+
+		assert.Equal(t, "snap-bucket.s3.us-east-1.amazonaws.com", u.Host)
+		assert.Equal(t, "/cloud-reports/org/team/upload/1.pb.gz", u.Path)
+		assert.Equal(t, "900", query.Get("X-Amz-Expires"))
+		assert.NotEmpty(t, query.Get("X-Amz-Signature"))
+		assert.ElementsMatch(t,
+			[]string{"content-length", "host", "x-amz-checksum-sha256"},
+			strings.Split(query.Get("X-Amz-SignedHeaders"), ";"))
+		assert.Equal(t, http.Header{
+			"Content-Length":        {"1234"},
+			"X-Amz-Checksum-Sha256": {base64.StdEncoding.EncodeToString(sum[:])},
+		}, headers)
+		assert.WithinDuration(t, notBefore.Add(15*time.Minute), expiresAt, 2*time.Second)
+		assert.False(t, expiresAt.After(notBefore.Add(15*time.Minute)))
+	})
+
+	invalid := []struct {
+		name string
+		key  string
+		size int64
+		sum  []byte
+		ttl  time.Duration
+	}{
+		{name: "empty key", key: "///", size: 1, sum: sum[:], ttl: time.Minute},
+		{name: "zero size", key: "k", size: 0, sum: sum[:], ttl: time.Minute},
+		{name: "negative size", key: "k", size: -1, sum: sum[:], ttl: time.Minute},
+		{name: "short checksum", key: "k", size: 1, sum: sum[:31], ttl: time.Minute},
+		{name: "no checksum", key: "k", size: 1, sum: nil, ttl: time.Minute},
+		{name: "zero ttl", key: "k", size: 1, sum: sum[:], ttl: 0},
+	}
+	for _, tc := range invalid {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			_, _, _, err := driver.PresignedPutURL(context.Background(), tc.key, tc.size, tc.sum, tc.ttl)
+			assert.Error(t, err)
+		})
+	}
+
+	t.Run("propagates a cancelled context to the credential provider", func(t *testing.T) {
+		ctxDriver := newTestS3Driver(t, withContextAwareCredentials)
+
+		_, _, _, err := ctxDriver.PresignedPutURL(cancelledContext(), "k", 1, sum[:], time.Minute)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestS3StorageDriverStat(t *testing.T) {
+	sum := sha256.Sum256([]byte("report"))
+	sumBase64 := base64.StdEncoding.EncodeToString(sum[:])
+
+	cases := []struct {
+		name    string
+		status  int
+		headers map[string]string
+		want    ObjectInfo
+		fails   bool
+		wantErr error
+	}{
+		{
+			name:    "returns the raw bytes of a full object checksum",
+			status:  http.StatusOK,
+			headers: map[string]string{"x-amz-checksum-sha256": sumBase64, "x-amz-checksum-type": "FULL_OBJECT"},
+			want:    ObjectInfo{Size: 1234, SHA256: sum[:]},
+		},
+		{
+			name:   "returns no checksum when the object has none",
+			status: http.StatusOK,
+			want:   ObjectInfo{Size: 1234},
+		},
+		{
+			name:    "returns no checksum for a composite checksum",
+			status:  http.StatusOK,
+			headers: map[string]string{"x-amz-checksum-sha256": sumBase64 + "-3", "x-amz-checksum-type": "COMPOSITE"},
+			want:    ObjectInfo{Size: 1234},
+		},
+		{
+			name:    "fails on a checksum of the wrong length",
+			status:  http.StatusOK,
+			headers: map[string]string{"x-amz-checksum-sha256": base64.StdEncoding.EncodeToString(sum[:16])},
+			fails:   true,
+		},
+		{
+			name:    "wraps ErrNotFound for a missing object",
+			status:  http.StatusNotFound,
+			fails:   true,
+			wantErr: ErrNotFound,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodHead, r.Method)
+				assert.Equal(t, "/snap-bucket/reports/1.pb.gz", r.URL.Path)
+				assert.Equal(t, "ENABLED", r.Header.Get("x-amz-checksum-mode"))
+
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.Header().Set("Content-Length", "1234")
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(srv.Close)
+
+			info, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).Stat(context.Background(), "/reports/1.pb.gz")
+
+			if tc.fails {
+				assert.Error(t, err)
+				if tc.wantErr != nil {
+					assert.ErrorIs(t, err, tc.wantErr)
+				}
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info)
+		})
+	}
+}
+
+func TestS3StorageDriverGetContext(t *testing.T) {
+	t.Run("stops a read when the context ends", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1024")
+			_, err := w.Write([]byte("first"))
+			assert.NoError(t, err)
+			w.(http.Flusher).Flush()
+
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(release) })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		body, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).GetContext(ctx, "reports/1.pb.gz")
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, body.Close()) }()
+
+		first := make([]byte, len("first"))
+		_, err = io.ReadFull(body, first)
+		require.NoError(t, err)
+		assert.Equal(t, "first", string(first))
+
+		cancel()
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := io.ReadAll(body)
+			readErr <- err
+		}()
+
+		select {
+		case err := <-readErr:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "read did not stop when the context ended")
+		}
+	})
+
+	t.Run("fails on an ended context", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "request reached the server")
+		}))
+		t.Cleanup(srv.Close)
+
+		_, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).GetContext(cancelledContext(), "reports/1.pb.gz")
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("wraps ErrNotFound for a missing object", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			_, err := w.Write([]byte(`<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`))
+			assert.NoError(t, err)
+		}))
+		t.Cleanup(srv.Close)
+
+		_, err := newTestS3Driver(t, withTestEndpoint(srv.URL)).GetContext(context.Background(), "reports/1.pb.gz")
+		assert.ErrorIs(t, err, ErrNotFound)
 	})
 }
 
@@ -279,6 +497,39 @@ func TestS3StorageDriver_Integration(t *testing.T) {
 		assert.Equal(t, "second", string(got))
 	})
 
+	t.Run("presigned PUT stores only the signed body", func(t *testing.T) {
+		t.Parallel()
+
+		key := runPrefix + "/presigned-put.bin"
+		t.Cleanup(func() { deleteKey(t, driver, key) })
+
+		body := []byte("signed body")
+		sum := sha256.Sum256(body)
+		rawURL, headers, _, err := driver.PresignedPutURL(context.Background(), key, int64(len(body)), sum[:], time.Minute)
+		require.NoError(t, err)
+
+		assert.NotEqual(t, http.StatusOK, putPresigned(t, rawURL, headers, []byte("other body!")))
+		assert.Equal(t, http.StatusOK, putPresigned(t, rawURL, headers, body))
+
+		info, err := driver.Stat(context.Background(), key)
+		require.NoError(t, err)
+		assert.Equal(t, ObjectInfo{Size: int64(len(body)), SHA256: sum[:]}, info)
+
+		reader, err := driver.GetContext(context.Background(), key)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, reader.Close()) }()
+
+		got, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		assert.Equal(t, body, got)
+	})
+
+	t.Run("Stat wraps ErrNotFound for a missing key", func(t *testing.T) {
+		t.Parallel()
+		_, err := driver.Stat(context.Background(), runPrefix+"/does-not-exist.txt")
+		assert.ErrorIs(t, err, ErrNotFound)
+	})
+
 	t.Run("prefix-only keys are rejected", func(t *testing.T) {
 		t.Parallel()
 		assert.Error(t, driver.Put("///", strings.NewReader("x")))
@@ -305,6 +556,20 @@ func putViaWriter(driver *s3StorageDriver) func(t *testing.T, key string, body [
 		require.NoError(t, err)
 		require.NoError(t, w.Close())
 	}
+}
+
+func putPresigned(t *testing.T, rawURL string, headers http.Header, body []byte) int {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, rawURL, bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header = headers.Clone()
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
+
+	return resp.StatusCode
 }
 
 func randomBytes(t *testing.T, n int) []byte {

@@ -184,15 +184,56 @@ func canonicalIndicatorURL(v string) (string, error) {
 		return "", errors.New("missing scheme or host")
 	}
 
-	u.Scheme = strings.ToLower(u.Scheme)
-	u.Host = lowercase(u.Host)
 	switch u.Scheme {
-	case "http":
-		u.Host = strings.TrimSuffix(u.Host, ":80")
-	case "https":
-		u.Host = strings.TrimSuffix(u.Host, ":443")
+	case "ipfs", "ipns", "ar":
+		// The host is a content ID, which can be case-sensitive.
+		return u.String(), nil
+	}
+
+	host, port := canonicalIndicatorHost(u.Hostname()), u.Port()
+	if host == "" {
+		return "", errors.New("missing scheme or host")
+	}
+	// url.Parse takes a second port as part of the host, except for http and https.
+	if strings.Contains(host, ":") && !strings.HasPrefix(u.Host, "[") {
+		return "", errors.New("not a URL")
+	}
+	if port != "" {
+		if port, err = canonicalIndicatorPort(port); err != nil {
+			return "", err
+		}
+	}
+	if u.Scheme == "http" && port == "80" || u.Scheme == "https" && port == "443" {
+		port = ""
+	}
+
+	switch {
+	case port != "":
+		u.Host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		u.Host = "[" + host + "]"
+	default:
+		u.Host = host
 	}
 	return u.String(), nil
+}
+
+// canonicalIndicatorHost gives one spelling to a host of a URL or an endpoint. An
+// IPv6 address has many, and a final dot does not change a domain name.
+func canonicalIndicatorHost(host string) string {
+	host = strings.TrimRight(host, ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return lowercase(host)
+}
+
+func canonicalIndicatorPort(port string) (string, error) {
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", errors.New("port is not between 1 and 65535")
+	}
+	return strconv.Itoa(number), nil
 }
 
 func canonicalIndicatorIPv4(v string) (string, error) {
@@ -213,14 +254,16 @@ func canonicalIndicatorIPv6(v string) (string, error) {
 
 func canonicalIndicatorEndpoint(v string) (string, error) {
 	host, port, err := net.SplitHostPort(v)
-	if err != nil || host == "" {
+	if err != nil {
 		return "", errors.New("want host:port")
 	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number < 1 || number > 65535 {
-		return "", errors.New("port is not between 1 and 65535")
+	if host = canonicalIndicatorHost(host); host == "" {
+		return "", errors.New("want host:port")
 	}
-	return net.JoinHostPort(lowercase(host), strconv.Itoa(number)), nil
+	if port, err = canonicalIndicatorPort(port); err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 // canonicalIndicatorIntegrity lowercases the algorithm of a Subresource Integrity
@@ -250,16 +293,20 @@ func canonicalIndicatorIPFSCID(v string) (string, error) {
 }
 
 // canonicalIndicatorBitcoin keeps a base58 address, which is case-sensitive, and
-// lowercases a SegWit address (bc1). BIP 173 refuses a SegWit address in mixed case.
+// lowercases a SegWit address (bc1). BIP 173 refuses a SegWit address in mixed case,
+// and no base58 address starts with bc1.
 func canonicalIndicatorBitcoin(v string) (string, error) {
 	lower := strings.ToLower(v)
-	if (v == lower || v == strings.ToUpper(v)) && indicatorSegwitPattern.MatchString(lower) {
+	if strings.HasPrefix(lower, "bc1") {
+		if v != lower && v != strings.ToUpper(v) || !indicatorSegwitPattern.MatchString(lower) {
+			return "", errors.New("want a bc1 address in one case")
+		}
 		return lower, nil
 	}
-	if indicatorBitcoinPattern.MatchString(v) {
-		return v, nil
+	if !indicatorBitcoinPattern.MatchString(v) {
+		return "", errors.New("want a base58 or a bc1 address")
 	}
-	return "", errors.New("want a base58 or a bc1 address")
+	return v, nil
 }
 
 // canonicalIndicatorWallet takes a CAIP-10 account id, so one address on two

@@ -181,6 +181,8 @@ func TestCanonicalIndicatorValueRefusesAValueOfAnotherShape(t *testing.T) {
 		{"handle starts with dot", threatintelv1.IndicatorType_INDICATOR_TYPE_NPM_USER, ".starts-with-dot"},
 		{"repository without owner", threatintelv1.IndicatorType_INDICATOR_TYPE_SOURCE_REPOSITORY, "github.com/foo"},
 		{"repository with an at sign in its path", threatintelv1.IndicatorType_INDICATOR_TYPE_SOURCE_REPOSITORY, "github.com/foo@bar.com/baz"},
+		{"repository in the query of another host", threatintelv1.IndicatorType_INDICATOR_TYPE_SOURCE_REPOSITORY, "https://example.org?@github.com/foo/bar"},
+		{"repository in the fragment of another host", threatintelv1.IndicatorType_INDICATOR_TYPE_SOURCE_REPOSITORY, "https://example.org#@github.com/foo/bar"},
 		{"email is no repository", threatintelv1.IndicatorType_INDICATOR_TYPE_SOURCE_REPOSITORY, "git@github.com"},
 		{"commit too short", threatintelv1.IndicatorType_INDICATOR_TYPE_VCS_COMMIT, "abcdef"},
 		{"container image with empty path part", threatintelv1.IndicatorType_INDICATOR_TYPE_CONTAINER_IMAGE, "evil//img"},

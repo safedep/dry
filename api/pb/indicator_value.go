@@ -346,7 +346,7 @@ func canonicalIndicatorRepository(v string) (string, error) {
 	if isURL {
 		v = rest
 	}
-	if login, rest, ok := strings.Cut(v, "@"); ok && !strings.Contains(login, "/") {
+	if login, rest, ok := strings.Cut(v, "@"); ok && !strings.ContainsAny(login, "/?#") {
 		v = rest
 		if !isURL {
 			// Git also writes ssh://git@host/owner/name as git@host:owner/name.

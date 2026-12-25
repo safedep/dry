@@ -32,6 +32,7 @@ var (
 	indicatorIPFSCIDv1Pattern = regexp.MustCompile(`^b[a-z2-7]{20,}$`)
 
 	indicatorBitcoinPattern  = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{25,62}$`)
+	indicatorSegwitPattern   = regexp.MustCompile(`^bc1[02-9ac-hj-np-z]{11,87}$`)
 	indicatorEthereumPattern = regexp.MustCompile(`^0x[0-9a-f]{40}$`)
 	indicatorCAIP10Pattern   = regexp.MustCompile(`^[a-z0-9]{3,8}:[a-zA-Z0-9-]{1,32}:[a-zA-Z0-9._-]{1,128}$`)
 	indicatorHexTxPattern    = regexp.MustCompile(`^(0x)?[0-9a-f]{64}$`)
@@ -75,7 +76,7 @@ var indicatorValueRules = map[threatintelv1.IndicatorType]func(string) (string, 
 	threatintelv1.IndicatorType_INDICATOR_TYPE_PACKAGE_INTEGRITY: canonicalIndicatorIntegrity,
 	threatintelv1.IndicatorType_INDICATOR_TYPE_IPFS_CID:          canonicalIndicatorIPFSCID,
 
-	threatintelv1.IndicatorType_INDICATOR_TYPE_BTC_ADDRESS:           verbatimIndicator(indicatorBitcoinPattern, "want 25 to 62 base58 characters"),
+	threatintelv1.IndicatorType_INDICATOR_TYPE_BTC_ADDRESS:           canonicalIndicatorBitcoin,
 	threatintelv1.IndicatorType_INDICATOR_TYPE_ETH_ADDRESS:           lowercaseIndicator(indicatorEthereumPattern, "want 0x and 40 hex characters"),
 	threatintelv1.IndicatorType_INDICATOR_TYPE_CRYPTO_WALLET_ADDRESS: canonicalIndicatorWallet,
 	threatintelv1.IndicatorType_INDICATOR_TYPE_BLOCKCHAIN_TX_HASH:    canonicalIndicatorTxHash,
@@ -155,11 +156,18 @@ func verbatimIndicator(pattern *regexp.Regexp, want string) func(string) (string
 
 func lowercaseIndicator(pattern *regexp.Regexp, want string) func(string) (string, error) {
 	match := verbatimIndicator(pattern, want)
-	return func(v string) (string, error) { return match(strings.ToLower(v)) }
+	return func(v string) (string, error) { return match(lowercase(v)) }
+}
+
+// lowercase is strings.ToLower, except for the dotted capital I (U+0130). ToLower
+// maps it to a plain i, so ex\u0130mple.com would become the name of another domain.
+// IDNA maps it to an i and a combining dot, as here.
+func lowercase(v string) string {
+	return strings.ToLower(strings.ReplaceAll(v, "\u0130", "i\u0307"))
 }
 
 func canonicalIndicatorDomain(v string) (string, error) {
-	v = strings.ToLower(strings.TrimSuffix(v, "."))
+	v = lowercase(strings.TrimSuffix(v, "."))
 	if !indicatorDomainPattern.MatchString(v) {
 		return "", errors.New("want dot-separated labels and an alphabetic top-level domain")
 	}
@@ -172,12 +180,12 @@ func canonicalIndicatorURL(v string) (string, error) {
 		// The text of err holds the URL.
 		return "", errors.New("not a URL")
 	}
-	if u.Scheme == "" || u.Host == "" {
+	if u.Scheme == "" || u.Hostname() == "" {
 		return "", errors.New("missing scheme or host")
 	}
 
 	u.Scheme = strings.ToLower(u.Scheme)
-	u.Host = strings.ToLower(u.Host)
+	u.Host = lowercase(u.Host)
 	switch u.Scheme {
 	case "http":
 		u.Host = strings.TrimSuffix(u.Host, ":80")
@@ -208,10 +216,11 @@ func canonicalIndicatorEndpoint(v string) (string, error) {
 	if err != nil || host == "" {
 		return "", errors.New("want host:port")
 	}
-	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
 		return "", errors.New("port is not between 1 and 65535")
 	}
-	return net.JoinHostPort(strings.ToLower(host), port), nil
+	return net.JoinHostPort(lowercase(host), strconv.Itoa(number)), nil
 }
 
 // canonicalIndicatorIntegrity lowercases the algorithm of a Subresource Integrity
@@ -240,6 +249,19 @@ func canonicalIndicatorIPFSCID(v string) (string, error) {
 	return "", errors.New("not an IPFS CID")
 }
 
+// canonicalIndicatorBitcoin keeps a base58 address, which is case-sensitive, and
+// lowercases a SegWit address (bc1). BIP 173 refuses a SegWit address in mixed case.
+func canonicalIndicatorBitcoin(v string) (string, error) {
+	lower := strings.ToLower(v)
+	if (v == lower || v == strings.ToUpper(v)) && indicatorSegwitPattern.MatchString(lower) {
+		return lower, nil
+	}
+	if indicatorBitcoinPattern.MatchString(v) {
+		return v, nil
+	}
+	return "", errors.New("want a base58 or a bc1 address")
+}
+
 // canonicalIndicatorWallet takes a CAIP-10 account id, so one address on two
 // chains gives two values. It keeps the case of the reference and the address,
 // which matters on most chains.
@@ -265,7 +287,7 @@ func canonicalIndicatorTxHash(v string) (string, error) {
 }
 
 func canonicalIndicatorEmail(v string) (string, error) {
-	v = strings.ToLower(v)
+	v = lowercase(v)
 	if !strings.Contains(v, "@") || strings.HasPrefix(v, "@") || strings.HasSuffix(v, "@") {
 		return "", errors.New("not an email address")
 	}
@@ -276,9 +298,10 @@ func canonicalIndicatorRepository(v string) (string, error) {
 	if _, rest, ok := strings.Cut(v, "://"); ok {
 		v = rest
 	}
-	v = strings.TrimSuffix(v, "/")
-	v = strings.TrimSuffix(v, ".git")
-	v = strings.ToLower(v)
+	v = strings.TrimSuffix(lowercase(v), "/")
+	for strings.HasSuffix(v, ".git") {
+		v = strings.TrimSuffix(v, ".git")
+	}
 	if !indicatorRepositoryPattern.MatchString(v) {
 		return "", errors.New("want host/owner/name")
 	}

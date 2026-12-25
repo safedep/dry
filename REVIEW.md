@@ -44,6 +44,8 @@ When a review has Important findings, skip the Nits.
    `TestNewPurlPackageVersionIsFrozen`, `TestPurlIsFrozen` or
    `TestPurlRoundTripThroughFrozenHelper` to match a new output, is Important unless the doc
    comment names the change as an exception.
+   The same holds for `CanonicalIndicatorValue` in `api/pb/indicator_value.go` and
+   `TestCanonicalIndicatorValueIsFrozen`: malysis stores the output as the identity of an indicator.
 3. **Package identity in `api/pb` (Important).** A change to a fold function without a version bump
    of that ecosystem in `identityRules` (`api/pb/identity_rules.go`). A comparison of two
    `PackageVersion` values with `==`, or a map keyed on the value. Use `Equal` and `Key`.

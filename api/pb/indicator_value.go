@@ -342,8 +342,16 @@ func canonicalIndicatorEmail(v string) (string, error) {
 }
 
 func canonicalIndicatorRepository(v string) (string, error) {
-	if _, rest, ok := strings.Cut(v, "://"); ok {
+	_, rest, isURL := strings.Cut(v, "://")
+	if isURL {
 		v = rest
+	}
+	if login, rest, ok := strings.Cut(v, "@"); ok && !strings.ContainsAny(login, "/?#") {
+		v = rest
+		if !isURL {
+			// Git also writes ssh://git@host/owner/name as git@host:owner/name.
+			v = strings.Replace(v, ":", "/", 1)
+		}
 	}
 	v = strings.TrimSuffix(lowercase(v), "/")
 	for strings.HasSuffix(v, ".git") {
